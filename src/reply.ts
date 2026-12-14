@@ -1,9 +1,10 @@
+import { chatBudget, type ChatBudget } from './chat-budget.js';
 import { chunkMarkdown, escapeHtml, mdToHtml } from './render.js';
-import { panelToRich, RICH_BODY_CHUNK, RICH_MAX, richSafeMarkdown, richState } from './rich.js';
+import { isRichUnsupported, panelToRich, RICH_BODY_CHUNK, RICH_MAX, richSafeMarkdown, richState } from './rich.js';
 import { isRunning, isStalled, STALL_MS, statusPanel, type Phase, type StatusModel, type ToolEntry } from './status.js';
 import type { Target } from './store.js';
 import type { Button, Transport } from './transport.js';
-import { warn } from './log.js';
+import { log, warn } from './log.js';
 
 export type EndState = 'done' | 'error' | 'interrupted';
 
@@ -35,11 +36,55 @@ export interface ReplyOpts {
   replyTo?: number;
   /** Show tool calls and thinking (/cot). Default true. */
   showTools?: boolean;
-  /** Bot API 9.3 sendMessageDraft for the live body (private chats). */
+  /**
+   * Native streaming (private chats): while the turn runs, the whole reply (status header with
+   * live elapsed time, tool steps, thinking, reply text) is a Telegram draft; the final message
+   * is sent when the turn ends. Rich drafts (with `rich`) show thinking in a <tg-thinking> block.
+   * Falls back per chat: rich draft → HTML draft → edited messages.
+   */
   draft?: boolean;
-  /** Bot API 10.1 rich messages (streamMode "rich"); falls back to HTML when refused. */
+  /** Bot API 10.1 rich messages; falls back to HTML when refused. */
   rich?: boolean;
+  /** Native stop button on drafts (can_stop). Default true. */
+  canStop?: boolean;
+  /** Continue a turn that was in flight when the daemon restarted. */
+  resume?: ReplySnapshot;
+  /** Message ids / draft id changed (the manager persists them for restarts). */
+  onState?: (s: ReplySnapshot) => void;
+  /** Group send budget shared with screenshots (default: process-wide). */
+  budget?: ChatBudget;
+  /** Never posted (silent automated turn): nothing to persist or resume. */
+  silent?: boolean;
 }
+
+/** What survives a daemon restart: where the reply lives and when the turn started. */
+export interface ReplySnapshot {
+  startedAt: number;
+  msgIds: number[];
+  draftId?: number;
+}
+
+/** Native streaming level of a chat: rich draft, HTML draft, or edited messages. */
+export type NativeLevel = 'rich' | 'html' | 'edit';
+const LEVEL_ORDER: NativeLevel[] = ['rich', 'html', 'edit'];
+
+/** Per-chat downgrade after Telegram refused a draft method there (logged once per chat). */
+export const nativeFallback = new Map<string, NativeLevel>();
+
+function chatKey(t: Target): string {
+  return `${t.bot ?? ''}:${t.chatId}`;
+}
+
+/** A refusal that means "not here" (400 / 404, unknown method) rather than a transient failure. */
+function isRefusal(e: any): boolean {
+  const code = e?.error_code;
+  return code === 400 || code === 404 || code === 403 || isRichUnsupported(e) || /method not found|not supported|unknown method/i.test(String(e?.description ?? e?.message ?? ''));
+}
+
+/** Re-send an unchanged draft this often: a draft is an ephemeral ~30 s preview. */
+const DRAFT_KEEPALIVE_MS = 15_000;
+/** Body tail shown in a draft (the full text arrives with the final message). */
+const DRAFT_BODY = 3000;
 
 /**
  * One streaming reply (one CLI turn). Owns one or more Telegram messages and
@@ -68,9 +113,12 @@ export class ReplyStream {
   private newTextBlock = true;
   private buttonsCleared = false;
   private draftId = 0;
-  private draftFailed = false;
+  private level: NativeLevel = 'edit';
   private lastDraft = '';
+  private lastDraftAt = 0;
   private richFailed = false;
+  private repostPending = false;
+  private budget: ChatBudget;
 
   constructor(
     private tx: Transport,
@@ -78,15 +126,52 @@ export class ReplyStream {
     private opts: ReplyOpts,
   ) {
     this.startedAt = this.lastProgress = this.now();
+    this.budget = opts.budget ?? chatBudget;
+    if (opts.resume) {
+      this.startedAt = opts.resume.startedAt;
+      this.msgIds = [...opts.resume.msgIds];
+    }
     this.typingTimer = setInterval(() => this.tx.typing(target).catch(() => {}), 4500);
     this.typingTimer.unref?.();
     this.tx.typing(target).catch(() => {});
     const tick = opts.tickMs ?? 5000;
     if (tick > 0) {
-      this.tickTimer = setInterval(() => this.schedule(), tick);
+      // Elapsed-time refresh. In groups it is optional traffic and yields to the per-chat budget.
+      this.tickTimer = setInterval(() => {
+        if (this.native() || this.budget.allow(target.chatId)) this.schedule();
+      }, tick);
       this.tickTimer.unref?.();
     }
-    if (opts.draft && (tx.draft || (opts.rich && tx.richDraft))) this.draftId = 1 + Math.floor(Math.random() * 2_000_000_000);
+    if (opts.draft) {
+      const want: NativeLevel = opts.rich && tx.richDraft ? 'rich' : tx.draft ? 'html' : 'edit';
+      const floor = nativeFallback.get(chatKey(target)) ?? 'rich';
+      this.level = LEVEL_ORDER[Math.max(LEVEL_ORDER.indexOf(want), LEVEL_ORDER.indexOf(floor))];
+      if (this.level !== 'edit') this.draftId = opts.resume?.draftId ?? 1 + Math.floor(Math.random() * 2_000_000_000);
+    }
+  }
+
+  get isNull(): boolean {
+    return !!this.opts.silent;
+  }
+
+  /** Where this reply lives (persisted for daemon restarts). */
+  snapshot(): ReplySnapshot {
+    return { startedAt: this.startedAt, msgIds: [...this.msgIds], ...(this.draftId ? { draftId: this.draftId } : {}) };
+  }
+
+  /** Draft id of the native stream (matches Update stopped_message_generation). */
+  get nativeDraftId(): number | undefined {
+    return this.native() ? this.draftId : undefined;
+  }
+
+  /** Streaming natively right now (the reply is a draft, not a message). */
+  native(): boolean {
+    return this.level !== 'edit' && this.running;
+  }
+
+  /** Streaming level in use (tests / status). */
+  get streamLevel(): NativeLevel {
+    return this.level;
   }
 
   private now(): number {
@@ -180,8 +265,13 @@ export class ReplyStream {
     else this.phase = p;
   }
 
-  async finish(state: EndState, note?: string): Promise<void> {
+  /**
+   * End the turn. `repost`: the reply's messages are re-sent below everything posted since
+   * (live screenshots) and the old ones deleted, so the final answer is the last message.
+   */
+  async finish(state: EndState, note?: string, opts?: { repost?: boolean }): Promise<void> {
     if (!this.running) return;
+    if (opts?.repost && this.msgIds.length && this.tx.deleteMessage) this.repostPending = true;
     this.phase = state;
     this.endedAt = this.now();
     this.note = note;
@@ -206,6 +296,13 @@ export class ReplyStream {
   /** Stop timers without touching the messages (daemon shutdown). */
   dispose(): void {
     this.stopTimers();
+  }
+
+  /** Daemon shutdown: push the current state out (pending throttled edit), then stop the timers. */
+  async settle(): Promise<void> {
+    this.stopTimers();
+    if (this.running) await this.enqueue();
+    else await this.chain;
   }
 
   private stopTimers(): void {
@@ -240,6 +337,13 @@ export class ReplyStream {
   private stallHint(): string {
     const o = this.opts;
     const tips: string[] = [];
+    if (this.native()) {
+      // A draft has no buttons: name the commands instead.
+      if (o.shotData) tips.push('/screenshot 看目前畫面（可能卡在確認提示）');
+      if (o.restartData) tips.push('/restart 重啟 CLI（保留上下文）');
+      tips.push('/stop 停止後再 /retry 重試');
+      return `可以試試：${tips.join('、')}。`;
+    }
     if (o.shotData) tips.push('📸 看目前畫面（可能卡在確認提示）');
     if (o.termData) tips.push('🖥 開終端處理');
     if (o.restartData) tips.push('🔄 重啟 CLI（保留上下文）');
@@ -302,11 +406,8 @@ export class ReplyStream {
     const bodies = raw ? splitBody(raw) : [''];
     const footer = this.footer();
     const lastBody = bodies[bodies.length - 1];
-    let lastHtml = lastBody ? mdToHtml(lastBody) : this.running ? '' : '<i>（沒有文字輸出）</i>';
-    // Draft mode streams the body through sendMessageDraft; the message keeps only the status.
-    const drafting = this.drafting();
-    const pages = drafting ? [] : bodies.slice(0, -1).map((b) => mdToHtml(b));
-    if (drafting) lastHtml = '';
+    const lastHtml = lastBody ? mdToHtml(lastBody) : this.running ? '' : '<i>（沒有文字輸出）</i>';
+    const pages = bodies.slice(0, -1).map((b) => mdToHtml(b));
     const budget = TG_MAX - lastHtml.length - footer.length - 8;
     const panel = statusPanel(this.model(), budget);
     pages.push([panel, lastHtml, footer].filter(Boolean).join('\n\n'));
@@ -318,18 +419,13 @@ export class ReplyStream {
     return !!this.opts.rich && !richState.unsupported && !this.richFailed;
   }
 
-  private drafting(): boolean {
-    return !!this.draftId && !this.draftFailed && this.running && !!(this.rich ? this.tx.richDraft : this.tx.draft);
-  }
-
   /** Rich Markdown pages (streamMode "rich"): bigger pages, the agent's Markdown rendered natively. */
   richPages(): string[] {
     const raw = this.raw();
     const bodies = raw ? chunkMarkdown(raw, RICH_BODY_CHUNK).map(richSafeMarkdown) : [''];
     const footer = this.footer();
-    const drafting = this.drafting();
-    const pages = drafting ? [] : bodies.slice(0, -1);
-    let last = drafting ? '' : bodies[bodies.length - 1];
+    const pages = bodies.slice(0, -1);
+    let last = bodies[bodies.length - 1];
     if (!last && !this.running) last = '*（沒有文字輸出）*';
     const budget = Math.max(500, RICH_MAX - last.length - footer.length - 200);
     const panel = panelToRich(statusPanel(this.model(), Math.min(budget, 6000)));
@@ -339,6 +435,7 @@ export class ReplyStream {
 
   private async flush(): Promise<void> {
     this.lastFlush = Date.now();
+    if (this.native() && (await this.flushNative())) return;
     if (this.rich) {
       try {
         await this.flushPages(true);
@@ -350,12 +447,24 @@ export class ReplyStream {
         await this.flushPages(false);
       }
     } else await this.flushPages(false);
-    await this.flushDraft();
   }
 
   private async flushPages(rich: boolean): Promise<void> {
     const pages = rich ? this.richPages() : this.pages();
     const buttons = this.buttons();
+    let stale: number[] = [];
+    if (this.repostPending) {
+      // Final answer below the live screenshot: send it again, then delete the old messages.
+      this.repostPending = false;
+      stale = this.msgIds;
+      this.msgIds = [];
+      this.rendered = [];
+    } else if (!this.running && this.msgIds.length > pages.length && this.tx.deleteMessage) {
+      // Leftovers of a reply rebuilt after a restart.
+      stale = this.msgIds.splice(pages.length);
+      this.rendered.splice(pages.length);
+    }
+    let changed = false;
     for (let i = 0; i < pages.length; i++) {
       const last = i === pages.length - 1;
       const body = pages[i];
@@ -366,36 +475,70 @@ export class ReplyStream {
       const extra = rich ? { rich: true } : {};
       if (this.msgIds[i] === undefined) {
         this.msgIds[i] = await this.tx.send(this.target, body, { buttons: b, plain, replyTo: i === 0 ? this.opts.replyTo : undefined, ...extra });
+        changed = true;
       } else {
         await this.tx.edit(this.target, this.msgIds[i], body, { buttons: b, plain, ...extra });
       }
+      this.budget.note(this.target.chatId);
       this.rendered[i] = sig;
     }
+    for (const id of stale) await this.tx.deleteMessage?.(this.target, id).catch((e) => warn('delete old reply message', e?.description || e?.message || e));
+    if (changed || stale.length) this.opts.onState?.(this.snapshot());
   }
 
-  private async flushDraft(): Promise<void> {
-    if (!this.drafting()) return;
+  /** Native draft content: status header, tool steps, thinking and the tail of the reply text. */
+  draftContent(): string {
+    const m = this.model();
     const raw = this.raw();
-    const rich = this.rich;
-    let content: string;
-    if (rich) {
-      const bodies = raw ? chunkMarkdown(raw, RICH_BODY_CHUNK) : [''];
-      content = richSafeMarkdown(bodies[bodies.length - 1]);
-    } else {
-      const bodies = raw ? splitBody(raw) : [''];
-      content = bodies[bodies.length - 1] ? mdToHtml(bodies[bodies.length - 1]) : '';
+    if (this.level === 'rich') {
+      const bodies = raw ? chunkMarkdown(raw, DRAFT_BODY) : [''];
+      const body = richSafeMarkdown(bodies[bodies.length - 1]);
+      const panel = panelToRich(statusPanel({ ...m, thinking: '' }, 3000));
+      let think = '';
+      if (this.phase === 'thinking' || this.phase === 'tool') {
+        const t = m.showTools ? (this.thinking ?? '').replace(/\s+/g, ' ').trim() : '';
+        const tail = t.length > 400 ? '…' + t.slice(-399) : t;
+        think = `<tg-thinking>${escapeHtml(tail || '思考中…')}</tg-thinking>`;
+      }
+      return [panel, think, body].filter(Boolean).join('\n\n');
     }
-    if (content === this.lastDraft) return;
+    const bodies = raw ? splitBody(raw, DRAFT_BODY) : [''];
+    const last = bodies[bodies.length - 1];
+    const lastHtml = last ? mdToHtml(last) : '';
+    const panel = statusPanel(m, TG_MAX - lastHtml.length - 8);
+    return [panel, lastHtml].filter(Boolean).join('\n\n');
+  }
+
+  /** Send the draft. false = drafts are refused in this chat; the caller falls back to messages. */
+  private async flushNative(): Promise<boolean> {
+    const content = this.draftContent();
+    if (content === this.lastDraft && Date.now() - this.lastDraftAt < DRAFT_KEEPALIVE_MS) return true;
+    const dopts = { canStop: this.opts.canStop !== false, keepOnStop: true };
     try {
-      if (rich) {
-        if (content) await this.tx.richDraft!(this.target, this.draftId, content);
-      } else await this.tx.draft!(this.target, this.draftId, content);
+      if (this.level === 'rich') await this.tx.richDraft!(this.target, this.draftId, content, dopts);
+      else await this.tx.draft!(this.target, this.draftId, content, dopts);
       this.lastDraft = content;
+      this.lastDraftAt = Date.now();
+      return true;
     } catch (e: any) {
-      // Not supported here (group chat, old server): fall back to editing messages.
-      warn('sendMessageDraft failed, using edits', e?.message || e);
-      this.draftFailed = true;
-      this.schedule();
+      if (!isRefusal(e)) {
+        // Transient (network, flood wait beyond auto-retry): try again on the next flush.
+        warn('draft failed', e?.description || e?.message || e);
+        return true;
+      }
+      const next = LEVEL_ORDER[LEVEL_ORDER.indexOf(this.level) + 1] ?? 'edit';
+      const down: NativeLevel = next === 'html' && !this.tx.draft ? 'edit' : next;
+      const key = chatKey(this.target);
+      if (nativeFallback.get(key) !== down) {
+        nativeFallback.set(key, down);
+        log(`native streaming: ${this.level} draft refused in chat ${this.target.chatId} (${e?.description || e?.message || e}); using ${down === 'edit' ? 'message edits' : 'HTML drafts'} there`);
+      }
+      this.level = down;
+      this.lastDraft = '';
+      if (down !== 'edit') return this.flushNative();
+      this.draftId = 0;
+      this.opts.onState?.(this.snapshot());
+      return false;
     }
   }
 }

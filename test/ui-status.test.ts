@@ -154,14 +154,30 @@ test('reply stream rich mode in private chats streams via sendRichMessageDraft',
   const tx = new MemTx() as MemTx & { richDraft: Transport['richDraft'] };
   const drafts: string[] = [];
   tx.richDraft = async (_t, _id, md) => void drafts.push(md);
-  const r = new ReplyStream(tx, T, { intervalMs: 0, tickMs: 0, rich: true, draft: true });
+  const r = new ReplyStream(tx, T, { intervalMs: 0, tickMs: 0, rich: true, draft: true, agent: 'claude' });
+  assert.equal(r.streamLevel, 'rich');
   await r.begin();
+  await settle();
+  // No thinking text yet: the native "Thinking…" block with a placeholder.
+  assert.match(drafts.at(-1)!, /<tg-thinking>思考中…<\/tg-thinking>/);
+  r.think('Let me <check> the files');
+  await settle();
+  assert.match(drafts.at(-1)!, /<tg-thinking>Let me &lt;check&gt; the files<\/tg-thinking>/);
+  assert.doesNotMatch(drafts.at(-1)!, /💭/, 'thinking is not duplicated as a quote');
+  r.tool('🔧 Bash: ls', 't1');
+  await settle();
+  assert.match(drafts.at(-1)!, /執行工具/);
+  assert.match(drafts.at(-1)!, /Bash: ls/);
   r.text('partial $5');
   await settle();
-  assert.equal(drafts.at(-1), 'partial \\$5');
-  assert.doesNotMatch(tx.last().html, /partial/);
+  assert.match(drafts.at(-1)!, /partial \\\$5$/);
+  assert.doesNotMatch(drafts.at(-1)!, /tg-thinking/, 'no thinking block while writing');
+  assert.equal(tx.msgs.size, 0, 'nothing persisted while streaming');
   await r.finish('done');
+  assert.equal(tx.msgs.size, 1);
+  assert.equal(tx.last().opts!.rich, true);
   assert.match(tx.last().html, /partial \\\$5/);
+  assert.doesNotMatch(tx.last().html, /tg-thinking/);
 });
 
 test('telegram transport: rich sends use sendRichMessage / editMessageText rich_message; 404 marks rich unsupported', async () => {

@@ -15,7 +15,7 @@ import { escapeHtml } from './render.js';
 import { isRichUnsupported, richState } from './rich.js';
 import type { Target } from './store.js';
 import type { ReplyRef } from './history/types.js';
-import type { PhotoOpts, SendOpts, Transport } from './transport.js';
+import type { DraftOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
 import type { CommandMeta, RouteMessage } from './group/types.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
@@ -33,6 +33,10 @@ function keyboard(opts?: SendOpts): InlineKeyboard | undefined {
     for (const b of row) kb.text(b.text, b.data);
   });
   return kb;
+}
+
+function draftFlags(o?: DraftOpts): { can_stop?: boolean; keep_on_stop?: boolean } {
+  return { ...(o?.canStop ? { can_stop: true } : {}), ...(o?.keepOnStop ? { keep_on_stop: true } : {}) };
 }
 
 function isParseError(e: unknown): boolean {
@@ -131,8 +135,12 @@ export class TelegramTransport implements Transport {
     }
   }
 
-  async draft(t: Target, draftId: number, html: string): Promise<void> {
-    await this.bot.api.sendMessageDraft(t.chatId, draftId, html, { ...this.thread(t), ...(html ? { parse_mode: 'HTML' as const } : {}) });
+  async draft(t: Target, draftId: number, html: string, opts?: DraftOpts): Promise<void> {
+    await this.bot.api.sendMessageDraft(t.chatId, draftId, html, { ...this.thread(t), ...(html ? { parse_mode: 'HTML' as const } : {}), ...draftFlags(opts) });
+  }
+
+  async deleteMessage(t: Target, id: number): Promise<void> {
+    await this.bot.api.deleteMessage(t.chatId, id);
   }
 
   // ---- Bot API 10.1 rich messages (src/rich.ts)
@@ -162,8 +170,9 @@ export class TelegramTransport implements Transport {
     }
   }
 
-  async richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
-    await this.rich(() => this.bot.api.sendRichMessageDraft(t.chatId, draftId, { markdown }, this.thread(t)));
+  async richDraft(t: Target, draftId: number, markdown: string, opts?: DraftOpts): Promise<void> {
+    // Not through this.rich(): a refused rich *draft* (private-chat only method) says nothing about rich messages.
+    await this.bot.api.sendRichMessageDraft(t.chatId, draftId, { markdown }, { ...this.thread(t), ...draftFlags(opts) });
   }
 }
 
@@ -481,6 +490,16 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     }
   });
 
+  // Bot API 10.3: the user tapped the native stop button of a streamed draft (can_stop) = ⏹.
+  bot.on('stopped_message_generation', async (ctx) => {
+    const u = ctx.update.stopped_message_generation;
+    if (!u?.chat || !u.draft_id) return;
+    // Drafts exist only in private chats: the chat id is the user's id.
+    if (!allowed.has(u.chat.id)) return;
+    const target: Target = { chatId: u.chat.id, ...(u.message_thread_id ? { threadId: u.message_thread_id } : {}), ...(hooks.bot?.name ? { bot: hooks.bot.name } : {}) };
+    await manager.onDraftStopped(target, u.draft_id).catch((e) => warn('draft stop', e?.message || e));
+  });
+
   bot.catch((err) => warn('telegram handler error', err.error instanceof Error ? err.error.message : err.error));
 
   // Command menus per role (BotCommandScope): everyone gets the default list; admins of
@@ -528,7 +547,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   if (hooks.lifecycle !== false) await manager.restore();
   // Long polling: no public endpoint or webhook needed.
-  void bot.start({ allowed_updates: ['message', 'edited_message', 'callback_query'], onStart: () => log('telegram: polling') });
+  void bot.start({ allowed_updates: ['message', 'edited_message', 'callback_query', 'stopped_message_generation'], onStart: () => log('telegram: polling') });
 
   return async () => {
     accessEvents.off('revoke', onRevoke);

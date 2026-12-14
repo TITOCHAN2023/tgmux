@@ -11,7 +11,7 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
   - `tmux`：互動式 Claude 跑在 tmux 裡，可以 `tmux attach` 進去看真正的 TUI。輸出來自 Claude 的 transcript，回合邊界由 Claude 的 `SessionStart`、`Stop`、`Notification` hook 回報。
 - 私聊和 Forum 超級群的話題都支援，每個話題各自是獨立的會話
 - 串流回覆：文字即時更新，超過 4096 字自動分段；回覆上方有狀態列（狀態、agent、經過時間、目前的工具），下面是可展開的工具時間軸（✓／✗）和思考片段，結尾顯示用量
-- 終端截圖：tmux 型 agent 可以 `/screenshot` 拿一張彩色終端截圖，或 `/display screenshot` 讓執行中持續更新同一張截圖（對齊 botmux 的截圖卡片）
+- 終端截圖：tmux 型 agent 可以 `/screenshot` 拿一張彩色終端截圖，回合執行中預設每 10 秒貼一張新截圖、刪掉舊的，最新畫面永遠在最下面（對齊 botmux；`/display hidden` 關閉）
 - 權限審批：Claude 要執行工具時，Telegram 會出現「允許／拒絕」按鈕（tmux 模式會轉發 TUI 上的選項）
 - 提問轉發：agent 問使用者問題（Claude AskUserQuestion、Codex request_user_input、Antigravity ask_question、OpenCode question）時，Telegram 會出現選項按鈕，答案再交回 agent；Claude 的權限確認變成「允許／一律允許／拒絕」按鈕
 - 用量：各 runner 每回合回報 token 用量（有的 CLI 也回報花費與 context 視窗）
@@ -92,7 +92,7 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 | `editIntervalMs` | `1500` | 串流訊息兩次編輯之間的最短間隔 |
 | `agents` | 內建清單 | 自訂或覆寫 agent：`{"id": {"driver": "tui", "command": ["opencode"], "options": {...}, "sandbox": false}}`，見下方「支援的 CLI」 |
 | `showUsageInFooter` | `true` | CLI 有回報用量時，在回覆結尾顯示輸入／輸出 token 和上下文用量 |
-| `streamMode` | `edit` | 串流方式：`edit` 反覆編輯回覆訊息；`draft` 在私聊用 Bot API 9.3 的 `sendMessageDraft` 串流文字（打字動畫），回合結束再送出完整訊息（群組仍用 `edit`）；`rich` 用 Bot API 10.1 的 Rich Messages（`sendRichMessage`，私聊另外用 `sendRichMessageDraft` 串流），一則最多約 3 萬字、表格和標題原生顯示，見下方「Rich Messages」。伺服器不支援時自動改回 `edit` |
+| `streamMode` | `auto` | 串流方式。`auto`：私聊用 Telegram 原生串流（`sendRichMessageDraft`：狀態列含即時秒數、工具步驟、`<tg-thinking>` 思考區塊、回覆文字，附原生停止鍵），回合結束用 `sendRichMessage` 留下完整回覆；群組編輯 HTML 訊息。`edit`：一律編輯訊息。`draft`：私聊用 `sendMessageDraft`（HTML）串流、結束送 HTML 訊息。`rich`：Rich Messages 全面使用（私聊串流同 `auto`）。某個聊天拒絕草稿方法（400／404）時自動降級（rich 草稿 → HTML 草稿 → 編輯），每個聊天只記一次 log |
 | `screenshot` | 自動偵測 | 終端截圖：`fonts`（`mono`、`cjk`、`emoji` 字型檔路徑）、`fontSize`（預設 14）、`scale`（預設 1.5）、`intervalMs`（即時截圖間隔，預設 10000），見下方「回覆狀態列與終端截圖」 |
 | `timezone` | 主機時區 | 定時任務用的 IANA 時區（例如 `Asia/Taipei`）；環境變數 `TGMUX_TIMEZONE` 優先 |
 | `bots` | 無（單一 bot） | 多個 bot，見下方「多 bot 協作」；`tgmux setup --add-bot` 引導新增 |
@@ -109,7 +109,7 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 
 ```bash
 tgmux start -d           # 背景執行，日誌寫到 ~/.tgmux/logs/tgmux.log
-tgmux status             # daemon 狀態、保活方式、目前的會話
+tgmux status             # daemon 狀態、保活方式、目前的會話（--json：機器可讀，含 busy）
 tgmux logs [-f] [-n 50]  # 看日誌（-f 持續跟隨）
 tgmux stop | restart
 tgmux start              # 前景執行
@@ -156,7 +156,7 @@ tgmux service uninstall
 | `/forklist` | 列出從目前會話分叉出去的會話：狀態、繼承方式、話題連結（超級群） |
 | `/cot on\|off` | 顯示或隱藏回覆裡的工具時間軸和思考片段，整個聊天適用（狀態列仍會顯示） |
 | `/screenshot`（`/shot`） | 傳一張目前的終端截圖（tmux 型 agent） |
-| `/display screenshot\|hidden` | 這個會話的即時截圖開關（會保存）：開啟時，回合執行中會持續更新同一張截圖 |
+| `/display screenshot\|hidden` | 這個會話的即時截圖開關（會保存，預設開啟）：回合執行中每 10 秒貼新截圖並刪掉上一張 |
 | `/usage` | 目前會話、這個聊天今天和近 7 天的 token 用量 |
 | `/budget` | 今日預算用了多少；管理者 `/budget override` 解除這個聊天今天的限制、`/budget clear` 恢復 |
 | `/schedule …` | 定時任務：`/schedule 每天9:00 內容` 新增（可加 `新話題`、`靜默`、`--workdays`、`--if '…'` 等選項），`/schedule list`、`/schedule runs <id>`、`/schedule update <id> --…`、`/schedule remove\|pause\|resume\|run <id>` 管理 |
@@ -221,10 +221,17 @@ tgmux service uninstall
 - 窗格在 copy mode 往上捲時，截的是捲動後看到的那一段（`#{scroll_position}`），說明文字會標「捲動檢視（往上 N 行）」。
 - 主機上沒有任何字型有的符號（例如 Claude Code 的 ⏵⏵、只有彩色 emoji 字型才有的 ⏺）會換成相近的舊字元（⏵→▶、⏴→◀、⏺→●、⎿→└、✻／✶→*…），不會出現豆腐方塊；有字型時維持原樣（用 `fc-list` 判斷，沒有 fontconfig 時一律替換）。
 - 無終端（遠端協定）型的 agent（`claude-headless`、`codex-headless`、各種 ACP）沒有畫面：`/screenshot`、📸、`/display` 會直接說明，不會假裝截圖失敗。
-- `/display screenshot` 打開即時截圖（每個會話各自保存）：回合執行中，同一張圖每 10 秒更新一次（`editMessageMedia`），你傳訊息或按按鈕後 1 秒再更新一次；畫面沒變就不更新，回合結束時更新最後一張並移除按鈕。執行中按 📸 會切換這個開關。
+- 即時截圖（tmux 型會話預設開啟，`/display hidden` 關閉，每個會話各自保存；`screenshot.defaultMode` 改預設）：回合執行中每 10 秒先貼一張新截圖、再刪掉上一張（`screenshot.update: "resend"`，預設），最新畫面永遠在聊天最下面；刪除失敗（超過 48 小時、群組沒權限）時改成原地編輯，`screenshot.update: "edit"` 則一律原地編輯。你傳訊息或按按鈕後 1 秒再更新一次；畫面沒變就不更新。群組至少 10 秒一張，並和狀態列的秒數更新共用每分鐘 20 則的額度。回合結束時留下最後一張（無按鈕），再送出最終回覆，讓回覆是最後一則。執行中按 📸 會切換這個開關。
 - 同一個聊天室的截圖上傳至少相隔 3 秒。
 - `@napi-rs/canvas` 是選用相依套件（`npm install` 預設會裝，平台有預編譯檔）。沒裝或載入失敗時，截圖改成 `<pre>` 文字畫面。設 `TGMUX_NO_CANVAS=1` 可以強制用文字。
 - 字型不隨專案附帶。依序找：`config.json` 的 `screenshot.fonts`、環境變數 `TGMUX_FONT_MONO`／`TGMUX_FONT_CJK`／`TGMUX_FONT_EMOJI`、`~/.tgmux/fonts/`、常見系統路徑（DejaVu Sans Mono、Noto Sans CJK、Noto Color Emoji、macOS 的 Menlo／PingFang），最後用 `fc-match`。Debian／Ubuntu 可以裝 `fonts-dejavu-core fonts-noto-cjk fonts-noto-color-emoji`。
+
+## 重啟不中斷回合
+
+- daemon 收到 SIGTERM 時先把待送的編輯送出；進行中的回合（回覆訊息 id 或草稿 id、開始時間、Claude transcript 的位置）存在 `state.json`。
+- 重啟後，Claude tmux 會話接回同一則回覆（或同一個草稿），從回合開始的位置重讀 transcript（不漏也不重複），秒數從原本的開始時間算。daemon 停機期間 Claude 已經答完、Stop hook 送不到時，靠 transcript 的回合結束紀錄（`stop_hook_summary`／`turn_duration`）或畫面閒置判斷收尾。
+- codex（tmux）和畫面擷取型 TUI 目前無法重播停機期間的輸出：重啟後那則回覆會標成「已中斷」並說明 CLI 仍在背景執行，可用 `/screenshot` 查看。無終端型 agent 的行程會隨 daemon 結束，關機時回覆直接標成已中斷。
+- `tgmux stop`／`tgmux restart` 遇到執行中的回合會先提示並等待（最多 60 秒），`--force` 不等；`tgmux status --json` 可以先查 `busy`。
 
 ## Rich Messages（`"streamMode": "rich"`）
 
