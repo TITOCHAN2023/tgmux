@@ -542,6 +542,9 @@ export class E2E {
     await this.stop().catch(() => {});
     const bad = this.problems();
     spawnSync('tmux', ['-L', this.tmuxSocket, 'kill-server'], { stdio: 'ignore' });
+    // tmux leaves the socket file behind after kill-server
+    const dir = process.env.TMUX_TMPDIR || '/tmp';
+    if (typeof process.getuid === 'function') fs.rmSync(path.join(dir, `tmux-${process.getuid()}`, this.tmuxSocket), { force: true });
     this.tg.stop();
     if (!process.env.E2E_KEEP) fs.rmSync(this.home, { recursive: true, force: true });
     if (bad.length) throw new Error(`daemon log of ${this.name} shows errors:\n${bad.join('\n')}`);
