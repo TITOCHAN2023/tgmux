@@ -94,6 +94,9 @@ interface PendingAsk {
   openedAt?: number;
 }
 
+import { t, withLocale, type Locale } from './i18n/index.js';
+import { lastLanguageCode, resolveLocale, setTargetLocaleResolver, withTargetLocale } from './i18n/resolve.js';
+
 export interface InboundMessage {
   target: Target;
   text: string;
@@ -172,6 +175,8 @@ export class Manager {
     private binDir: string,
   ) {
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
+    // i18n: chats resolve their locale here (store + config); src/i18n/resolve.ts has the order.
+    setTargetLocaleResolver((tg) => this.localeFor(tg));
     this.display = this.makeDisplay();
     const grace = Number(cfg.ipc?.turnGraceSeconds);
     const rw = Number(cfg.ipc?.restartWindowMinutes);
@@ -228,7 +233,22 @@ export class Manager {
 
   // ---------------------------------------------------------------- inbound
 
+  /** i18n: the UI language of a chat (/lang, bot config, global config, language_code when "auto"). */
+  localeFor(target: { chatId: number; bot?: string }, languageCode?: string): Locale {
+    const bot = botOf(target as Target);
+    return resolveLocale({
+      chat: this.store.chatSettings(target.chatId, bot).locale,
+      bot: this.cfg.bots?.find((b) => b.name === bot)?.locale,
+      global: this.cfg.locale,
+      languageCode: languageCode ?? lastLanguageCode(target.chatId, (target as Target).bot),
+    });
+  }
+
   async onMessage(m: InboundMessage): Promise<AutoResult | void> {
+    return withTargetLocale(m.target, () => this.onMessageIn(m));
+  }
+
+  private async onMessageIn(m: InboundMessage): Promise<AutoResult | void> {
     if (await this.answerByText(m)) return;
     // ---- sendmode: the turn's final is out and the CLI is winding down (botmux: a final ends the
     // turn). A message now is not merged into the finished turn: it waits and runs as the next one.
@@ -411,6 +431,10 @@ export class Manager {
   }
 
   async command(target: Target, cmd: string, arg: string): Promise<string | undefined> {
+    return withTargetLocale(target, () => this.commandIn(target, cmd, arg));
+  }
+
+  private async commandIn(target: Target, cmd: string, arg: string): Promise<string | undefined> {
     const key = keyOf(target);
     const rec = this.store.activeFor(key);
     const live = rec ? this.live.get(rec.id) : undefined;
@@ -484,6 +508,13 @@ export class Manager {
 
   /** Inline-button callback. Returns the toast text. */
   async onButton(data: string, userId?: number): Promise<string> {
+    // Buttons carry a session id or ask token, not a chat: run in that session's chat locale.
+    const [k0, id0] = data.split(':');
+    const tgt = k0 === 'aq' ? this.asks.get(id0)?.target : id0 ? this.store.get(id0)?.target : undefined;
+    return withTargetLocale(tgt, () => this.onButtonIn(data, userId));
+  }
+
+  private async onButtonIn(data: string, userId?: number): Promise<string> {
     const [kind, id, key] = data.split(':');
     if (kind === 'aq') return this.onAskButton(id, key);
     if (kind === 'rs') return this.resumeButton(id);
@@ -838,9 +869,30 @@ export class Manager {
       }
       case 'usage':
         return this.usageReport(target);
+      case 'lang':
+      case 'language':
+        return this.langCommand(target, arg);
       default:
         return undefined;
     }
+  }
+
+  /** /lang [en|zh-TW|auto|reset]: this chat's UI language (src/i18n/resolve.ts). */
+  private langCommand(target: Target, arg: string): string {
+    const a = arg.trim().toLowerCase();
+    const bot = botOf(target);
+    if (a === 'reset' || a === 'default') {
+      this.store.setChatSettings(target.chatId, { locale: undefined }, bot);
+      return withLocale(this.localeFor(target), () => t('i18n.lang.reset', { locale: this.localeFor(target) }));
+    }
+    const want = a === 'auto' ? 'auto' : a.startsWith('zh') ? 'zh-TW' : a.startsWith('en') ? 'en' : undefined;
+    if (!a || !want) {
+      const set = this.store.chatSettings(target.chatId, bot).locale;
+      return `${a ? `${t('i18n.lang.unknown', { value: arg.trim() })}\n` : ''}${t('i18n.lang.current', { locale: this.localeFor(target), setting: set ?? t('i18n.lang.inherit') })}\n${t('i18n.lang.usage')}`;
+    }
+    this.store.setChatSettings(target.chatId, { locale: want }, bot);
+    audit('chat.locale', { chatId: target.chatId, bot, locale: want });
+    return withLocale(this.localeFor(target), () => t('i18n.lang.set', { locale: want === 'auto' ? `auto → ${this.localeFor(target)}` : want }));
   }
 
   private async listChatSessions(target: Target): Promise<void> {
@@ -1538,6 +1590,17 @@ export class Manager {
   // ---------------------------------------------------------------- IPC (tgmux send / hooks)
 
   async onIpc(req: IpcRequest): Promise<unknown> {
+    if (req.op === 'status') return this.onIpcIn(req);
+    let tgt: Target | undefined;
+    try {
+      tgt = this.authIpc(req as IpcAuthReq, req.op === 'hook' ? 'read' : 'chat').target;
+    } catch {
+      /* onIpcIn reports the auth error */
+    }
+    return withTargetLocale(tgt, () => this.onIpcIn(req));
+  }
+
+  private async onIpcIn(req: IpcRequest): Promise<unknown> {
     if (req.op === 'status') {
       return this.store.listActive().map((r) => ({
         id: r.id,
@@ -1632,8 +1695,10 @@ export class Manager {
     for (const rec of this.store.listActive()) {
       const spec = this.cfg.agents[rec.agent];
       const alive = isTmuxAgent(spec) && this.tmuxAlive(rec);
-      if (rec.turn) await this.resumeTurn(rec, alive).catch((e) => warn('resume turn', rec.id.slice(0, 8), e?.message));
-      else if (alive) await this.ensureRunner(this.liveOf(rec)).catch((e) => warn('restore', rec.id, e.message));
+      await withTargetLocale(rec.target, async () => {
+        if (rec.turn) await this.resumeTurn(rec, alive).catch((e) => warn('resume turn', rec.id.slice(0, 8), e?.message));
+        else if (alive) await this.ensureRunner(this.liveOf(rec)).catch((e) => warn('restore', rec.id, e.message));
+      });
     }
     // Queued /fork requests survive restarts (state.json). A tmux turn still in flight runs them when
     // it ends; otherwise (headless processes died with the daemon) they run now.
@@ -1642,7 +1707,7 @@ export class Manager {
       const inFlight = !!this.live.get(rec.id)?.busy || (this.creds.restoredOpen(rec.id) && isTmuxAgent(this.cfg.agents[rec.agent]) && tmuxHasSession(tmuxName(rec)));
       if (inFlight) continue;
       log(`restore: running ${rec.pendingForks.length} queued fork(s) of ${rec.id.slice(0, 8)}`);
-      void this.afterTurn(this.liveOf(rec)).catch((e) => warn('restore forks', e?.message));
+      void withTargetLocale(rec.target, () => this.afterTurn(this.liveOf(rec))).catch((e) => warn('restore forks', e?.message));
     }
   }
 
@@ -1727,6 +1792,10 @@ export class Manager {
 
   /** The user tapped the native stop button of a streamed draft (Update stopped_message_generation). */
   async onDraftStopped(target: Target, draftId: number): Promise<void> {
+    return withTargetLocale(target, () => this.onDraftStoppedIn(target, draftId));
+  }
+
+  private async onDraftStoppedIn(target: Target, draftId: number): Promise<void> {
     for (const live of this.live.values()) {
       if (live.busy && live.reply?.nativeDraftId === draftId && live.rec.target.chatId === target.chatId) {
         log(`draft stop: interrupting ${live.rec.id.slice(0, 8)}`);
@@ -2082,7 +2151,16 @@ export class Manager {
     }
   }
 
+  /** Runner callbacks run in the session's chat locale (they fire outside any Telegram update). */
   private events(live: Live): RunnerEvents {
+    const ev = this.eventsIn(live) as unknown as Record<string, unknown>;
+    for (const [k, f] of Object.entries(ev)) {
+      if (typeof f === 'function') ev[k] = (...a: unknown[]) => withLocale(this.localeFor(live.rec.target), () => (f as (...x: unknown[]) => unknown)(...a));
+    }
+    return ev as unknown as RunnerEvents;
+  }
+
+  private eventsIn(live: Live): RunnerEvents {
     return {
       title: (name) => this.onCliTitle(live, name),
       init: (cliSessionId, transcriptPath) => {

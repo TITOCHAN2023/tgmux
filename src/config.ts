@@ -5,6 +5,8 @@ import { audit } from './audit.js';
 import { SecretStore } from './secrets.js';
 import { readPrivateFile } from './secure-fs.js';
 import type { GroupConfig, GroupCreationDefaults } from './group/types.js';
+import { setDefaultLocale, type LocaleSetting } from './i18n/index.js';
+import { defaultLocaleFor } from './i18n/resolve.js';
 
 /** How tgmux drives an agent CLI. */
 export type Driver =
@@ -68,6 +70,11 @@ export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
  * the bot's value wins. See docs/chat-features.md.
  */
 export interface ChatOptions {
+  /**
+   * UI language: "en", "zh-TW" or "auto" (Telegram language_code of the sender). Per bot wins
+   * over global; a chat's /lang wins over both. Unset in an existing config = zh-TW (src/i18n/resolve.ts).
+   */
+  locale?: LocaleSetting;
   /** Users ignored everywhere (admins / allowedUsers cannot be blocked). */
   blockedUsers?: number[];
   /** Anyone may DM the bot (talk only; operating commands still need allowedUsers). */
@@ -310,6 +317,7 @@ export function loadConfig(): Config {
   if (fs.existsSync(paths.config)) {
     raw = JSON.parse(fs.readFileSync(paths.config, 'utf8'));
   }
+  setDefaultLocale(defaultLocaleFor(raw.locale, fs.existsSync(paths.config)));
   const cfg: Config = { ...DEFAULTS, ...raw };
   cfg.defaultCwd = expandHome(cfg.defaultCwd);
   cfg.allowedUsers = (cfg.allowedUsers || []).map(Number).filter(Number.isFinite);
@@ -333,8 +341,25 @@ export function loadConfig(): Config {
 export function writeDefaultConfig(): boolean {
   if (fs.existsSync(paths.config)) return false;
   const { agents: _a, ...rest } = DEFAULTS;
-  fs.writeFileSync(paths.config, JSON.stringify({ ...rest, defaultCwd: '~' }, null, 2) + '\n', { mode: 0o600 });
+  // Fresh install: English unless the environment says Chinese (TGMUX_LOCALE / LANG).
+  const locale = defaultLocaleFor(undefined, false);
+  fs.writeFileSync(paths.config, JSON.stringify({ locale, ...rest, defaultCwd: '~' }, null, 2) + '\n', { mode: 0o600 });
   return true;
+}
+
+/**
+ * Process default locale for CLI commands, before (or without) a full loadConfig: the
+ * config's `locale`, zh-TW for an existing config without one, else TGMUX_LOCALE / LANG, else en.
+ */
+export function initLocaleFromConfig(): void {
+  let raw: { locale?: unknown } = {};
+  const exists = fs.existsSync(paths.config);
+  try {
+    if (exists) raw = JSON.parse(fs.readFileSync(paths.config, 'utf8'));
+  } catch {
+    /* unreadable config: loadConfig reports it */
+  }
+  setDefaultLocale(defaultLocaleFor(raw?.locale, exists));
 }
 
 let secretStore: SecretStore | undefined;

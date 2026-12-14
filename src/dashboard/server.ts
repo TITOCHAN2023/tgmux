@@ -1,4 +1,5 @@
 import { audit } from '../audit.js';
+import { getDefaultLocale, parseLocaleSetting, withLocale, type Locale } from '../i18n/index.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -99,6 +100,22 @@ const defaultIo: TerminalIo = { capture: captureScreen, keys: sendKeys, text: se
 /** /assets/<file>.js|css and /assets/tabs/<tab>.js (per-tab modules). */
 const ASSET_RE = /^\/assets\/((?:tabs\/)?[a-z0-9][a-z0-9-]*)\.(js|css)$/;
 const ASSET_TYPES: Record<string, string> = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8' };
+/**
+ * i18n: the dashboard's UI language for a request: X-Tgmux-Lang header (the page sends it),
+ * else the tgmux_lang cookie, else Accept-Language when it is zh* / en, else the process default.
+ */
+export function requestLocale(req: Pick<http.IncomingMessage, 'headers'>): Locale {
+  const h = parseLocaleSetting(String(req.headers['x-tgmux-lang'] ?? ''));
+  if (h && h !== 'auto') return h;
+  const c = /(?:^|;\s*)tgmux_lang=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1];
+  const fromCookie = parseLocaleSetting(c ? decodeURIComponent(c) : '');
+  if (fromCookie && fromCookie !== 'auto') return fromCookie;
+  const al = String(req.headers['accept-language'] ?? '').split(',')[0]?.trim();
+  const fromAl = parseLocaleSetting(al);
+  if (fromAl && fromAl !== 'auto' && (req.headers['x-tgmux-lang'] === 'auto' || c === 'auto')) return fromAl;
+  return getDefaultLocale();
+}
+
 /** Telegram Web runs Mini Apps in an iframe; only /app may be framed, and only by Telegram. */
 const MINIAPP_FRAME = "frame-ancestors https://web.telegram.org https://*.telegram.org";
 
@@ -182,7 +199,8 @@ export class Dashboard {
   async start(): Promise<number> {
     loadOrCreateToken(this.settings.tokenFile);
     const server = http.createServer((req, res) => {
-      this.handle(req, res).catch((e) => {
+      // i18n: API messages follow the UI language (header X-Tgmux-Lang / cookie tgmux_lang set by the language switch).
+      withLocale(requestLocale(req), () => this.handle(req, res)).catch((e) => {
         warn('dashboard', e?.message || e);
         if (!res.headersSent) this.json(res, 500, { error: 'internal error' });
         else res.end();
@@ -317,6 +335,8 @@ export class Dashboard {
         res.setHeader('Content-Security-Policy', SECURITY_HEADERS['Content-Security-Policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
         return this.file(res, 'term.html', 'text/html; charset=utf-8');
       }
+      const cat = /^\/assets\/i18n\/(en|zh-TW)\.json$/.exec(p);
+      if (cat) return this.file(res, `i18n/${cat[1]}.json`, 'application/json; charset=utf-8');
       const asset = ASSET_RE.exec(p);
       if (asset) return this.file(res, `${asset[1]}.${asset[2]}`, ASSET_TYPES[asset[2]]);
       if (p === '/favicon.ico') return this.text(res, 404, '');

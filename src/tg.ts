@@ -21,6 +21,8 @@ import type { CommandMeta, RouteMessage } from './group/types.js';
 import type { ChatCmdCtx, ChatTgHooks, UserRef, Verdict } from './chatcmd/types.js';
 // ---- events (src/events.ts) / integrations (src/hooks/telegram.ts, src/voice/)
 import { onMyChatMember } from './hooks/telegram.js';
+import { getDefaultLocale, SUPPORTED_LOCALES, t, withLocale, type Locale } from './i18n/index.js';
+import { rememberLanguageCode } from './i18n/resolve.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
 
@@ -405,6 +407,15 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     // Inside a forum topic that already has a session, every message continues it.
     return !!target.threadId && manager.hasSession(target);
   };
+
+  // i18n: every update runs in its chat's locale (/lang, bot / global config, language_code when "auto").
+  bot.use((ctx, next) => {
+    const chatId = ctx.chat?.id ?? ctx.from?.id;
+    if (chatId === undefined) return next();
+    const code = ctx.from?.is_bot ? undefined : ctx.from?.language_code;
+    rememberLanguageCode(chatId, hooks.bot?.name, code);
+    return withLocale(manager.localeFor({ chatId, ...(hooks.bot?.name ? { bot: hooks.bot.name } : {}) }, code), next);
+  });
 
   bot.on('callback_query:data', async (ctx) => {
     const data = ctx.callbackQuery.data;
@@ -793,11 +804,15 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     ...(hooks.commands?.dash ? [{ command: 'dash', description: '管理後台（Mini App）' }] : []),
     ...(hooks.chat?.menu() ?? []),
     ...(hooks.menuExtra?.() ?? []).slice(0, 30), // ---- extensions: plugin commands
+    { command: 'lang', description: t('i18n.menu.lang') },
     { command: 'help', description: '說明' },
   ];
-  const menus = new CommandMenus(bot, baseCommands(), () => adminsFor(cfg, hooks.bot?.name), () => [...allowed]);
+  // i18n: one menu per locale (setMyCommands language_code scopes); admins get theirs in their chat's locale.
+  const menuFor = (loc: Locale) => withLocale(loc, baseCommands);
+  const botName = hooks.bot?.name;
+  const menus = new CommandMenus(bot, menuFor, () => adminsFor(cfg, botName), () => [...allowed], (uid) => manager.localeFor({ chatId: uid, ...(botName ? { bot: botName } : {}) }));
   await menus.init();
-  const offMenu = hooks.watchMenu?.(() => void menus.setBase(baseCommands())); // ---- extensions
+  const offMenu = hooks.watchMenu?.(() => void menus.setBase(menuFor)); // ---- extensions
   const onAdmins = () => void menus.refresh();
   accessEvents.on('admins', onAdmins);
 
@@ -831,28 +846,48 @@ export class CommandMenus {
 
   constructor(
     private bot: Pick<Bot, 'api'>,
-    private base: MenuCommand[],
+    /** The default list, or one per locale (i18n: also sent with language_code "en" / "zh"). */
+    private base: MenuCommand[] | ((loc: Locale) => MenuCommand[]),
     private admins: () => number[],
     /** Users who may hold a stale admin menu from an earlier run (cleared quietly at start). */
     private others: () => number[] = () => [],
+    /** i18n: the locale of a user's private chat (their admin menu). Default: the process default. */
+    private localeOf: (uid: number) => Locale = () => getDefaultLocale(),
   ) {}
 
+  private list(loc: Locale): MenuCommand[] {
+    const base = this.base;
+    return typeof base === 'function' ? withLocale(loc, () => base(loc)) : base;
+  }
+
+  private fingerprint(base: MenuCommand[] | ((loc: Locale) => MenuCommand[])): string {
+    return JSON.stringify(typeof base === 'function' ? SUPPORTED_LOCALES.map((l) => withLocale(l, () => base(l))) : base);
+  }
+
   /** extensions: a new default list (plugin commands changed); re-sends the default and admin menus. */
-  async setBase(base: MenuCommand[]): Promise<void> {
-    if (JSON.stringify(base) === JSON.stringify(this.base)) return;
+  async setBase(base: MenuCommand[] | ((loc: Locale) => MenuCommand[])): Promise<void> {
+    const before = this.fingerprint(this.base);
     this.base = base;
+    if (this.fingerprint(base) === before) return;
     this.shown.clear();
     await this.init();
   }
 
-  adminCommands(): MenuCommand[] {
-    const i = this.base.findIndex((c) => c.command === 'help');
-    const extra = { command: 'admin', description: '管理：使用者、配對碼、所有會話（僅限管理者）' };
-    return i < 0 ? [...this.base, extra] : [...this.base.slice(0, i), extra, ...this.base.slice(i)];
+  adminCommands(loc: Locale = getDefaultLocale()): MenuCommand[] {
+    const base = this.list(loc);
+    const i = base.findIndex((c) => c.command === 'help');
+    const extra = { command: 'admin', description: withLocale(loc, () => '管理：使用者、配對碼、所有會話（僅限管理者）') };
+    return i < 0 ? [...base, extra] : [...base.slice(0, i), extra, ...base.slice(i)];
   }
 
   async init(): Promise<void> {
-    await this.bot.api.setMyCommands(this.base).catch((e) => warn('setMyCommands', e.message));
+    await this.bot.api.setMyCommands(this.list(getDefaultLocale())).catch((e) => warn('setMyCommands', e.message));
+    if (typeof this.base === 'function') {
+      // Users whose Telegram app language is zh* / en see that list (Telegram matches ISO 639-1 codes).
+      for (const loc of SUPPORTED_LOCALES) {
+        await this.bot.api.setMyCommands(this.list(loc), { language_code: loc === 'zh-TW' ? 'zh' : 'en' }).catch((e) => warn(`setMyCommands (${loc})`, e.message));
+      }
+    }
     // Demoted while the daemon was down: their private menu still lists /admin. Telegram keeps
     // menus across restarts, so drop non-admin scopes once (best effort, small lists only).
     const admins = new Set(this.admins());
@@ -866,7 +901,7 @@ export class CommandMenus {
     for (const uid of want) {
       if (this.shown.has(uid)) continue;
       try {
-        await this.bot.api.setMyCommands(this.adminCommands(), { scope: { type: 'chat', chat_id: uid } });
+        await this.bot.api.setMyCommands(this.adminCommands(this.localeOf(uid)), { scope: { type: 'chat', chat_id: uid } });
         this.shown.add(uid);
       } catch (e: any) {
         // e.g. the admin never opened a private chat with this bot yet: retried on the next refresh.

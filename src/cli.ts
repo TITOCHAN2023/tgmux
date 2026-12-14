@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
-import { ensureHome, loadConfig, paths, secrets, writeDefaultConfig } from './config.js';
+import { ensureHome, initLocaleFromConfig, loadConfig, paths, secrets, writeDefaultConfig } from './config.js';
 import { ConsoleTransport, readConsoleLines } from './console.js';
 import { startDashboard } from './dashboard/server.js';
 import { dashboardCommand } from './dashboard/cli.js';
@@ -136,6 +136,7 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
 `;
 
 async function main(argv: string[]): Promise<number> {
+  initLocaleFromConfig();
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case 'init':
