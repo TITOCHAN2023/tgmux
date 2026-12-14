@@ -36,6 +36,7 @@ export class StreamRunner implements Runner {
     const proc = spawn(bin, [...lead, ...args], { cwd: this.o.cwd, env: this.o.env, stdio: 'pipe' });
     this.proc = proc;
     proc.on('error', (e) => warn('claude spawn error', e.message));
+    proc.stdin.on('error', () => {}); // EPIPE when claude exits mid-write; 'exit' reports it
     readline.createInterface({ input: proc.stdout }).on('line', (l) => this.onLine(l));
     readline.createInterface({ input: proc.stderr }).on('line', (l) => {
       this.stderrTail.push(l);

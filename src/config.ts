@@ -59,7 +59,17 @@ export interface Config {
   /** Optional central context hub; without it history is stored locally. */
   hub?: { url: string; tokenFile?: string };
   /** Message history (local JSONL; also pushed to the hub when `hub` is set). */
-  history?: { enabled?: boolean; retentionDays?: number; maxPerChat?: number };
+  history?: { enabled?: boolean; retentionDays?: number; maxPerChat?: number; /** Tag records with this machine's hostname (sent to the hub). Default off. */ recordHost?: boolean };
+  /** Management web + web terminal. Defaults: enabled, 127.0.0.1:7895 (see src/dashboard/settings.ts). */
+  dashboard?: {
+    enabled?: boolean;
+    host?: string;
+    port?: number;
+    /** Base URL for links when served behind a reverse proxy, e.g. https://tgmux.example.com */
+    publicUrl?: string;
+    /** Lifetime of writable terminal links (/term). */
+    termLinkMinutes?: number;
+  };
   /** Stream-mode processes idle this long are stopped (session is kept and resumed later). */
   idleMinutes: number;
   /** Min interval between edits of one streaming message. */

@@ -1,0 +1,169 @@
+'use strict';
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let csrf = '';
+  let timer = 0;
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      method: opts.method || 'GET',
+      credentials: 'same-origin',
+      headers: opts.method === 'POST' ? { 'X-Tgmux-Csrf': csrf } : {},
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401) { showLogin(); throw new Error('unauthorized'); }
+    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    return body;
+  }
+
+  function el(tag, attrs = {}, ...children) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v);
+    }
+    for (const c of children) if (c != null) e.append(c);
+    return e;
+  }
+
+  function fmtTime(ms) {
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function showError(msg) {
+    const e = $('error');
+    e.textContent = msg || '';
+    e.hidden = !msg;
+  }
+
+  function showLogin() {
+    clearInterval(timer);
+    $('login').hidden = false;
+    $('nav').hidden = true;
+    $('logout').hidden = true;
+    for (const t of document.querySelectorAll('.tab')) t.hidden = true;
+  }
+
+  const STATUS = { busy: '執行中', idle: '閒置', stopped: '未啟動' };
+
+  async function openWritable(id) {
+    // Open synchronously so popup blockers allow it, then point it at the link.
+    const w = window.open('about:blank', '_blank');
+    try {
+      const r = await api(`/api/sessions/${id}/term-link`, { method: 'POST' });
+      if (w) w.location.href = r.path; else location.href = r.path;
+    } catch (e) {
+      if (w) w.close();
+      showError(`無法取得可寫連結：${e.message}`);
+    }
+  }
+
+  async function action(id, what, confirmText) {
+    if (confirmText && !confirm(confirmText)) return;
+    try {
+      const r = await api(`/api/sessions/${id}/${what}`, { method: 'POST' });
+      if (!r.ok && what === 'interrupt') showError('這個會話目前沒有執行中的回合。');
+      else showError('');
+    } catch (e) {
+      showError(`操作失敗：${e.message}`);
+    }
+    loadSessions();
+  }
+
+  async function loadSessions() {
+    const { sessions } = await api('/api/sessions');
+    const tb = $('sessions');
+    tb.replaceChildren();
+    sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const s of sessions) {
+      const where = s.target.threadId ? `${s.target.chatId} / ${s.target.threadId}` : String(s.target.chatId);
+      const ops = el('td', { class: 'actions' });
+      if (s.tmux) {
+        ops.append(
+          el('a', { href: `/term/${s.id}`, target: '_blank', rel: 'noopener', text: '唯讀終端' }),
+          el('button', { class: 'link', text: '可寫終端', onclick: () => openWritable(s.id) }),
+        );
+      }
+      const stop = el('button', { class: 'link', text: '中斷', title: '中斷目前回合，會話保留', onclick: () => action(s.id, 'interrupt') });
+      stop.disabled = s.status !== 'busy';
+      ops.append(
+        stop,
+        el('button', { class: 'link danger', text: '關閉', onclick: () => action(s.id, 'close', `關閉會話 ${s.id.slice(0, 8)}？CLI 行程會結束，聊天室的下一則訊息會開新會話。`) }),
+      );
+      tb.append(el('tr', {},
+        el('td', { class: 'mono' }, s.id.slice(0, 8), s.attach ? el('code', { class: 'attach', text: s.attach, title: '在主機上執行以進入 tmux' }) : null),
+        el('td', { text: s.agent }),
+        el('td', { class: 'mono', text: where }),
+        el('td', { class: 'mono path', text: s.cwd }),
+        el('td', {}, el('span', { class: `status ${s.status}`, text: STATUS[s.status] || s.status })),
+        el('td', { text: fmtTime(s.createdAt) }),
+        el('td', { text: fmtTime(s.updatedAt) }),
+        ops,
+      ));
+    }
+    $('sessions-empty').hidden = sessions.length > 0;
+    $('sessions-meta').textContent = `${sessions.length} 個進行中 · 每 5 秒更新`;
+  }
+
+  async function loadAgents() {
+    const { agents } = await api('/api/agents');
+    const tb = $('agents');
+    tb.replaceChildren();
+    for (const a of agents) {
+      tb.append(el('tr', {},
+        el('td', { class: 'mono', text: a.id + (a.default ? '（預設）' : '') }),
+        el('td', { class: 'mono', text: a.driver }),
+        el('td', { class: 'mono path', text: a.command }),
+        el('td', { class: 'mono path' }, a.path ? document.createTextNode(a.path) : el('span', { class: 'error', text: '找不到' })),
+        el('td', { text: a.description || '' }),
+      ));
+    }
+  }
+
+  async function loadConfig() {
+    const r = await api('/api/config');
+    $('config').textContent = JSON.stringify({ ...r.config, dashboard: r.dashboard }, null, 2);
+  }
+
+  async function loadLogs() {
+    const { lines } = await api('/api/logs?n=300');
+    const pre = $('logs');
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+    pre.textContent = lines.join('\n') || '（沒有紀錄）';
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  }
+
+  const LOADERS = { sessions: loadSessions, agents: loadAgents, config: loadConfig, logs: loadLogs };
+
+  function route() {
+    const tab = (location.hash || '#sessions').slice(1);
+    const name = LOADERS[tab] ? tab : 'sessions';
+    for (const t of document.querySelectorAll('.tab')) t.hidden = t.id !== `tab-${name}`;
+    for (const a of document.querySelectorAll('nav a')) a.classList.toggle('active', a.dataset.tab === name);
+    clearInterval(timer);
+    const run = () => LOADERS[name]().then(() => showError(''), (e) => e.message !== 'unauthorized' && showError(e.message));
+    run();
+    if (name === 'sessions' || name === 'logs') timer = setInterval(run, 5000);
+  }
+
+  async function main() {
+    const me = await fetch('/api/me', { credentials: 'same-origin' }).then((r) => r.json()).catch(() => ({}));
+    if (!me.authed) return showLogin();
+    csrf = me.csrf;
+    $('nav').hidden = false;
+    $('logout').hidden = false;
+    $('logout').addEventListener('click', async () => {
+      await api('/api/logout', { method: 'POST' }).catch(() => {});
+      showLogin();
+    });
+    $('logs-refresh').addEventListener('click', () => loadLogs());
+    window.addEventListener('hashchange', route);
+    route();
+  }
+
+  main();
+})();

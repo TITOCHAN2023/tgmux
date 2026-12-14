@@ -159,6 +159,10 @@ export class Manager {
         await this.ensureRunner(this.liveOf(rec));
         return `在主機上執行：\n<code>${escapeHtml(tmuxAttach(rec))}</code>\n離開時按 Ctrl-b d，不要用 Ctrl-c。`;
       }
+      case 'term': {
+        const l = await this.termLink(target);
+        return `可寫網頁終端（${l.minutes} 分鐘內有效，請勿轉傳）：\n${escapeHtml(l.url)}`;
+      }
       case 'close': {
         if (!rec) return '這裡沒有會話。';
         await this.closeSession(rec);
@@ -233,6 +237,70 @@ export class Manager {
 
   private async expireAsks(sessionId: string): Promise<void> {
     for (const [tok, a] of this.asks) if (a.sessionId === sessionId) await this.closeAsk(tok, '已失效');
+  }
+
+  // ---------------------------------------------------------------- dashboard / web terminal
+
+  private termLinker?: (sessionId: string) => { url: string; minutes: number };
+
+  /** The dashboard registers how to mint writable terminal links (for /term). */
+  setTermLinker(fn: (sessionId: string) => { url: string; minutes: number }): void {
+    this.termLinker = fn;
+  }
+
+  listSessions(): SessionView[] {
+    return this.store.listActive().map((r) => {
+      const live = this.live.get(r.id);
+      const spec = this.cfg.agents[r.agent];
+      return {
+        id: r.id,
+        agent: r.agent,
+        driver: spec?.driver,
+        target: r.target,
+        cwd: r.cwd,
+        status: live?.runner?.alive() ? (live.busy ? 'busy' : 'idle') : 'stopped',
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+        tmux: isTmuxAgent(spec),
+        attach: isTmuxAgent(spec) ? tmuxAttach(r) : undefined,
+      };
+    });
+  }
+
+  async closeById(id: string): Promise<boolean> {
+    const rec = this.store.get(id);
+    if (!rec || rec.status !== 'active') return false;
+    await this.closeSession(rec);
+    void this.tx.send(rec.target, `<i>會話 <code>${rec.id.slice(0, 8)}</code> 已從管理後台關閉。</i>`).catch(() => {});
+    return true;
+  }
+
+  async interruptById(id: string): Promise<boolean> {
+    const live = this.live.get(id);
+    if (!live?.busy || live.rec.status !== 'active') return false;
+    await this.interrupt(live);
+    return true;
+  }
+
+  /** tmux session name of an active tmux-backed session whose pane is alive. */
+  terminalOf(id: string): string | undefined {
+    const rec = this.store.get(id);
+    if (!rec || rec.status !== 'active' || !isTmuxAgent(this.cfg.agents[rec.agent])) return undefined;
+    return tmuxHasSession(tmuxName(rec)) ? tmuxName(rec) : undefined;
+  }
+
+  isActiveSession(id: string): boolean {
+    return this.store.get(id)?.status === 'active';
+  }
+
+  /** Writable web-terminal link for the session of this chat (starts the tmux pane if needed). */
+  async termLink(target: Target): Promise<{ url: string; minutes: number }> {
+    const rec = this.store.activeFor(keyOf(target));
+    if (!rec) throw new UserError('這裡還沒有會話。先傳一則訊息開始會話，再用 /term。');
+    if (!isTmuxAgent(this.spec(rec))) throw new UserError(`${rec.agent} 是無終端模式，沒有網頁終端。用 /agent 換成 tmux 型的 agent。`);
+    if (!this.termLinker) throw new UserError('管理後台未啟用（config.json 的 dashboard.enabled），無法產生終端連結。');
+    await this.ensureRunner(this.liveOf(rec));
+    return this.termLinker(rec.id);
   }
 
   // ---------------------------------------------------------------- IPC (tgmux send / hooks)
@@ -513,6 +581,20 @@ export class Manager {
 
 export class UserError extends Error {}
 
+export interface SessionView {
+  id: string;
+  agent: string;
+  driver?: string;
+  target: Target;
+  cwd: string;
+  status: 'busy' | 'idle' | 'stopped';
+  createdAt: number;
+  updatedAt: number;
+  /** tmux-backed: has a web terminal / attach command. */
+  tmux: boolean;
+  attach?: string;
+}
+
 function isTmuxAgent(spec: AgentSpec | undefined): boolean {
   return !!spec && (spec.driver === 'claude-tmux' || spec.driver === 'codex-tmux' || spec.driver === 'tui');
 }
@@ -559,6 +641,7 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 /cd &lt;路徑&gt; 切換工作目錄（會開新會話）
 /agent [id] 切換 CLI（Claude、Codex、Antigravity…）
 /attach 顯示 tmux attach 指令
+/term 取得可寫網頁終端連結（私訊給你）
 /close 關閉會話
 
 直接傳文字、圖片或檔案就會交給 CLI。`;

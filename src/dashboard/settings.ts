@@ -1,0 +1,46 @@
+import os from 'node:os';
+import path from 'node:path';
+import type { Config } from '../config.js';
+import { paths } from '../config.js';
+
+export interface DashboardSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  publicUrl?: string;
+  termLinkMinutes: number;
+  tokenFile: string;
+}
+
+export const DEFAULT_PORT = 7895;
+
+export function dashboardSettings(cfg: Pick<Config, 'dashboard'>): DashboardSettings {
+  const d = cfg.dashboard ?? {};
+  const port = Number(process.env.TGMUX_DASHBOARD_PORT || d.port || DEFAULT_PORT);
+  return {
+    enabled: d.enabled !== false,
+    host: d.host || '127.0.0.1',
+    port: Number.isInteger(port) && port >= 0 && port < 65536 ? port : DEFAULT_PORT,
+    publicUrl: d.publicUrl ? d.publicUrl.replace(/\/+$/, '') : undefined,
+    termLinkMinutes: Math.max(1, Math.min(24 * 60, Number(d.termLinkMinutes) || 60)),
+    tokenFile: path.join(paths.home, 'dashboard-token'),
+  };
+}
+
+export function isLoopbackHost(h: string): boolean {
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+}
+
+/** Base URL printed in links: publicUrl, else the bind address (a LAN IP when bound to all interfaces). */
+export function baseUrl(s: DashboardSettings, port = s.port): string {
+  if (s.publicUrl) return s.publicUrl;
+  let host = s.host;
+  if (host === '0.0.0.0' || host === '::') {
+    const ip = Object.values(os.networkInterfaces())
+      .flat()
+      .find((a) => a && a.family === 'IPv4' && !a.internal);
+    host = ip?.address ?? '127.0.0.1';
+  }
+  if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`;
+  return `http://${host}:${port}`;
+}

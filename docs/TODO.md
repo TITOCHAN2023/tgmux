@@ -29,9 +29,11 @@
 - ⬜ `admins` 目前只記錄，還沒有管理者專屬指令（例如在 Telegram 裡移除使用者、產生配對碼）
 
 ## 管理後台（subagent B）
-- 🚧 Web Dashboard：會話列表、關閉、狀態、設定、agents、日誌
-- 🚧 Web 終端（tmux，唯讀和可寫兩種連結）
-- 🚧 Dashboard 登入：token 和 cookie、輪換，對齊 botmux 的 dashboard current/rotate
+- ✅ Web Dashboard：會話列表、中斷、關閉、狀態、設定（遮蔽機敏欄位）、agents 執行檔檢查、日誌
+- ✅ Web 終端（tmux，唯讀和可寫兩種；可寫連結每個會話各自簽發、會過期）、`/term` 私訊連結
+- ✅ Dashboard 登入：token 和 cookie、CSRF 與同源檢查、輪換，對齊 botmux 的 dashboard current/rotate
+- ⬜ 後台查看已關閉的會話、恢復會話；多個 viewer 共用一份畫面擷取
+- ⬜ 終端增量更新（目前每 400ms 擷取整個畫面，有變化才送）
 
 ## 安全與上下文（subagent C）
 - ✅ 機敏資料加密存放：AES-256-GCM、0600 金鑰檔或 `TGMUX_MASTER_KEY`、拒絕不安全權限和 symlink、舊 token 自動遷移（`tgmux secret`）

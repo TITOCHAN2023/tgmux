@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import { ensureHome, loadConfig, loadToken, paths, secrets, writeDefaultConfig } from './config.js';
 import { ConsoleTransport, readConsoleLines } from './console.js';
+import { startDashboard } from './dashboard/server.js';
+import { dashboardCommand } from './dashboard/cli.js';
 import { callIpc, serveIpc } from './ipc.js';
 import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
@@ -44,6 +46,7 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
                              (inside a session) read earlier messages of this chat/topic
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
+  tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -89,6 +92,8 @@ async function main(argv: string[]): Promise<number> {
       });
     case 'attach':
       return attach(rest[0]);
+    case 'dashboard':
+      return dashboardCommand(rest);
     default:
       process.stdout.write(USAGE);
       return cmd ? 1 : 0;
@@ -138,7 +143,7 @@ function init(): number {
   console.log(created ? `created ${paths.config}` : `${paths.config} already exists`);
   console.log(`Tip: \`tgmux setup\` walks through all of this interactively.
 Next:
-  1. Create a bot with @BotFather and save its token:  install -m 600 /dev/stdin ${paths.token}  (paste token, Ctrl-D)
+  1. Create a bot with @BotFather, then run: tgmux setup   (or: tgmux secret set bot-token < file)
   2. Put your Telegram user id into "allowedUsers" in ${paths.config}
      (unknown: start the daemon and DM the bot; it replies with your id)
   3. tgmux start`);
@@ -170,8 +175,8 @@ async function start(consoleMode: boolean): Promise<number> {
   const sessionFor = (t: { chatId: number; threadId?: number }) => store.activeFor(keyOf(t))?.id;
   let recorder: RecordingTransport | undefined;
   const wrap = (tx: import('./transport.js').Transport) =>
-    history ? (recorder = new RecordingTransport(tx, { bot, sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: os.hostname() })) : tx;
-  const recordInbound = (m: Omit<Parameters<typeof inboundEvent>[0], 'bot'>) => history?.record(inboundEvent({ ...m, bot, sessionId: sessionFor(m.target), unstableIds: consoleMode, host: os.hostname() }));
+    history ? (recorder = new RecordingTransport(tx, { bot, sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined })) : tx;
+  const recordInbound = (m: Omit<Parameters<typeof inboundEvent>[0], 'bot'>) => history?.record(inboundEvent({ ...m, bot, sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined }));
 
   if (consoleMode) {
     const tx = wrap(new ConsoleTransport());
@@ -210,12 +215,16 @@ async function start(consoleMode: boolean): Promise<number> {
   );
   log(`ipc listening on ${paths.sock}`);
 
+  const dashboard = await startDashboard(cfg, manager);
+  if (dashboard) manager.setTermLinker((id) => dashboard.termLink(id, 'write'));
+
   let exiting = false;
   const shutdown = async (sig: string) => {
     if (exiting) return;
     exiting = true;
     log(`${sig}: shutting down`);
     ipc.close();
+    await dashboard?.close().catch(() => {});
     await stop().catch((e) => warn('shutdown', e?.message));
     recorder?.flush();
     await history?.close().catch((e) => warn('history close', e?.message));

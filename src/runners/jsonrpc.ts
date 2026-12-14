@@ -11,6 +11,8 @@ export interface RpcTransport {
 }
 
 export function stdioTransport(proc: ChildProcessWithoutNullStreams): RpcTransport {
+  // The agent may exit while we write (EPIPE); the exit handler reports it, so swallow the stream error.
+  proc.stdin.on('error', () => {});
   return {
     send: (l) => proc.stdin.write(l + '\n'),
     onMessage: (cb) => void readline.createInterface({ input: proc.stdout }).on('line', cb),
