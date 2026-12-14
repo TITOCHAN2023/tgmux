@@ -45,6 +45,8 @@
     if (fg) s.style.color = fg;
     if (bg) s.style.backgroundColor = bg;
     const cls = ['b', 'd', 'i', 'u', 's'].filter((k) => run[k]);
+    // OSC 8 hyperlink: shown underlined; the URI is not sent to the browser.
+    if (run.l && !run.u) cls.push('u');
     if (cursor) cls.push('cur');
     if (cls.length) s.className = cls.join(' ');
     return s;
@@ -86,11 +88,49 @@
     follow = screen.scrollTop + screen.clientHeight >= screen.scrollHeight - 8;
   });
 
+  // Current screen: full frames replace it, delta frames patch changed rows only.
+  let lines = null;
+  let cursor = null;
+
+  const curX = (y) => (cursor && cursor.y === y ? cursor.x : undefined);
+
   function render(f) {
+    lines = f.lines.slice();
+    cursor = f.cursor || null;
     const frag = document.createDocumentFragment();
-    f.lines.forEach((line, y) => frag.append(renderLine(line, f.cursor && f.cursor.y === y ? f.cursor.x : undefined)));
+    lines.forEach((line, y) => frag.append(renderLine(line, curX(y))));
     screen.replaceChildren(frag);
     if (follow) screen.scrollTop = screen.scrollHeight;
+  }
+
+  function patch(d) {
+    if (!lines) return false;
+    const rows = screen.children;
+    if (d.shift) {
+      lines.splice(0, d.shift);
+      for (let i = 0; i < d.shift && rows.length; i++) rows[0].remove();
+    }
+    const dirty = new Set();
+    if (cursor) dirty.add(cursor.y);
+    while (lines.length > d.n) {
+      lines.pop();
+      rows[rows.length - 1].remove();
+    }
+    while (lines.length < d.n) {
+      lines.push([]);
+      screen.append(renderLine([], undefined));
+    }
+    for (const [i, line] of d.set) {
+      if (i < 0 || i >= d.n) return false;
+      lines[i] = line;
+      dirty.add(i);
+    }
+    cursor = d.cursor || null;
+    if (cursor) dirty.add(cursor.y);
+    if (rows.length !== lines.length) return false;
+    for (const y of dirty) if (y >= 0 && y < lines.length) rows[y].replaceWith(renderLine(lines[y], curX(y)));
+    if (follow) screen.scrollTop = screen.scrollHeight;
+    return true;
   }
 
   // ------------------------------------------------------------ connection
@@ -128,6 +168,10 @@
         setMode(!!msg.writable);
         $('status').textContent = '';
       } else if (msg.type === 'frame') render(msg);
+      else if (msg.type === 'delta') {
+        // Out of step (missed a frame, DOM changed): ask for a full frame.
+        if (!patch(msg)) { lines = null; ws.send(JSON.stringify({ type: 'resync' })); }
+      }
       else if (msg.type === 'mode') setMode(!!msg.writable, msg.reason);
       else if (msg.type === 'closed') closedFor = msg.reason;
       else if (msg.type === 'error') $('status').textContent = msg.message;

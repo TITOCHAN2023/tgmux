@@ -4,7 +4,7 @@ import path from 'node:path';
 import { autoRetry } from '@grammyjs/auto-retry';
 import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import { accessEvents, adminCommand } from './admin.js';
+import { accessEvents, adminCommand, adminsFor } from './admin.js';
 import { audit } from './audit.js';
 import type { Config } from './config.js';
 import { paths } from './config.js';
@@ -316,6 +316,11 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         if (pair.paired) {
           allowed.add(msg.from.id);
           cfg.allowedUsers.push(msg.from.id);
+          // pairing.ts made the first paired user an admin in config.json; mirror it live.
+          if (!cfg.admins.length) {
+            cfg.admins.push(msg.from.id);
+            accessEvents.emit('admins');
+          }
         }
         await ctx.reply(pair.reply);
         return;
@@ -343,7 +348,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
             await bot.api.sendMessage(uid, html, { parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
           },
         },
-        { userId: msg.from.id, target, isPrivate: msg.chat.type === 'private' },
+        { userId: msg.from.id, target, isPrivate: msg.chat.type === 'private', bot: hooks.bot?.name },
         cmd[2],
       ).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
       await tx.send(target, out);
@@ -384,7 +389,9 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   bot.catch((err) => warn('telegram handler error', err.error instanceof Error ? err.error.message : err.error));
 
-  await bot.api.setMyCommands([
+  // Command menus per role (BotCommandScope): everyone gets the default list; admins of
+  // this bot also see /admin in their private chat with it. Refreshed when admins change.
+  const baseCommands = [
     { command: 'new', description: '開新會話（可帶路徑）' },
     { command: 'stop', description: '中斷目前回合' },
     { command: 'status', description: '會話狀態' },
@@ -408,7 +415,11 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     ...(hooks.commands?.bots ? [{ command: 'bots', description: '這個 daemon 的 bot' }] : []),
     ...(hooks.commands?.introduce ? [{ command: 'introduce', description: '自我介紹（agent、能力、怎麼叫我、其他 bot）' }] : []),
     { command: 'help', description: '說明' },
-  ]).catch((e) => warn('setMyCommands', e.message));
+  ];
+  const menus = new CommandMenus(bot, baseCommands, () => adminsFor(cfg, hooks.bot?.name), () => [...allowed]);
+  await menus.init();
+  const onAdmins = () => void menus.refresh();
+  accessEvents.on('admins', onAdmins);
 
   if (hooks.lifecycle !== false) await manager.restore();
   // Long polling: no public endpoint or webhook needed.
@@ -416,9 +427,64 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   return async () => {
     accessEvents.off('revoke', onRevoke);
+    accessEvents.off('admins', onAdmins);
     await bot.stop();
     if (hooks.lifecycle !== false) await manager.shutdown();
   };
+}
+
+type MenuCommand = { command: string; description: string };
+
+/**
+ * Per-role command menus (setMyCommands with BotCommandScope): the default scope for
+ * everyone, plus a private-chat scope per admin with the /admin entry. `refresh()` adds
+ * and removes admin scopes after promote / demote / revoke.
+ */
+export class CommandMenus {
+  private shown = new Set<number>();
+
+  constructor(
+    private bot: Pick<Bot, 'api'>,
+    private base: MenuCommand[],
+    private admins: () => number[],
+    /** Users who may hold a stale admin menu from an earlier run (cleared quietly at start). */
+    private others: () => number[] = () => [],
+  ) {}
+
+  adminCommands(): MenuCommand[] {
+    const i = this.base.findIndex((c) => c.command === 'help');
+    const extra = { command: 'admin', description: '管理：使用者、配對碼、所有會話（僅限管理者）' };
+    return i < 0 ? [...this.base, extra] : [...this.base.slice(0, i), extra, ...this.base.slice(i)];
+  }
+
+  async init(): Promise<void> {
+    await this.bot.api.setMyCommands(this.base).catch((e) => warn('setMyCommands', e.message));
+    // Demoted while the daemon was down: their private menu still lists /admin. Telegram keeps
+    // menus across restarts, so drop non-admin scopes once (best effort, small lists only).
+    const admins = new Set(this.admins());
+    const stale = this.others().filter((u) => !admins.has(u));
+    if (stale.length <= 50) for (const uid of stale) await this.bot.api.deleteMyCommands({ scope: { type: 'chat', chat_id: uid } }).catch(() => {});
+    await this.refresh();
+  }
+
+  async refresh(): Promise<void> {
+    const want = new Set(this.admins());
+    for (const uid of want) {
+      if (this.shown.has(uid)) continue;
+      try {
+        await this.bot.api.setMyCommands(this.adminCommands(), { scope: { type: 'chat', chat_id: uid } });
+        this.shown.add(uid);
+      } catch (e: any) {
+        // e.g. the admin never opened a private chat with this bot yet: retried on the next refresh.
+        warn(`setMyCommands (admin ${uid})`, e?.message);
+      }
+    }
+    for (const uid of [...this.shown]) {
+      if (want.has(uid)) continue;
+      this.shown.delete(uid);
+      await this.bot.api.deleteMyCommands({ scope: { type: 'chat', chat_id: uid } }).catch((e) => warn(`deleteMyCommands (${uid})`, e?.message));
+    }
+  }
 }
 
 /** /term: the writable link is a credential, so it only ever goes to the requester's private chat. */

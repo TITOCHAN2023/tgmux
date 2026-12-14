@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { audit } from './audit.js';
+import { isAdmin } from './admin.js';
 import { authIpc, type IpcAuthReq, type IpcLevel } from './ipc-auth.js';
 import { DEFAULT_TURN_GRACE_MS, TurnCredentials } from './turn-cred.js';
 import type { AgentSpec, Config } from './config.js';
@@ -997,6 +998,45 @@ export class Manager {
     });
   }
 
+  /** Closed sessions for the dashboard's 已關閉 view (newest first). */
+  listClosed(limit = 200): ClosedSessionView[] {
+    return this.store.listClosed().slice(0, limit).map((r) => {
+      const spec = this.cfg.agents[r.agent];
+      const busy = this.store.activeFor(r.key);
+      return {
+        id: r.id,
+        title: r.title,
+        agent: r.agent,
+        driver: spec?.driver,
+        target: r.target,
+        cwd: r.cwd,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+        closedAt: r.closedAt ?? r.updatedAt,
+        lastPrompt: r.lastPrompt ? snippet(r.lastPrompt, 80) : undefined,
+        cliSession: !!r.cliSessionId,
+        resumable: !!spec,
+        replaces: busy?.id,
+        usage: r.usage,
+      };
+    });
+  }
+
+  /** Dashboard 恢復: the same as the ▶ button of /sessions (reopen in its own chat or topic). */
+  async resumeById(id: string, by = '管理後台'): Promise<{ ok: boolean; message: string }> {
+    const rec = this.store.get(id);
+    if (!rec) return { ok: false, message: '找不到這個會話' };
+    if (rec.status === 'active') return { ok: false, message: '這個會話已在進行中' };
+    try {
+      const msg = await this.reopen(rec);
+      void this.tx.send(rec.target, `${msg}
+<i>（由${escapeHtml(by)}恢復）</i>`).catch(() => {});
+      return { ok: true, message: msg.replace(/<[^>]+>/g, '') };
+    } catch (e: any) {
+      return { ok: false, message: e instanceof UserError ? e.message : `恢復失敗：${e?.message || e}` };
+    }
+  }
+
   async closeById(id: string, by = '管理後台'): Promise<boolean> {
     const rec = this.store.get(id);
     if (!rec || rec.status !== 'active') return false;
@@ -1163,7 +1203,7 @@ export class Manager {
     const caller = this.live.get(rec.id)?.callerId ?? rec.callerId;
     const uid = dm === 'caller' ? caller : typeof dm === 'number' ? dm : Number(dm);
     if (!uid || !Number.isSafeInteger(uid) || uid <= 0) throw new Error(dm === 'caller' ? 'this session has no known caller yet' : 'bad --dm user id');
-    if (uid !== caller && !this.cfg.admins.includes(uid)) {
+    if (uid !== caller && !isAdmin(this.cfg, uid, botOf(rec.target))) {
       audit('send.dm_denied', { session: rec.id, userId: uid });
       throw new Error(`--dm may only message this session's caller${caller ? ` (${caller})` : ''} or an admin`);
     }
@@ -1535,6 +1575,27 @@ export interface SessionView {
   attach?: string;
   usage?: UsageTotals;
   context?: { used: number; window?: number };
+}
+
+/** A closed session as the dashboard lists it. */
+export interface ClosedSessionView {
+  id: string;
+  title?: string;
+  agent: string;
+  driver?: string;
+  target: Target;
+  cwd: string;
+  createdAt: number;
+  updatedAt: number;
+  closedAt: number;
+  lastPrompt?: string;
+  /** Has a CLI session id: resuming continues the CLI's context. */
+  cliSession: boolean;
+  /** Its agent still exists in the config. */
+  resumable: boolean;
+  /** Id of the session currently active in the same chat / topic (resuming closes it). */
+  replaces?: string;
+  usage?: UsageTotals;
 }
 
 /** Remote / headless agents (stream-json, app-server, ACP) talk a protocol and have no screen at all. */

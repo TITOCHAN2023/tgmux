@@ -43,6 +43,7 @@ export function resolveBots(cfg: Pick<Config, 'bots'>): BotSpec[] {
       defaultCwd: b.defaultCwd ? expandHome(b.defaultCwd) : undefined,
       allowedUsers: b.allowedUsers?.map(Number).filter(Number.isFinite),
       allowedBots: b.allowedBots?.map(Number).filter(Number.isFinite),
+      admins: b.admins?.map(Number).filter(Number.isFinite),
       primary: i === 0,
     };
   });
