@@ -74,6 +74,13 @@ abstract class CodexBase implements Runner {
         warn(`codex: resume ${this.o.resumeId} failed (${e.message}); starting a new thread`);
       }
     }
+    if (!res && this.o.forkFrom) {
+      try {
+        res = await this.rpc.call('thread/fork', { threadId: this.o.forkFrom, ...common });
+      } catch (e: any) {
+        warn(`codex: fork ${this.o.forkFrom} failed (${e.message}); starting a new thread`);
+      }
+    }
     if (!res) res = await this.rpc.call('thread/start', common);
     this.threadId = res.thread.id;
     this.ev.init(this.threadId!);

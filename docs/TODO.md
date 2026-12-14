@@ -9,7 +9,8 @@
 - ✅ 串流回覆（節流編輯、4096 字分段）、⏹ 停止、權限按鈕
 - ✅ 會話持久化；重啟後 tmux 接回、headless 用 resume 接續
 - ✅ `tgmux send`（文字和檔案），附件傳入
-- ⬜ `/fork`、`/sessions`、`/resume <id>`、`/retry`、`/rename`、`/restart`
+- ✅ `/fork`、`/sessions`、`/resume <id>`、`/retry`、`/rename`、`/restart`、`/cot`（關閉的會話保留紀錄；Claude `--fork-session`、Codex `thread/fork`，其他 CLI 用歷史摘要）
+- ⬜ `/rename` 同步 CLI 原生會話名稱；`/fork` 在來源會話忙碌時排隊（目前直接分叉）；`/forklist`
 - ⬜ 主動私訊發起人（需要對方先 /start）
 
 ## CLI 接入（tmux 優先）
@@ -35,7 +36,7 @@
 - ✅ Web Dashboard：會話列表、中斷、關閉、狀態、設定（遮蔽機敏欄位）、agents 執行檔檢查、日誌
 - ✅ Web 終端（tmux，唯讀和可寫兩種；可寫連結每個會話各自簽發、會過期）、`/term` 私訊連結
 - ✅ Dashboard 登入：token 和 cookie、CSRF 與同源檢查、輪換，對齊 botmux 的 dashboard current/rotate
-- ⬜ 後台查看已關閉的會話、恢復會話；多個 viewer 共用一份畫面擷取
+- ⬜ 後台查看已關閉的會話、恢復會話（聊天裡已可用 `/sessions`、`/resume`）；多個 viewer 共用一份畫面擷取
 - ⬜ 終端增量更新（目前每 400ms 擷取整個畫面，有變化才送）
 
 ## 安全與上下文（subagent C）
@@ -49,9 +50,18 @@
 - ⬜ hub 速率限制、hub 端 TLS 直接支援、引用訊息（reply_to）存進紀錄
 
 ## 之後
-- ⬜ 定時任務（`/schedule`、`tgmux schedule`）
-- ⬜ 多 bot 同群協作（Bot API 10.0 起支援 bot-to-bot）、handoff
-- ⬜ Workflow、用量帳本（usage ledger）
+- ✅ 用量帳本（usage ledger，`~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`）、回覆結尾的 token 與上下文用量、`/usage`、`tgmux usage`、後台「用量」頁（Claude、Codex、ACP、agy、OpenCode 的 runner 都已回報 `usage`）
+- ⬜ Workflow；用量依 provider／定價歸屬、預算上限
 - ⬜ 原生串流 sendMessageDraft、Rich Messages
 - ✅ 選用檔案沙箱（bwrap，`"sandbox": true`）：tmpfs 根目錄、私有家目錄、工作目錄與 CLI 狀態目錄可寫
 - ⬜ 沙箱：macOS（sandbox-exec）、網路限制、Codex 內建沙箱與 bwrap 巢狀時的相容性（未測 shell 指令）
+
+## 自動化與多 bot（subagent automation）
+- ✅ 定時任務：`/schedule`、`tgmux schedule add|list|update|remove|pause|resume|run|done`；5 欄 cron（自寫解析器、依 `timezone`）、`every`、一次性（`30m`、ISO、`明天9:00`）、中文寫法；`--silent`、`--until-done`（`--deadline`、`--retry-every`）
+- ✅ 排程持久化（0600、原子寫入）、先記錄再送出（重啟不重複）、補跑規則、帳本；管理後台「定時任務」分頁（暫停／恢復／立即執行／刪除）
+- ✅ 一個 daemon 多個 bot（`bots` 設定，向下相容），會話／偏好／紀錄按 bot 分開，舊狀態自動遷移
+- ✅ `tgmux bots`、`tgmux handoff`（daemon 內部直接送達，加可見的交接訊息、防無限互丟）；跨 daemon 用 `allowedBots` + BotFather 的 bot-to-bot 設定
+- ⬜ 定時任務：工作日曆（法定假日）、Bash 前置條件、每次開新話題（`createForumTopic`）、按任務指定模型、連續失敗通知建立者
+- ⬜ 定時任務：訊息觸發（其他 bot 的訊息觸發任務）、建立者身分（runAs）與權限分級
+- ⬜ 多 bot：群上下文共享（沒被 @ 的 bot 補看錯過的訊息）、`/introduce`、跨機器 bot 名冊
+- ⬜ 管理後台：新增／編輯定時任務、執行紀錄頁；`tgmux setup` 引導新增第二個 bot

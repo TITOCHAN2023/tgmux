@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { paths } from './config.js';
+import type { UsageTotals } from './usage/ledger.js';
 
 export interface Target {
   chatId: number;
   /** Forum topic / private-chat topic id. Undefined for plain chats and the forum "General" topic. */
   threadId?: number;
+  /** Bot name (config `bots[].name`) that owns this conversation. Undefined = the primary bot. */
+  bot?: string;
 }
 
 export interface SessionRec {
@@ -23,6 +26,24 @@ export interface SessionRec {
   status: 'active' | 'closed';
   createdAt: number;
   updatedAt: number;
+  /** Set when the session is closed (kept so /sessions and /resume can find it). */
+  closedAt?: number;
+  /** User-given name (/rename). */
+  title?: string;
+  /** Last prompt sent to the CLI (for /retry), with attachment paths appended. */
+  lastPrompt?: string;
+  /** Forked from another session (/fork). `native`: the CLI forks the parent's context itself. */
+  forkOf?: { sessionId: string; cliSessionId?: string; native: boolean };
+  /** Cumulative token usage reported by the CLI since tgmux spawned it (usage ledger totals). */
+  usage?: UsageTotals;
+  /** Latest context-window measurement reported by the CLI. */
+  context?: { used: number; window?: number };
+}
+
+/** Chat-wide (all topics) preferences. */
+export interface ChatSettings {
+  /** Show tool-call lines in replies (/cot). Default true. */
+  cot?: boolean;
 }
 
 export interface ChatPrefs {
@@ -35,10 +56,71 @@ interface State {
   /** conversation key -> active session id */
   active: Record<string, string>;
   prefs: Record<string, ChatPrefs>;
+  /** chatId -> chat-wide settings. */
+  chats: Record<string, ChatSettings>;
+  /** State schema version. */
+  v?: number;
+}
+
+/** Closed sessions kept for /sessions and /resume; older ones are dropped. */
+const MAX_CLOSED = 500;
+
+// ---- multi-bot: conversation keys are `<bot>/<chatId>:<threadId>` (see src/bots.ts)
+
+let primaryBot = 'main';
+
+/** Name of the primary bot; targets without `bot` belong to it. Set once at startup. */
+export function setPrimaryBot(name: string): void {
+  primaryBot = name;
+}
+
+export function getPrimaryBot(): string {
+  return primaryBot;
+}
+
+export function botOf(t: Target): string {
+  return t.bot || primaryBot;
 }
 
 export function keyOf(t: Target): string {
-  return `${t.chatId}:${t.threadId ?? 0}`;
+  return `${botOf(t)}/${t.chatId}:${t.threadId ?? 0}`;
+}
+
+/** Bot name of a conversation key. */
+export function botOfKey(key: string): string {
+  const i = key.indexOf('/');
+  return i > 0 ? key.slice(0, i) : primaryBot;
+}
+
+/** Key of chat-wide settings (`chats` map): per bot, like everything else. */
+function chatKey(chatId: number, bot?: string): string {
+  return `${bot || primaryBot}/${chatId}`;
+}
+
+/** Pre-multi-bot state used `<chatId>:<threadId>` / `<chatId>` keys: move them to the primary bot. */
+function migrateKeys(s: State): boolean {
+  let changed = false;
+  const legacy = (k: string) => !k.includes('/');
+  const move = (k: string) => `${primaryBot}/${k}`;
+  for (const r of Object.values(s.sessions)) {
+    if (!r.target.bot) {
+      r.target = { ...r.target, bot: primaryBot };
+      changed = true;
+    }
+    if (legacy(r.key)) {
+      r.key = move(r.key);
+      changed = true;
+    }
+  }
+  for (const m of [s.active, s.prefs, s.chats] as Record<string, unknown>[]) {
+    for (const k of Object.keys(m)) {
+      if (!legacy(k)) continue;
+      m[move(k)] ??= m[k];
+      delete m[k];
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 export class Store {
@@ -46,13 +128,22 @@ export class Store {
   private timer?: NodeJS.Timeout;
 
   constructor(private file = paths.state) {
-    this.s = { sessions: {}, active: {}, prefs: {} };
+    this.s = { sessions: {}, active: {}, prefs: {}, chats: {}, v: 2 };
     if (fs.existsSync(file)) {
-      this.s = { ...this.s, ...JSON.parse(fs.readFileSync(file, 'utf8')) };
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      this.s = { ...this.s, ...raw, v: raw.v ?? 1 };
+      this.s.chats ||= {};
       // v0.1 stored `mode` instead of `agent`.
       const legacy = (m: unknown) => (m === 'tmux' ? 'claude' : 'claude-headless');
       for (const r of Object.values(this.s.sessions) as any[]) if (!r.agent) r.agent = legacy(r.mode);
       for (const p of Object.values(this.s.prefs) as any[]) if (p.mode && !p.agent) p.agent = legacy(p.mode);
+      // v2: closed sessions carry closedAt; title / lastPrompt / usage are optional.
+      if ((this.s.v ?? 1) < 2) {
+        for (const r of Object.values(this.s.sessions)) if (r.status === 'closed' && !r.closedAt) r.closedAt = r.updatedAt;
+        this.s.v = 2;
+      }
+      // Multi-bot keys. In memory only; the daemon persists it with its next write (read-only CLI uses must not write).
+      migrateKeys(this.s);
     }
   }
 
@@ -74,8 +165,37 @@ export class Store {
     return Object.values(this.s.sessions).filter((r) => r.status === 'active');
   }
 
+  /** Every session (active and closed) of one chat and bot, all topics, newest first. */
+  listForChat(chatId: number, bot?: string): SessionRec[] {
+    const b = bot || primaryBot;
+    return Object.values(this.s.sessions)
+      .filter((r) => r.target.chatId === chatId && botOf(r.target) === b)
+      .sort((a, b) => (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt));
+  }
+
+  /** Make a closed session the active one of its conversation again (closing whatever is active there). */
+  reopen(rec: SessionRec): void {
+    const prev = this.activeFor(rec.key);
+    if (prev && prev.id !== rec.id) this.markClosed(prev);
+    rec.status = 'active';
+    rec.closedAt = undefined;
+    rec.updatedAt = Date.now();
+    this.s.active[rec.key] = rec.id;
+    this.save();
+  }
+
+  chatSettings(chatId: number, bot?: string): ChatSettings {
+    return this.s.chats[chatKey(chatId, bot)] ?? {};
+  }
+
+  setChatSettings(chatId: number, p: ChatSettings, bot?: string): void {
+    this.s.chats[chatKey(chatId, bot)] = { ...this.chatSettings(chatId, bot), ...p };
+    this.save();
+  }
+
   create(target: Target, cwd: string, agent: string): SessionRec {
     const now = Date.now();
+    target = { ...target, bot: botOf(target) };
     const rec: SessionRec = {
       id: crypto.randomUUID(),
       key: keyOf(target),
@@ -88,7 +208,7 @@ export class Store {
       updatedAt: now,
     };
     const prev = this.activeFor(rec.key);
-    if (prev) prev.status = 'closed';
+    if (prev) this.markClosed(prev);
     this.s.sessions[rec.id] = rec;
     this.s.active[rec.key] = rec.id;
     this.save();
@@ -101,10 +221,24 @@ export class Store {
   }
 
   close(rec: SessionRec): void {
-    rec.status = 'closed';
-    rec.updatedAt = Date.now();
+    this.markClosed(rec);
     if (this.s.active[rec.key] === rec.id) delete this.s.active[rec.key];
     this.save();
+  }
+
+  private markClosed(rec: SessionRec): void {
+    const now = Date.now();
+    rec.status = 'closed';
+    rec.closedAt = now;
+    rec.updatedAt = now;
+    this.pruneClosed();
+  }
+
+  private pruneClosed(): void {
+    const closed = Object.values(this.s.sessions).filter((r) => r.status === 'closed');
+    if (closed.length <= MAX_CLOSED) return;
+    closed.sort((a, b) => (a.closedAt ?? a.updatedAt) - (b.closedAt ?? b.updatedAt));
+    for (const r of closed.slice(0, closed.length - MAX_CLOSED)) delete this.s.sessions[r.id];
   }
 
   prefs(key: string): ChatPrefs {

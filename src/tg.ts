@@ -95,14 +95,20 @@ export class TelegramTransport implements Transport {
   async react(t: Target, id: number, emoji: string): Promise<void> {
     await this.bot.api.setMessageReaction(t.chatId, id, [{ type: 'emoji', emoji: emoji as any }]);
   }
+
+  /** /fork: works in forum supergroups (bot needs "manage topics") and private chats with topics; throws elsewhere. */
+  async createTopic(chatId: number, name: string): Promise<number> {
+    const t = await this.bot.api.createForumTopic(chatId, name.slice(0, 128));
+    return t.message_thread_id;
+  }
 }
 
 /** Where a message belongs: the chat, plus the topic if it was posted inside one. */
-function targetOf(ctx: Context): Target | undefined {
+function targetOf(ctx: Context, bot?: string): Target | undefined {
   const msg = ctx.message;
   if (!msg) return undefined;
   const threadId = msg.is_topic_message ? msg.message_thread_id : undefined;
-  return { chatId: msg.chat.id, threadId };
+  return { chatId: msg.chat.id, threadId, ...(bot ? { bot } : {}) };
 }
 
 /** Optional integration points (history recording etc.); all fields optional. */
@@ -118,6 +124,15 @@ export interface TelegramHooks {
     attachments?: string[];
     ts: number;
   }) => void;
+  // ---- multi-bot / automation (src/bots.ts, src/schedule/)
+  /** Which configured bot this is; its allowedUsers override the global list. */
+  bot?: { name: string; allowedUsers?: number[]; allowedBots?: number[]; ownIds?: () => Set<number> };
+  /** Extra slash commands handled outside the Manager (e.g. /schedule); return HTML. */
+  commands?: Record<string, (target: Target, arg: string, userId: number) => Promise<string>>;
+  /** Called after login with the bot's identity and a membership probe. */
+  onReady?: (info: { id: number; username: string; canPost: (chatId: number) => Promise<boolean | undefined> }) => void;
+  /** false: the caller restores and shuts down the shared Manager itself (several bots). */
+  lifecycle?: boolean;
 }
 
 /** Attachment refs for messages whose files were not downloaded. */
@@ -134,7 +149,9 @@ function fileRefs(msg: NonNullable<Context['message']>): string[] {
 
 export async function runTelegram(cfg: Config, token: string, makeManager: (tx: Transport) => Manager, hooks: TelegramHooks = {}): Promise<() => Promise<void>> {
   const agent = proxyAgent();
-  const bot = new Bot(token, { client: { baseFetchConfig: agent ? { agent, compress: true } : { compress: true } } });
+  // TGMUX_TELEGRAM_API: a local Bot API server (or a fake one in tests) instead of api.telegram.org.
+  const apiRoot = process.env.TGMUX_TELEGRAM_API?.replace(/\/+$/, '') || undefined;
+  const bot = new Bot(token, { client: { apiRoot, baseFetchConfig: agent ? { agent, compress: true } : { compress: true } } });
   bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 30 }));
   const rawTx = new TelegramTransport(bot);
   const tx = hooks.wrapTransport ? hooks.wrapTransport(rawTx) : rawTx;
@@ -143,7 +160,20 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   await bot.init();
   const me = bot.botInfo;
   log(`telegram: logged in as @${me.username}`);
-  const allowed = new Set(cfg.allowedUsers);
+  hooks.onReady?.({
+    id: me.id,
+    username: me.username ?? '',
+    canPost: async (chatId) => {
+      try {
+        await bot.api.getChat(chatId);
+        return true;
+      } catch (e) {
+        return e instanceof GrammyError && (e.error_code === 400 || e.error_code === 403) ? false : undefined;
+      }
+    },
+  });
+  const allowed = new Set(hooks.bot?.allowedUsers ?? cfg.allowedUsers);
+  const allowedBots = new Set(hooks.bot?.allowedBots ?? []);
   if (!allowed.size) warn('allowedUsers is empty: every message will be refused. Run `tgmux pair` and DM the bot /pair <code>.');
   const pairLimiter = new PairLimiter();
 
@@ -167,8 +197,10 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   bot.on('message', async (ctx) => {
     const msg = ctx.message;
-    const target = targetOf(ctx);
-    if (!target || !msg.from || msg.from.is_bot) return;
+    const target = targetOf(ctx, hooks.bot?.name);
+    if (!target || !msg.from) return;
+    // Bots of this daemon hand off in-process; other bots only if listed (Bot API 10.0 bot-to-bot).
+    if (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id))) return;
     const raw = msg.text ?? msg.caption ?? '';
     const record = (attachments?: string[]) => {
       try {
@@ -185,7 +217,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     }
     mentionRe.lastIndex = 0;
 
-    if (!allowed.has(msg.from.id)) {
+    if (!allowed.has(msg.from.id) && !(msg.from.is_bot && allowedBots.has(msg.from.id))) {
       const pair = msg.chat.type === 'private' ? handlePairMessage(raw, msg.from.id, pairLimiter) : undefined;
       if (pair) {
         log(`pairing attempt by user ${msg.from.id}: ${pair.paired ? 'ok' : 'refused'}`);
@@ -209,11 +241,17 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       await sendTermLink(bot, tx, manager, target, msg.chat.type === 'private', msg.from.id);
       return;
     }
+    const extra = cmd ? hooks.commands?.[cmd[1].toLowerCase()] : undefined;
+    if (extra) {
+      record(fileRefs(msg));
+      await tx.send(target, await extra(target, cmd![2].trim(), msg.from.id).catch((e) => escapeHtml(`錯誤：${e?.message || e}`)));
+      return;
+    }
     if (cmd) {
       record(fileRefs(msg));
       try {
         const out = await manager.command(target, cmd[1].toLowerCase(), cmd[2].trim());
-        if (out !== undefined) await tx.send(target, out);
+        if (out) await tx.send(target, out); // '' = the manager already replied
         if (out !== undefined || ['stop'].includes(cmd[1].toLowerCase())) return;
       } catch (e: any) {
         await tx.send(target, escapeHtml(e instanceof UserError ? e.message : `錯誤：${e?.message || e}`));
@@ -231,7 +269,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       return;
     }
     // Do not block the update loop (the stop button must stay responsive while Claude starts).
-    void manager.onMessage({ target, text, messageId: msg.message_id, attachments }).catch((e) => warn('onMessage', e?.message || e));
+    void manager.onMessage({ target, text, messageId: msg.message_id, attachments, fromId: msg.from.id }).catch((e) => warn('onMessage', e?.message || e));
     // After onMessage's synchronous part, so a session created for this message is already active.
     if (!cmd) record(attachments.length ? attachments : undefined);
   });
@@ -247,16 +285,26 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     { command: 'attach', description: 'tmux attach 指令' },
     { command: 'term', description: '可寫網頁終端連結（私訊）' },
     { command: 'close', description: '關閉會話' },
+    { command: 'sessions', description: '這個聊天的會話（可恢復）' },
+    { command: 'resume', description: '恢復已關閉的會話' },
+    { command: 'retry', description: '重送上一則訊息' },
+    { command: 'rename', description: '幫會話取名' },
+    { command: 'restart', description: '重新啟動 CLI（保留上下文）' },
+    { command: 'fork', description: '分叉出新會話（繼承上下文）' },
+    { command: 'cot', description: '顯示／隱藏工具呼叫過程' },
+    { command: 'usage', description: 'token 用量' },
+    ...(hooks.commands?.schedule ? [{ command: 'schedule', description: '定時任務（list / 新增 / 刪除）' }] : []),
+    ...(hooks.commands?.bots ? [{ command: 'bots', description: '這個 daemon 的 bot' }] : []),
     { command: 'help', description: '說明' },
   ]).catch((e) => warn('setMyCommands', e.message));
 
-  await manager.restore();
+  if (hooks.lifecycle !== false) await manager.restore();
   // Long polling: no public endpoint or webhook needed.
   void bot.start({ allowed_updates: ['message', 'callback_query'], onStart: () => log('telegram: polling') });
 
   return async () => {
     await bot.stop();
-    await manager.shutdown();
+    if (hooks.lifecycle !== false) await manager.shutdown();
   };
 }
 

@@ -115,3 +115,48 @@ test('hook outside a tgmux session prints nothing', async () => {
   assert.equal(code, 0);
   assert.equal(out, '');
 });
+
+test('free-text answers are keyed by the full session key (bot included); /close expires questions', async () => {
+  const t2 = { chatId: 42, bot: 'second' };
+  const rec2 = store.create(t2 as any, tmp, 'claude');
+  const p = mgr.onIpc({ op: 'ask', session: rec2.id, secret: rec2.secret, questions: [{ question: 'Name?', options: [] }] } as any);
+  await tick();
+  // Same chat id, but the primary bot: must not answer the second bot's question.
+  assert.equal(await (mgr as any).answerByText({ target, text: 'wrong-bot', messageId: 8 }), false);
+  await mgr.onMessage({ target: t2 as any, text: 'right-bot', messageId: 9 });
+  assert.deepEqual((await p as any).answers, [['right-bot']]);
+
+  const p2 = mgr.onIpc({ op: 'ask', session: rec2.id, secret: rec2.secret, questions: [{ question: 'Q', options: [{ label: 'a' }] }] } as any);
+  await tick();
+  await mgr.command(t2 as any, 'close', '');
+  assert.equal((await p2 as any).answers, null);
+});
+
+test('runner ask: answered through the generation guard; /restart expires and drops the stale answer', async () => {
+  const calls: string[] = [];
+  let evs: any[] = [];
+  mgr.runnerFactory = (_spec: any, _o: any, ev: any) => {
+    const i = evs.push(ev) - 1;
+    return {
+      persistent: false, alive: () => true, start: async () => {}, stop: async () => {}, interrupt: async () => false,
+      send: async () => ev.ask({ id: `q${i}`, questions: [{ question: `G${i}?`, options: [{ label: 'x' }, { label: 'y' }] }] }),
+      answerAsk: (id: string, a: unknown) => void calls.push(`${i}:${id}:${JSON.stringify(a)}`),
+    } as any;
+  };
+  const t3 = { chatId: 77 };
+  await mgr.onMessage({ target: t3, text: 'go' });
+  await tick();
+  assert.match(last().html, /G0\?/);
+  await click(/2\. y/);
+  await tick();
+  assert.deepEqual(calls, ['0:q0:[["y"]]']);
+  await mgr.onMessage({ target: t3, text: 'again' });
+  await tick();
+  const stale = last();
+  await mgr.command(t3, 'restart', '');
+  await tick();
+  assert.match(msgs.get(stale.id)!.html, /已失效/);
+  // The asking (old) process is told "dismissed"; nothing reaches the restarted one.
+  assert.deepEqual(calls.slice(1), ['0:q0:undefined']);
+  assert.equal(evs.length, 2);
+});

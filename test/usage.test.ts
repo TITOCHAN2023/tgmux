@@ -1,60 +1,71 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { AcpUsage, AgyUsage, ClaudeStreamUsage, ClaudeTranscriptUsage, CodexUsage } from '../src/runners/usage.ts';
+import { deltaOf, footerText, formatSummary, summarize, UsageLedger } from '../src/usage/ledger.ts';
+import { usageCmd } from '../src/usage/cli.ts';
 
-test('claude transcript: one count per message id, context from the last message', () => {
-  const t = new ClaudeTranscriptUsage();
-  const u1 = { input_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 10, output_tokens: 5 };
-  // Same API message written as two entries (text + tool_use).
-  t.onEntry({ type: 'assistant', message: { id: 'm1', model: 'claude-x', usage: u1 } });
-  t.onEntry({ type: 'assistant', message: { id: 'm1', model: 'claude-x', usage: u1 } });
-  t.onEntry({ type: 'assistant', isSidechain: true, message: { id: 'side', usage: u1 } });
-  t.onEntry({ type: 'assistant', message: { id: 'm2', model: 'claude-x', usage: { input_tokens: 1, cache_read_input_tokens: 120, output_tokens: 8 } } });
-  assert.deepEqual(t.flush(), { inputTokens: 3, outputTokens: 13, cacheReadTokens: 220, cacheWriteTokens: 10, contextUsed: 121, model: 'claude-x' });
-  assert.equal(t.flush(), undefined);
+const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-usage-'));
+const ctx = { bot: 'b', sessionId: 's1', agent: 'claude', chatId: 1, threadId: 2, callerId: 9 };
+
+test('ledger: daily files, zero deltas skipped, totals cumulative, ownership excluded from sums', () => {
+  const l = new UsageLedger(dir());
+  const day1 = Date.UTC(2026, 0, 1, 23, 0);
+  const day2 = Date.UTC(2026, 0, 2, 1, 0);
+  l.ownership(ctx, undefined, day1);
+  let t = l.turn(ctx, undefined, { inputTokens: 10, outputTokens: 5, costUsd: 0.01 }, day1);
+  assert.ok(t.record);
+  assert.equal(l.turn(ctx, t.totals, { inputTokens: 0, outputTokens: -3 }, day1).record, undefined);
+  t = l.turn(ctx, t.totals, { inputTokens: 1, outputTokens: 1, cacheReadTokens: 100, costUsd: 0.02 }, day2);
+  assert.equal(t.record!.totalInputTokens, 11);
+  assert.equal(t.record!.totalCacheReadTokens, 100);
+  assert.equal(t.record!.totalCostUsd, 0.03);
+  assert.deepEqual(fs.readdirSync(l.dir).sort(), ['usage-2026-01-01.jsonl', 'usage-2026-01-02.jsonl']);
+
+  const all = l.read();
+  assert.equal(all.records.length, 3);
+  const s = summarize(all.records, 'agent');
+  assert.equal(s.total.turns, 2);
+  assert.equal(s.total.inputTokens, 11);
+  assert.equal(s.total.costUsd, 0.03);
+  // range filter skips files outside the day range
+  assert.equal(l.read({ since: Date.UTC(2026, 0, 2) }).records.length, 1);
+
+  // duplicate recordId lines (replay) count once; garbage lines are counted as invalid
+  const f = path.join(l.dir, 'usage-2026-01-02.jsonl');
+  fs.appendFileSync(f, fs.readFileSync(f, 'utf8') + 'not json\n{"x":1}\n');
+  const again = l.read();
+  assert.equal(again.invalid, 2);
+  assert.equal(summarize(again.records, 'day').total.turns, 2);
+  assert.match(formatSummary(summarize(again.records, 'chat', { invalid: again.invalid })), /1\/2[\s\S]*合計[\s\S]*2 行格式無效/);
 });
 
-test('claude stream: cost is turned into a per-turn delta; window from modelUsage', () => {
-  const s = new ClaudeStreamUsage();
-  s.onAssistant({ model: 'm', usage: { input_tokens: 1, cache_read_input_tokens: 50 } });
-  const a = s.onResult({ usage: { input_tokens: 4, output_tokens: 6 }, total_cost_usd: 0.004, modelUsage: { m: { contextWindow: 1000000 } } })!;
-  assert.equal(a.costUsd, 0.004);
-  assert.equal(a.contextUsed, 51);
-  assert.equal(a.contextWindow, 1000000);
-  const b = s.onResult({ usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0.01, modelUsage: { m: {} } })!;
-  assert.ok(Math.abs(b.costUsd! - 0.006) < 1e-9);
-  assert.equal(b.contextUsed, undefined);
+test('deltaOf sanitizes; footerText never estimates', () => {
+  assert.deepEqual(deltaOf({ inputTokens: -1, outputTokens: 2.6, cacheWriteTokens: NaN }), { inputTokens: 0, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  assert.equal(footerText(undefined, undefined), '');
+  assert.equal(footerText({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }), '');
+  assert.equal(footerText(undefined, { used: 12_345 }), '上下文 12k');
 });
 
-const bd = (n: number) => ({ totalTokens: n * 4, inputTokens: n * 2, cachedInputTokens: n, cacheWriteInputTokens: 0, outputTokens: n, reasoningOutputTokens: 0 });
-
-test('codex: turn usage = latest total - (first total - first last), duplicates ignored', () => {
-  const c = new CodexUsage();
-  c.onUpdate({ tokenUsage: { total: bd(110), last: bd(10), modelContextWindow: 1000 } });
-  c.onUpdate({ tokenUsage: { total: bd(120), last: bd(10) } });
-  c.onUpdate({ tokenUsage: { total: bd(120), last: bd(10) } });
-  // delta = bd(20): input 40 of which cached 20 -> fresh 20
-  assert.deepEqual(c.flush(), { inputTokens: 20, outputTokens: 20, cacheReadTokens: 20, contextUsed: 30, contextWindow: 1000 });
-  assert.equal(c.flush(), undefined);
-  c.onUpdate({ tokenUsage: { total: bd(200), last: bd(10) } });
-  c.onUpdate({ tokenUsage: { total: bd(150), last: bd(10) } }); // regression -> drop
-  assert.equal(c.flush(), undefined);
-});
-
-test('acp: usage_update context + cumulative cost delta, prompt result tokens', () => {
-  const a = new AcpUsage();
-  a.onUpdate({ used: 100, size: 1000, cost: { amount: 0.5, currency: 'USD' } });
-  assert.deepEqual(a.flush({ usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 2 } }), { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, contextUsed: 100, contextWindow: 1000, costUsd: 0.5 });
-  a.onUpdate({ used: 150, size: 1000, cost: { amount: 0.75, currency: 'USD' } });
-  assert.equal(a.flush({}).costUsd, 0.25);
-  assert.equal(new AcpUsage().flush({ stopReason: 'end_turn' }), undefined);
-});
-
-test('agy: sums PLANNER_RESPONSE steps', () => {
-  const g = new AgyUsage();
-  g.onEntry({ source: 'MODEL', type: 'PLANNER_RESPONSE', model: 'g', input_tokens: 100, cache_read_tokens: 0, output_tokens: 5 });
-  g.onEntry({ source: 'USER', type: 'USER_INPUT', input_tokens: 999 });
-  g.onEntry({ source: 'MODEL', type: 'PLANNER_RESPONSE', model: 'g', input_tokens: 10, cache_read_tokens: 90, output_tokens: 7 });
-  assert.deepEqual(g.flush(), { inputTokens: 110, cacheReadTokens: 90, outputTokens: 12, contextUsed: 107, model: 'g' });
-  assert.equal(g.flush(), undefined);
+test('tgmux usage CLI', () => {
+  const d = dir();
+  const l = new UsageLedger(d);
+  const now = Date.now();
+  l.turn(ctx, undefined, { inputTokens: 1500, outputTokens: 20 }, now - 3600_000);
+  l.turn({ ...ctx, agent: 'codex' }, undefined, { inputTokens: 1, outputTokens: 1 }, now - 10 * 86400_000);
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (s: string) => void lines.push(s);
+  try {
+    assert.equal(usageCmd(['--by', 'agent', '--json'], now, d), 0);
+    const j = JSON.parse(lines.pop()!);
+    assert.equal(j.rows.length, 1, '--since defaults to 7d');
+    assert.equal(j.rows[0].key, 'claude');
+    assert.equal(usageCmd(['--since', '30d', '--by', 'agent'], now, d), 0);
+    assert.match(lines.join('\n'), /codex/);
+    assert.throws(() => usageCmd(['--by', 'nope'], now, d));
+  } finally {
+    console.log = orig;
+  }
 });

@@ -83,6 +83,8 @@ export interface RunnerOptions {
   extraArgs: string[];
   /** Agent-native session/thread id to resume. */
   resumeId?: string;
+  /** Agent-native thread id to fork into a new thread when there is no resumeId (Codex `thread/fork`; /fork). */
+  forkFrom?: string;
   /** Agent-specific knobs from config (e.g. codex sandbox / approvalPolicy). */
   agentOptions: Record<string, unknown>;
   systemPrompt: string;
