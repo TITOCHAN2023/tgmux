@@ -267,7 +267,7 @@ test('deliver: --new-topic opens a forum topic, falls back with a note; agent/mo
 
 test('manager: scheduled agent/model apply to a new session only; turn end resolves the run', async () => {
   const tx: Transport = { send: async () => 11, edit: async () => {}, sendFile: async () => {}, typing: async () => {}, react: async () => {} };
-  const cfg: any = { allowedUsers: [1], admins: [], defaultCwd: home, defaultAgent: 'cc', agents: { cc: { driver: 'claude-stream', command: ['claude'] }, cx: { driver: 'codex-app', command: ['codex'], options: { a: 1 } } }, permissionMode: 'default', extraArgs: [], idleMinutes: 30, editIntervalMs: 10 };
+  const cfg: any = { allowedUsers: [1], admins: [], defaultCwd: home, defaultAgent: 'cc', agents: { cc: { driver: 'claude-stream', command: ['claude'] }, cx: { driver: 'codex-app', command: ['codex'], options: { a: 1 } } }, permissionMode: 'default', extraArgs: [], idleMinutes: 30, editIntervalMs: 10, replyMode: "observe" };
   const store = new Store(path.join(tmpDir(), 'state.json'));
   const m = new Manager(cfg, store, tx, path.join(home, 'bin'));
   const opts: any[] = [];

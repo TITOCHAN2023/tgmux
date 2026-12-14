@@ -6,12 +6,13 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 
 ## 功能
 
+- **回覆由 agent 自己送出（預設 `replyMode: "send"`）**：和 botmux 一樣，agent 用 `tgmux send --response-kind final` 交付答覆；tgmux 不寫 hook、不讀 transcript、不改 CLI 的設定檔。見下方「回覆方式」
 - **兩種執行模式**
   - `stream`（預設）：`claude -p` 搭配 stream-json 常駐行程。結構化事件，不需要讀終端畫面。
   - `tmux`：互動式 Claude 跑在 tmux 裡，可以 `tmux attach` 進去看真正的 TUI。輸出來自 Claude 的 transcript，回合邊界由 Claude 的 `SessionStart`、`Stop`、`Notification` hook 回報。
 - 私聊和 Forum 超級群的話題都支援，每個話題各自是獨立的會話
 - 串流回覆：文字即時更新，超過 4096 字自動分段；回覆上方有狀態列（狀態、agent、經過時間、目前的工具），下面是可展開的工具時間軸（✓／✗）和思考片段，結尾顯示用量
-- 終端截圖：tmux 型 agent 可以 `/screenshot` 拿一張彩色終端截圖，或 `/display screenshot` 讓執行中持續更新同一張截圖（對齊 botmux 的截圖卡片）
+- 終端截圖：tmux 型 agent 可以 `/screenshot` 拿一張彩色終端截圖，回合執行中預設每 10 秒貼一張新截圖、刪掉舊的，最新畫面永遠在最下面（對齊 botmux；`/display hidden` 關閉）
 - 權限審批：Claude 要執行工具時，Telegram 會出現「允許／拒絕」按鈕（tmux 模式會轉發 TUI 上的選項）
 - 提問轉發：agent 問使用者問題（Claude AskUserQuestion、Codex request_user_input、Antigravity ask_question、OpenCode question）時，Telegram 會出現選項按鈕，答案再交回 agent；Claude 的權限確認變成「允許／一律允許／拒絕」按鈕
 - 用量：各 runner 每回合回報 token 用量（有的 CLI 也回報花費與 context 視窗）
@@ -19,7 +20,7 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 - 定價與預算：自備價目表估算 CLI 沒回報的費用；每個聊天／bot 每日預算，80% 提醒、100% 暫停新回合（管理者 `/budget override`）
 - 「⏹ 停止」按鈕和 `/stop` 可以中斷目前回合，會話會保留
 - 圖片、檔案、語音：下載到本機後，把路徑交給 Claude
-- `tgmux send`：Claude 可以主動傳訊息或檔案回聊天室；`--dm caller` 私訊這個回合的發起人（或管理者）
+- `tgmux send`：agent 的回覆工具（progress／final／auxiliary、@提及、附件、可點選項、`--dm caller` 私訊）
 - 會話持久化：daemon 重啟後，stream 模式用 `--resume` 接續，tmux 模式直接接回還在跑的 tmux
 - 使用者白名單（`allowedUsers`）
 - 會話管理：`/sessions` 列出並恢復關閉的會話、`/resume`、`/retry`、`/rename`（同步 Claude／Codex 的會話名稱；不帶名稱時讓 Claude 自己取名）、`/restart`、`/fork`（分叉到新話題，繼承上下文；來源忙碌時排隊）、`/forklist`
@@ -91,8 +92,9 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 | `idleMinutes` | `30` | stream 模式閒置多久就停掉行程（會話保留，下次會接續） |
 | `editIntervalMs` | `1500` | 串流訊息兩次編輯之間的最短間隔 |
 | `agents` | 內建清單 | 自訂或覆寫 agent：`{"id": {"driver": "tui", "command": ["opencode"], "options": {...}, "sandbox": false}}`，見下方「支援的 CLI」 |
+| `replyMode` | `send` | 答覆怎麼回到 Telegram。`send`：agent 用 `tgmux send` 自己回覆，tgmux 不介入 CLI（無 hook、不讀 transcript）；`observe`：舊行為，tgmux 讀 CLI 的輸出轉發（會介入，見「回覆方式」） |
 | `showUsageInFooter` | `true` | CLI 有回報用量時，在回覆結尾顯示輸入／輸出 token 和上下文用量 |
-| `streamMode` | `edit` | 串流方式：`edit` 反覆編輯回覆訊息；`draft` 在私聊用 Bot API 9.3 的 `sendMessageDraft` 串流文字（打字動畫），回合結束再送出完整訊息（群組仍用 `edit`）；`rich` 用 Bot API 10.1 的 Rich Messages（`sendRichMessage`，私聊另外用 `sendRichMessageDraft` 串流），一則最多約 3 萬字、表格和標題原生顯示，見下方「Rich Messages」。伺服器不支援時自動改回 `edit` |
+| `streamMode` | `auto` | 串流方式。`auto`：私聊用 Telegram 原生串流（`sendRichMessageDraft`：狀態列含即時秒數、工具步驟、`<tg-thinking>` 思考區塊、回覆文字，附原生停止鍵），回合結束用 `sendRichMessage` 留下完整回覆；群組編輯 HTML 訊息。`edit`：一律編輯訊息。`draft`：私聊用 `sendMessageDraft`（HTML）串流、結束送 HTML 訊息。`rich`：Rich Messages 全面使用（私聊串流同 `auto`）。某個聊天拒絕草稿方法（400／404）時自動降級（rich 草稿 → HTML 草稿 → 編輯），每個聊天只記一次 log |
 | `screenshot` | 自動偵測 | 終端截圖：`fonts`（`mono`、`cjk`、`emoji` 字型檔路徑）、`fontSize`（預設 14）、`scale`（預設 1.5）、`intervalMs`（即時截圖間隔，預設 10000），見下方「回覆狀態列與終端截圖」 |
 | `timezone` | 主機時區 | 定時任務用的 IANA 時區（例如 `Asia/Taipei`）；環境變數 `TGMUX_TIMEZONE` 優先 |
 | `bots` | 無（單一 bot） | 多個 bot，見下方「多 bot 協作」；`tgmux setup --add-bot` 引導新增 |
@@ -109,7 +111,7 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 
 ```bash
 tgmux start -d           # 背景執行，日誌寫到 ~/.tgmux/logs/tgmux.log
-tgmux status             # daemon 狀態、保活方式、目前的會話
+tgmux status             # daemon 狀態、保活方式、目前的會話（--json：機器可讀，含 busy）
 tgmux logs [-f] [-n 50]  # 看日誌（-f 持續跟隨）
 tgmux stop | restart
 tgmux start              # 前景執行
@@ -156,7 +158,7 @@ tgmux service uninstall
 | `/forklist` | 列出從目前會話分叉出去的會話：狀態、繼承方式、話題連結（超級群） |
 | `/cot on\|off` | 顯示或隱藏回覆裡的工具時間軸和思考片段，整個聊天適用（狀態列仍會顯示） |
 | `/screenshot`（`/shot`） | 傳一張目前的終端截圖（tmux 型 agent） |
-| `/display screenshot\|hidden` | 這個會話的即時截圖開關（會保存）：開啟時，回合執行中會持續更新同一張截圖 |
+| `/display screenshot\|hidden` | 這個會話的即時截圖開關（會保存，預設開啟）：回合執行中每 10 秒貼新截圖並刪掉上一張 |
 | `/usage` | 目前會話、這個聊天今天和近 7 天的 token 用量 |
 | `/budget` | 今日預算用了多少；管理者 `/budget override` 解除這個聊天今天的限制、`/budget clear` 恢復 |
 | `/schedule …` | 定時任務：`/schedule 每天9:00 內容` 新增（可加 `新話題`、`靜默`、`--workdays`、`--if '…'` 等選項），`/schedule list`、`/schedule runs <id>`、`/schedule update <id> --…`、`/schedule remove\|pause\|resume\|run <id>` 管理 |
@@ -190,6 +192,66 @@ tgmux service uninstall
 | `/admin sessions` | 所有聊天、所有 bot 的進行中會話（有自己管理者名單的 bot 只列自己的） |
 | `/admin kill <id>` | 關閉任一聊天的會話（id 前綴，要唯一） |
 
+## 回覆方式（`replyMode`）
+
+### `send`（預設）：agent 用 `tgmux send` 回覆
+
+和 botmux 的預設模式相同：使用者在 Telegram 看不到終端，agent 必須自己執行 `tgmux send` 送出答覆。tgmux **不入侵 CLI**：
+
+- 不寫任何 hook（不帶 `--settings`、不裝 agy 的全域 hook、不載入 OpenCode 外掛），不讀 transcript 或 CLI 的資料庫當作回覆，不改使用者或全域設定。
+- 只用 CLI 官方支援、只對這個行程有效的參數與環境變數：Claude 的 `--append-system-prompt`（路由規則）、`--plugin-dir`（tgmux 的技能，放在 `$TGMUX_HOME/plugins/claude`）、`--session-id`（tgmux 自己指定會話 id，重啟後用 `--resume` 接續，不需要 SessionStart hook）、`--allowedTools 'Bash(tgmux send:*)' …`、`CLAUDE_ENV_FILE`（指向 `$TGMUX_HOME/run/claude-env.sh`，讓 Claude 的 Bash 工具在登入 shell 重設 PATH 後仍找得到 `tgmux`）；agy 的 `AGY_CLI_OSC7501`（CLI 自己送出的狀態訊號）。
+
+**`tgmux send`**（完整說明：`tgmux skill show tgmux-send`）
+
+```bash
+tgmux send '進度：測試跑到一半'                       # progress（預設）
+tgmux send --response-kind final --mention-back <<'EOF'
+## 結果
+已修好，測試全過。
+EOF
+tgmux send --response-kind auxiliary --files /abs/report.pdf --no-mention '完整報告'
+tgmux send --response-kind final --buttons '套用|先不要' --mention-back '要套用嗎？'
+```
+
+- `--response-kind progress|final|auxiliary`：每輪恰好一次 final；宣告 final 後再發 progress 會被拒絕，補充用 auxiliary。回合進行中有排隊的新訊息時，final 會自動切換到下一則（stderr 提示）。
+- 狀態卡就是回覆：progress 寫進本輪的狀態卡（私聊是原生草稿，群組是編輯中的訊息）；final 取代卡片內容，成為留下來的那則訊息（rich 或 HTML），附用量頁尾和 🔁 重試／📸 截圖。auxiliary、私訊、附件、排隊訊息的 final 是獨立訊息。
+- 群組裡每條 send 必須三選一：`--mention <user id|id:名字|@username>`／`--mention-back`（本輪發訊者）／`--no-mention`；私聊可省略。
+- 附件 `--images`／`--files`／`--videos`；`--buttons 'A|B'` 的選項被點擊時，會作為新訊息回到同一個會話。
+- 輸出 JSON：`{"success":true,"messageId":…,"messageIds":[…],"responseKind":"final"}`，stderr 是給 agent 的下一步提示；失敗時退出碼非 0。
+- 正文來源：`--content-file` > 位置參數 > stdin（heredoc）。
+
+**給 agent 的指示**：Claude 從系統提示拿到 `<tgmux_routing>`（怎麼回覆、回覆種類、靜默標記、@ 規則），從 `--plugin-dir` 拿到 `tgmux-send`、`tgmux-history`、`tgmux-schedule`、`tgmux-bots` 四個技能。Codex 從 thread 的 developer instructions 拿到同一份路由規則；其他 CLI 在會話的第一則訊息帶上路由規則，技能內容用 `tgmux skill show <名稱>` 讀。每則訊息都包一層簡短的信封：會話第一則有 `<session_id>`、`<chat>`、`<sender>`、`<attachments>`，之後只有一行 `<tgmux_reminder>` 和 `<sender>`。CLI 自己的斜線指令（例如 `/compact`）原樣送出，不包信封、也不期待回覆。
+
+**回合怎麼結束**（tmux 型，不用 Stop hook）：送出訊息就是回合開始；結束靠畫面：畫面幾秒沒變、看得到 CLI 的輸入框、沒有「esc to interrupt」（Claude），或 CLI 自己的 OSC 7501 狀態（agy）。結束時：
+
+1. 已送出 final → 回合完成。
+2. 畫面上多了一行 `TGMUX_NOTHING_TO_SEND`（不是發給它的訊息，或已經用一般 send 完整答覆）→ 靜默結束，狀態卡移除。
+3. 兩者都沒有 → 貼一次提醒進 CLI，要它用 `tgmux send --response-kind final` 交付或輸出靜默標記；還是沒有 → 聊天室收到一則說明和一張終端截圖，回合結束。
+
+權限確認和選單（Claude 的「Do you want to proceed?」、AskUserQuestion 選單）從畫面偵測，Telegram 出現對應的數字按鈕，按下就送出按鍵。
+
+**無終端（協定）型 agent**（`claude-headless`、`codex`、`codex-headless`、ACP）：它們本來就是協定用戶端，不算入侵，工具與思考照樣從協定事件顯示在狀態卡上。回覆仍以 `tgmux send` 的 final 為準；agent 沒送時，用協定本身的最終文字當後備（頁尾標「協定最終輸出」），只有協定也沒有文字時才走上面的提醒／說明。
+
+**用量**：`send` 模式不讀 transcript，所以 Claude（tmux）和 agy 的 token 用量與上下文大小不會出現在頁尾和用量帳本；協定型 agent（stream-json、Codex app-server、ACP）照常回報。
+
+**重啟**：進行中的回合把「這一輪送過哪些 send、有沒有 final、提醒過沒」存在 `state.json`，不依賴 transcript。重啟後 tmux 型會話接回同一張狀態卡，等畫面閒置照上面的規則收尾。
+
+**測試隔離**：`TGMUX_TMUX_SOCKET` 可以讓測試用的 daemon 使用另一個 tmux server（預設 `tgmux`），不和正在跑的 daemon 共用 server 的全域環境。
+
+### `observe`：tgmux 讀 CLI 的輸出（會介入）
+
+舊行為：Claude（tmux）透過 `--settings` 加上 `SessionStart`／`Stop`／`Notification`／`PreToolUse`／`PermissionRequest` hook，tgmux 讀 Claude 的 transcript、agy 的 transcript、OpenCode 的 SQLite 或畫面文字，把輸出串流成回覆；權限與提問用 hook 轉成「允許／一律允許／拒絕」按鈕，OpenCode 用 `OPENCODE_CONFIG_CONTENT` 載入提問外掛，agy 的提問需要 `tgmux agy-hook install`（寫入全域 `~/.gemini/config/hooks.json`）。適合想看即時文字串流、不在意 tgmux 介入 CLI 的人。設定 `"replyMode": "observe"`。`tgmux send` 在這個模式也能用（主動發訊息、附件、@），但 final 不會取代串流的回覆。
+
+### 與 botmux 的差異
+
+- **@ 提及**：Telegram 用 user id（`tg://user?id=`）或 `@username`；私聊不強制三選一。
+- **卡片**：Telegram 沒有互動卡片，`--card-json`、`card patch`、`--diff` 折疊面板、`--attention` 看板、`--urgent` 加急都沒有；最終答覆是一則 Markdown（rich 或 HTML）訊息，Telegram 不支援的格式會降級。
+- **`--buttons`**：botmux 用 `botmux ask` 阻塞等答案；tgmux 的按鈕不阻塞，點擊會變成下一則訊息。
+- **回合結束**：botmux 的 Claude 靠 Stop／UserPromptSubmit hook；tgmux 的 `send` 模式只看畫面與協定事件，所以每輪的提醒寫在信封裡（不是 hook 注入的 system-reminder）。
+- **沒交付 final**：botmux 會用 transcript 的最終文字當後備；tgmux 在 tmux 型 agent 上不讀 transcript，所以改成「提醒一次 → 說明加截圖」。協定型 agent 才用協定文字當後備。
+- **自動轉發最終回覆**：botmux 的 `replyDelivery: "transcript"` 對應 tgmux 的 `observe`，但 `observe` 串流全部輸出、不只最後一則，也還沒有靜默標記與「送過 final 就不再轉發」的處理。
+- **進度**：botmux 的 progress 預設是獨立訊息（統一回覆卡時才更新卡片）；tgmux 一律寫進狀態卡（私聊原生草稿），帶 @、附件或按鈕的 progress 才是獨立訊息。
+
 ## 回覆狀態列與終端截圖
 
 每個回合的回覆分成狀態列和內容：
@@ -221,10 +283,18 @@ tgmux service uninstall
 - 窗格在 copy mode 往上捲時，截的是捲動後看到的那一段（`#{scroll_position}`），說明文字會標「捲動檢視（往上 N 行）」。
 - 主機上沒有任何字型有的符號（例如 Claude Code 的 ⏵⏵、只有彩色 emoji 字型才有的 ⏺）會換成相近的舊字元（⏵→▶、⏴→◀、⏺→●、⎿→└、✻／✶→*…），不會出現豆腐方塊；有字型時維持原樣（用 `fc-list` 判斷，沒有 fontconfig 時一律替換）。
 - 無終端（遠端協定）型的 agent（`claude-headless`、`codex-headless`、各種 ACP）沒有畫面：`/screenshot`、📸、`/display` 會直接說明，不會假裝截圖失敗。
-- `/display screenshot` 打開即時截圖（每個會話各自保存）：回合執行中，同一張圖每 10 秒更新一次（`editMessageMedia`），你傳訊息或按按鈕後 1 秒再更新一次；畫面沒變就不更新，回合結束時更新最後一張並移除按鈕。執行中按 📸 會切換這個開關。
+- 即時截圖（tmux 型會話預設開啟，`/display hidden` 關閉，每個會話各自保存；`screenshot.defaultMode` 改預設）：回合執行中每 10 秒先貼一張新截圖、再刪掉上一張（`screenshot.update: "resend"`，預設），最新畫面永遠在聊天最下面；刪除失敗（超過 48 小時、群組沒權限）時改成原地編輯，`screenshot.update: "edit"` 則一律原地編輯。你傳訊息或按按鈕後 1 秒再更新一次；畫面沒變就不更新。群組至少 10 秒一張，並和狀態列的秒數更新共用每分鐘 20 則的額度。回合結束時留下最後一張（無按鈕），再送出最終回覆，讓回覆是最後一則。執行中按 📸 會切換這個開關。
 - 同一個聊天室的截圖上傳至少相隔 3 秒。
 - `@napi-rs/canvas` 是選用相依套件（`npm install` 預設會裝，平台有預編譯檔）。沒裝或載入失敗時，截圖改成 `<pre>` 文字畫面。設 `TGMUX_NO_CANVAS=1` 可以強制用文字。
 - 字型不隨專案附帶。依序找：`config.json` 的 `screenshot.fonts`、環境變數 `TGMUX_FONT_MONO`／`TGMUX_FONT_CJK`／`TGMUX_FONT_EMOJI`、`~/.tgmux/fonts/`、常見系統路徑（DejaVu Sans Mono、Noto Sans CJK、Noto Color Emoji、macOS 的 Menlo／PingFang），最後用 `fc-match`。Debian／Ubuntu 可以裝 `fonts-dejavu-core fonts-noto-cjk fonts-noto-color-emoji`。
+
+## 重啟不中斷回合
+
+- `replyMode: "send"`（預設）不依賴 transcript，見「回覆方式 → 重啟」；以下是 `observe` 模式的行為。
+- daemon 收到 SIGTERM 時先把待送的編輯送出；進行中的回合（回覆訊息 id 或草稿 id、開始時間、Claude transcript 的位置）存在 `state.json`。
+- 重啟後，Claude tmux 會話接回同一則回覆（或同一個草稿），從回合開始的位置重讀 transcript（不漏也不重複），秒數從原本的開始時間算。daemon 停機期間 Claude 已經答完、Stop hook 送不到時，靠 transcript 的回合結束紀錄（`stop_hook_summary`／`turn_duration`）或畫面閒置判斷收尾。
+- codex（tmux）和畫面擷取型 TUI 目前無法重播停機期間的輸出：重啟後那則回覆會標成「已中斷」並說明 CLI 仍在背景執行，可用 `/screenshot` 查看。無終端型 agent 的行程會隨 daemon 結束，關機時回覆直接標成已中斷。
+- `tgmux stop`／`tgmux restart` 遇到執行中的回合會先提示並等待（最多 60 秒），`--force` 不等；`tgmux status --json` 可以先查 `busy`。
 
 ## Rich Messages（`"streamMode": "rich"`）
 
@@ -241,9 +311,9 @@ Bot API 10.1 新增 `sendRichMessage`／`sendRichMessageDraft`（grammY 1.48 已
 
 | id | 方式 | 輸出來源 | 狀態 |
 |---|---|---|---|
-| `claude` | tmux TUI | transcript + hooks | 已實測 |
+| `claude` | tmux TUI | `send`：`tgmux send`＋畫面判斷回合；`observe`：transcript + hooks | 已實測 |
 | `codex` | app-server + tmux TUI | JSON-RPC | 已實測 |
-| `agy` | tmux TUI | transcript + OSC 7501 | 已實測 |
+| `agy` | tmux TUI | `send`：`tgmux send`＋OSC 7501；`observe`：transcript + OSC 7501 | 已實測（observe） |
 | `opencode` | tmux TUI | OpenCode 的 SQLite（`opencode.db`）；沒有 `sqlite3` 或 `python3` 時改用畫面差異 | 已實測（SQLite 路徑，經 python3） |
 | `cursor` | tmux TUI（`cursor-agent --trust`） | 畫面差異（工具 ✓／✗、思考：通用規則） | 未實測 |
 | `kimi` | tmux TUI（`PI_PROGRAM_STATUS=1`，OSC 7501） | 畫面差異 | 未實測 |

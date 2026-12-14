@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureHome, paths } from './config.js';
 import { isAlive } from './probe.js';
+import { callIpc } from './ipc.js';
 
 const DIST = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(DIST, '..');
@@ -244,8 +245,41 @@ export async function startDaemon(): Promise<number> {
   return 0;
 }
 
-export async function stopDaemon(opts: { keepMarker?: boolean } = {}): Promise<number> {
+/** Sessions with a turn running, per the daemon (undefined = daemon not reachable). */
+export async function busySessions(timeoutMs = 3000): Promise<{ id: string; agent: string; busySince?: number }[] | undefined> {
+  try {
+    const rows: any[] = await callIpc(paths.sock, { op: 'status' }, timeoutMs);
+    return rows.filter((r) => r.busy).map((r) => ({ id: r.id, agent: r.agent, ...(r.busySince ? { busySince: r.busySince } : {}) }));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Before stopping: if sessions are mid-turn, warn and wait for them (up to `waitMs`).
+ * Turns of tmux sessions survive a restart anyway; this avoids cutting replies mid-stream.
+ */
+export async function waitIdle(o: { force?: boolean; waitMs?: number; pollMs?: number; busy?: () => Promise<{ id: string; agent: string }[] | undefined>; out?: (s: string) => void } = {}): Promise<boolean> {
+  if (o.force) return true;
+  const busy = o.busy ?? (() => busySessions());
+  const out = o.out ?? ((s: string) => console.error(s));
+  const waitMs = o.waitMs ?? 60_000;
+  let rows = await busy();
+  if (!rows?.length) return true;
+  out(`有 ${rows.length} 個會話正在執行回合（${rows.map((r) => `${r.id.slice(0, 8)} ${r.agent}`).join('、')}），最多等 ${Math.round(waitMs / 1000)} 秒讓它們結束（--force 不等）…`);
+  const until = Date.now() + waitMs;
+  while (Date.now() < until) {
+    await sleep(o.pollMs ?? 2000);
+    rows = await busy();
+    if (!rows?.length) return true;
+  }
+  out(`仍有 ${rows.length} 個會話在執行，照樣繼續（tmux 會話的回合會在重啟後接續）。`);
+  return false;
+}
+
+export async function stopDaemon(opts: { keepMarker?: boolean; force?: boolean } = {}): Promise<number> {
   ensureHome();
+  if (daemonPid() || (fs.existsSync(unitPath()) && systemdUserAvailable() && systemdState() === 'active')) await waitIdle({ force: opts.force });
   if (!opts.keepMarker) fs.writeFileSync(stopMarker(), new Date().toISOString() + '\n', { mode: 0o600 });
   if (fs.existsSync(unitPath()) && systemdUserAvailable() && systemdState() === 'active') {
     const r = systemctl('stop', unitName());
@@ -274,8 +308,8 @@ export async function stopDaemon(opts: { keepMarker?: boolean } = {}): Promise<n
   return 0;
 }
 
-export async function restartDaemon(): Promise<number> {
-  await stopDaemon({ keepMarker: true });
+export async function restartDaemon(opts: { force?: boolean } = {}): Promise<number> {
+  await stopDaemon({ keepMarker: true, force: opts.force });
   return startDaemon();
 }
 

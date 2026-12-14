@@ -10,12 +10,12 @@ import { expandHome, paths } from './config.js';
 import type { IpcRequest } from './ipc.js';
 import { log, warn } from './log.js';
 import { escapeHtml, mdToHtml } from './render.js';
-import { ReplyStream } from './reply.js';
+import { ReplyStream, type ReplySnapshot } from './reply.js';
 import { capturePane, DisplayHub, type DisplayMode } from './display.js';
 import { AcpRunner } from './runners/acp.js';
 import { CodexAppRunner, CodexTmuxRunner } from './runners/codex.js';
 import { StreamRunner } from './runners/stream.js';
-import { tmux, TmuxRunner, tmuxHasSession } from './runners/tmux.js';
+import { tmux, TmuxRunner, tmuxHasSession, TMUX_SOCKET } from './runners/tmux.js';
 import { tuiProfile, TuiRunner } from './runners/tui.js';
 import type { AskRequest, Runner, RunnerEvents, UsageDelta } from './runners/types.js';
 import { describeAnswers, describeToolInput, type PermDecision } from './runners/ask.js';
@@ -24,10 +24,15 @@ import { ASK_WAIT_MS, PERM_WAIT_MS } from './ask-hook.js';
 import { installOpencodeAskPlugin, opencodeConfigContent } from './runners/opencode-ask.js';
 import { estimateCost, loadPricing, priceFor, type PricingTable } from './usage/pricing.js';
 import { BudgetTracker, fmtBudget } from './usage/budget.js';
-import { botOf, botOfKey, keyOf, type SessionRec, type Store, type Target } from './store.js';
+import { botOf, botOfKey, keyOf, type SessionRec, type Store, type Target, type TurnState } from './store.js';
 import type { Button, Transport } from './transport.js';
 import type { HistoryEvent, HistoryQuery } from './history/types.js';
 import { addTotals, deltaOf, fmtTokens, footerText, summarize, tokensOf, UsageLedger, type UsageContext, type UsageGroupBy, type UsageSummary, type UsageTotals } from './usage/ledger.js';
+// ---- sendmode: replies via `tgmux send` (src/sendmode/)
+import { replyModeOf, SendModeController, StatusCard, type ReplyMode } from './sendmode/controller.js';
+import { ensureClaudePlugin } from './sendmode/skills.js';
+import { sendModeRunner } from './sendmode/runners.js';
+import type { ChatInfo, SenderInfo } from './sendmode/prompts.js';
 
 interface Live {
   rec: SessionRec;
@@ -52,6 +57,10 @@ interface Live {
   titleWaitUntil?: number;
   /** /rename while busy: synced to the CLI's native session name when the turn ends. */
   pendingName?: string;
+  /** restore(): transcript offset to resume a turn from (Claude tmux). */
+  resumeOffset?: number;
+  /** Message the current turn replies to (persisted with the turn). */
+  replyTo?: number;
   /** Automation: resolved when the current turn ends (schedule run history). */
   turnWaiters?: ((state: 'done' | 'error' | 'interrupted', output?: string) => void)[];
 }
@@ -79,6 +88,9 @@ export interface InboundMessage {
   attachments?: string[];
   /** Telegram user id of the sender (usage attribution). */
   fromId?: number;
+  /** sendmode: sender and chat for the <sender> / <chat> envelope. */
+  from?: SenderInfo;
+  chat?: ChatInfo;
   /**
    * Automation (schedules / hand-offs): post this notice first; suppress the streamed reply when silent; throw on failure.
    * `agent` / `model` apply only when this message creates the session.
@@ -128,6 +140,8 @@ import { scrubEnv } from './env.js';
 
 export class Manager {
   private live = new Map<string, Live>();
+  /** Does the session's tmux session exist (restore); tests swap in a fake. */
+  tmuxAlive: (rec: SessionRec) => boolean = (rec) => tmuxHasSession(tmuxName(rec));
   /** How runners are built; tests swap in a fake. */
   runnerFactory: (spec: AgentSpec, opts: RunnerLaunchOptions, ev: RunnerEvents) => Runner = makeRunner;
   private asks = new Map<string, PendingAsk>();
@@ -156,6 +170,36 @@ export class Manager {
     } catch (e: any) {
       warn('pricing: ignored', e?.message);
     }
+    // ---- sendmode
+    this.sendMode = new SendModeController(replyModeOf(cfg), {
+      tx: this.tx,
+      live: (id) => this.live.get(id),
+      isTmux: (rec) => isTmuxAgent(this.cfg.agents[rec.agent]),
+      isHeadless: (rec) => !isScreenAgent(this.cfg.agents[rec.agent]),
+      paneName: (rec) => tmuxName(rec),
+      endTurn: (live, state, note) => this.endTurn(live as Live, state, note),
+      finishCard: async (live, card) => {
+        const shotShown = this.display.isLive(live.rec);
+        await this.display.turnEnd(live.rec).catch((e) => warn('final screenshot', e?.message));
+        await card.finish('done', undefined, { repost: shotShown && !card.native() });
+      },
+      saveSendState: (live, snap) => {
+        const turn = live.rec.turn;
+        if (turn) this.store.update(live.rec, { turn: { ...turn, send: snap } });
+      },
+      screenshot: (rec) => this.display.oneShot(rec),
+      deliver: (m) => this.onMessage(m),
+      dmTarget: (rec, dm) => this.dmTarget(rec, dm),
+      showUsage: () => this.cfg.showUsageInFooter !== false,
+      maxUpload: MAX_UPLOAD,
+    });
+  }
+
+  /** sendmode: replies via `tgmux send` (replyMode "send", default) or the observed transcript/stream ("observe"). */
+  readonly sendMode: SendModeController;
+
+  get replyMode(): ReplyMode {
+    return this.sendMode.mode;
   }
 
   /** Authenticate an IPC call from inside a session (see src/ipc-auth.ts for the levels). */
@@ -206,11 +250,15 @@ export class Manager {
       return;
     }
     if (m.auto?.notice) noticeId = await this.tx.send(m.target, m.auto.notice).catch((e) => void warn('auto notice', e?.message));
+    // ---- sendmode: the turn's sender / reply target; a finished card while busy gets a new one
+    const sendInfo = { text: m.text, sender: m.from ?? (m.fromId ? { id: m.fromId } : undefined), chat: m.chat, attachments: m.attachments, context: missed, messageId: m.messageId, automated: !!m.auto, silent: !!m.auto?.silent };
+    const joining = live.busy && !(this.sendMode.send && live.reply && !live.reply.running && !m.auto?.silent);
+    this.sendMode.beginTurn(live, sendInfo, joining);
     if (m.auto?.silent && !live.busy) {
-      live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0 });
+      live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0, silent: true });
       live.busy = true;
       this.creds.beginTurn(rec.id);
-    } else if (live.busy) {
+    } else if (joining) {
       // Claude queues it; the answer lands in the running reply or a new one.
       if (m.messageId) await this.tx.react(m.target, m.messageId, '👀').catch(() => {});
     } else {
@@ -219,11 +267,18 @@ export class Manager {
       this.creds.beginTurn(rec.id);
       await live.reply.begin();
     }
+    const opened = live.reply;
     this.display.poke(rec); // display: refresh the live screenshot +1 s after input
 
     try {
       const runner = await this.ensureRunner(live);
-      await runner.send(prompt);
+      // A new turn: remember where it starts, so a daemon restart can pick the reply up again.
+      if (opened && live.reply === opened && !rec.turn) {
+        runner.turnStarted?.();
+        this.saveTurn(live, runner.position?.());
+        this.sendMode.persist(live); // sendmode: which sends happened this turn survive a restart
+      }
+      await runner.send(this.sendMode.send ? this.sendMode.prepare(live, runner, sendInfo) : prompt);
     } catch (e: any) {
       warn('send to cli failed', e?.message);
       await this.endTurn(live, 'error', e?.message || String(e));
@@ -330,10 +385,11 @@ export class Manager {
   }
 
   /** Inline-button callback. Returns the toast text. */
-  async onButton(data: string): Promise<string> {
+  async onButton(data: string, userId?: number): Promise<string> {
     const [kind, id, key] = data.split(':');
     if (kind === 'aq') return this.onAskButton(id, key);
     if (kind === 'rs') return this.resumeButton(id);
+    if (kind === 'sb') return this.sendMode.onButton(id, key, userId); // sendmode: `tgmux send --buttons`
     if (kind === 'stop') {
       const live = this.live.get(id);
       if (!live?.busy) return '已經結束了';
@@ -1310,6 +1366,8 @@ export class Manager {
       noScreen: (rec) => (isTmuxAgent(this.spec(rec)) ? undefined : noScreenText(rec.agent)),
       shot: { fonts: shot?.fonts, fontSize: shot?.fontSize, scale: shot?.scale },
       intervalMs: shot?.intervalMs,
+      defaultMode: shot?.defaultMode,
+      update: shot?.update,
     });
   }
 
@@ -1335,10 +1393,10 @@ export class Manager {
       const want: DisplayMode | undefined = ['screenshot', 'on', 'shot'].includes(a) ? 'screenshot' : ['hidden', 'off', 'hide'].includes(a) ? 'hidden' : undefined;
       if (!want) {
         const cur = this.display.mode(rec);
-        return `終端截圖目前${cur === 'screenshot' ? '<b>開啟</b>：執行中每 10 秒更新一張截圖' : '<b>隱藏</b>'}（這個會話）。\n用法：/display screenshot | hidden\n單張截圖：/screenshot`;
+        return `終端截圖目前${cur === 'screenshot' ? '<b>開啟</b>：執行中每 10 秒貼一張新截圖（刪掉上一張）' : '<b>隱藏</b>'}（這個會話）。\n用法：/display screenshot | hidden\n單張截圖：/screenshot`;
       }
       await this.display.setMode(rec, want, !!live?.busy);
-      return want === 'screenshot' ? '已開啟即時截圖：回合執行中會持續更新同一張終端截圖。' : '已隱藏即時截圖。';
+      return want === 'screenshot' ? '已開啟即時截圖：回合執行中每 10 秒貼一張新的終端截圖，最新畫面在最下面。' : '已隱藏即時截圖。';
     }
     const err = await this.display.oneShot(rec, target);
     return err ? escapeHtml(err) : '';
@@ -1378,6 +1436,7 @@ export class Manager {
         cwd: r.cwd,
         running: !!this.live.get(r.id)?.runner?.alive(),
         busy: !!this.live.get(r.id)?.busy,
+        ...(this.live.get(r.id)?.busy && r.turn ? { busySince: r.turn.startedAt } : {}),
         attach: isTmuxAgent(this.cfg.agents[r.agent]) ? tmuxAttach(r) : undefined,
       }));
     }
@@ -1397,6 +1456,20 @@ export class Manager {
     }
     if (req.op === 'send') {
       if (rec.status !== 'active') throw new Error('session is closed');
+      // ---- sendmode: new-style sends (response kinds, mentions, buttons); the old shape below stays for old clients
+      if (req.v === 2) {
+        try {
+          const r = await this.sendMode.handleSend(rec, req);
+          if (req.dm !== undefined) audit('send.dm', { session: rec.id, userId: r.dm });
+          return r;
+        } catch (e: any) {
+          if (req.dm !== undefined && isDmRefused(e)) {
+            audit('send.dm_refused', { session: rec.id });
+            throw new Error('對方還沒私訊過 bot（要先對 bot 傳 /start），無法主動私訊。Ask them to open the bot and send /start, or post in the chat instead.');
+          }
+          throw e;
+        }
+      }
       const target = req.dm !== undefined ? this.dmTarget(rec, req.dm) : rec.target;
       try {
         if (req.text?.trim() && !req.files?.length) await this.tx.send(target, mdToHtml(req.text), { plain: req.text });
@@ -1436,29 +1509,133 @@ export class Manager {
 
   // ---------------------------------------------------------------- lifecycle
 
-  /** Reconnect to tmux sessions that survived a daemon restart. */
+  /** Reconnect to tmux sessions that survived a daemon restart, and pick up turns that were in flight. */
   async restore(): Promise<void> {
     for (const rec of this.store.listActive()) {
-      if (isTmuxAgent(this.cfg.agents[rec.agent]) && tmuxHasSession(tmuxName(rec))) {
-        await this.ensureRunner(this.liveOf(rec)).catch((e) => warn('restore', rec.id, e.message));
-      }
+      const spec = this.cfg.agents[rec.agent];
+      const alive = isTmuxAgent(spec) && this.tmuxAlive(rec);
+      if (rec.turn) await this.resumeTurn(rec, alive).catch((e) => warn('resume turn', rec.id.slice(0, 8), e?.message));
+      else if (alive) await this.ensureRunner(this.liveOf(rec)).catch((e) => warn('restore', rec.id, e.message));
     }
     // Queued /fork requests survive restarts (state.json). A tmux turn still in flight runs them when
     // it ends; otherwise (headless processes died with the daemon) they run now.
     for (const rec of this.store.listActive()) {
       if (!rec.pendingForks?.length) continue;
-      const inFlight = this.creds.restoredOpen(rec.id) && isTmuxAgent(this.cfg.agents[rec.agent]) && tmuxHasSession(tmuxName(rec));
+      const inFlight = !!this.live.get(rec.id)?.busy || (this.creds.restoredOpen(rec.id) && isTmuxAgent(this.cfg.agents[rec.agent]) && tmuxHasSession(tmuxName(rec)));
       if (inFlight) continue;
       log(`restore: running ${rec.pendingForks.length} queued fork(s) of ${rec.id.slice(0, 8)}`);
       void this.afterTurn(this.liveOf(rec)).catch((e) => warn('restore forks', e?.message));
     }
   }
 
+  /**
+   * A turn was in flight when the daemon stopped. Claude tmux: bind a reply to the same
+   * message (or draft), re-read the transcript from where the turn started (nothing lost or
+   * duplicated: the reply is rebuilt from scratch), and end it on the Stop hook, a turn-end
+   * marker written while the daemon was down, or an idle pane. Other drivers cannot replay
+   * their output: the reply is closed with a note.
+   */
+  private async resumeTurn(rec: SessionRec, alive: boolean): Promise<void> {
+    const turn = rec.turn!;
+    const live = this.liveOf(rec);
+    const snap: ReplySnapshot = { startedAt: turn.startedAt, msgIds: turn.msgIds ?? [], ...(turn.draftId ? { draftId: turn.draftId } : {}) };
+    const claude = this.cfg.agents[rec.agent]?.driver === 'claude-tmux';
+    // ---- sendmode: no transcript to replay. A screen agent still running keeps its card and the
+    // sends recorded in the turn; the turn ends on the next idle screen like any other.
+    if (this.sendMode.send && alive && isScreenAgent(this.cfg.agents[rec.agent])) {
+      log(`resume: send-mode turn in flight in ${rec.id.slice(0, 8)} (started ${Math.round((Date.now() - turn.startedAt) / 1000)}s ago)`);
+      const delivered = !!turn.send?.finalSent;
+      if (!delivered) {
+        live.reply = this.newReply(live, turn.replyTo, snap);
+        void live.reply.begin();
+      }
+      live.busy = true;
+      this.creds.beginTurn(rec.id);
+      if (turn.send) this.sendMode.restoreTurn(live, turn.send);
+      const runner = await this.ensureRunner(live);
+      runner.turnStarted?.();
+      return;
+    }
+    if (alive && claude && (turn.transcript || rec.transcriptPath)) {
+      log(`resume: turn in flight in ${rec.id.slice(0, 8)} (started ${Math.round((Date.now() - turn.startedAt) / 1000)}s ago)`);
+      live.reply = this.newReply(live, turn.replyTo, snap);
+      live.busy = true;
+      this.creds.beginTurn(rec.id);
+      void live.reply.begin();
+      const file = turn.transcript ?? rec.transcriptPath!;
+      if (file !== rec.transcriptPath) this.store.update(rec, { transcriptPath: file });
+      // Without a recorded offset (transcript not known at turn start), read from where it is now; the idle check ends it.
+      live.resumeOffset = turn.offset ?? (fs.existsSync(file) ? fs.statSync(file).size : 0);
+      try {
+        await this.ensureRunner(live);
+      } finally {
+        live.resumeOffset = undefined;
+      }
+      return;
+    }
+    // Close the reply that was left open.
+    const reply = this.newReply(live, turn.replyTo, snap, { quiet: true });
+    const note = alive ? 'daemon 重新啟動，這個回合的即時輸出中斷了；CLI 仍在背景執行，可用 /screenshot 查看' : 'daemon 重新啟動時這個回合已中斷';
+    await reply.finish('interrupted', note);
+    live.lastReply = reply;
+    live.lastReplyAt = Date.now();
+    this.store.update(rec, { turn: undefined });
+    if (alive) await this.ensureRunner(live).catch((e) => warn('restore', rec.id, e.message));
+  }
+
+  /** Persist (or update) the in-flight turn of a session. */
+  private saveTurn(live: Live, pos?: { transcript?: string; offset: number }, snap?: ReplySnapshot): void {
+    const reply = live.reply;
+    if (!reply || reply.isNull) return;
+    const s = snap ?? reply.snapshot();
+    const prev = live.rec.turn;
+    const turn: TurnState = {
+      startedAt: s.startedAt,
+      msgIds: s.msgIds,
+      ...(s.draftId && reply.native() ? { draftId: s.draftId } : {}),
+      ...(live.replyTo !== undefined ? { replyTo: live.replyTo } : prev?.replyTo !== undefined ? { replyTo: prev.replyTo } : {}),
+      agent: live.rec.agent,
+      stream: reply.native() ? 'native' : 'edit',
+      ...(pos?.transcript ? { transcript: pos.transcript, offset: pos.offset } : prev?.transcript ? { transcript: prev.transcript, offset: prev.offset } : {}),
+      ...(prev?.send ? { send: prev.send } : {}), // sendmode
+    };
+    this.store.update(live.rec, { turn });
+  }
+
+  /** Sessions with a turn running (for `tgmux status --json` / waiting restarts). */
+  busySessions(): { id: string; agent: string; since?: number }[] {
+    return [...this.live.values()].filter((l) => l.busy).map((l) => ({ id: l.rec.id, agent: l.rec.agent, since: l.rec.turn?.startedAt }));
+  }
+
+  /** The user tapped the native stop button of a streamed draft (Update stopped_message_generation). */
+  async onDraftStopped(target: Target, draftId: number): Promise<void> {
+    for (const live of this.live.values()) {
+      if (live.busy && live.reply?.nativeDraftId === draftId && live.rec.target.chatId === target.chatId) {
+        log(`draft stop: interrupting ${live.rec.id.slice(0, 8)}`);
+        await this.interrupt(live);
+        this.display.poke(live.rec);
+        return;
+      }
+    }
+  }
+
   async shutdown(): Promise<void> {
     clearInterval(this.reaper);
-    this.display.disposeAll();
+    await this.display.disposeAll().catch((e) => warn('screenshots', e?.message));
     for (const live of this.live.values()) {
       live.stopping = true;
+      const reply = live.reply;
+      if (reply?.running) {
+        if (live.runner?.persistent && live.rec.turn) {
+          // Survives the restart: flush pending edits; restore() picks the turn up again.
+          this.saveTurn(live);
+          await reply.settle().catch((e) => warn('shutdown flush', e?.message));
+        } else {
+          // The CLI process dies with the daemon: close the reply properly.
+          await reply.finish('interrupted', 'daemon 重新啟動，回合已中斷').catch((e) => warn('shutdown flush', e?.message));
+          if (live.rec.turn) this.store.update(live.rec, { turn: undefined });
+        }
+      }
       // tmux sessions keep running on purpose; headless processes are resumed later.
       if (live.runner && !live.runner.persistent) await live.runner.stop();
     }
@@ -1532,6 +1709,7 @@ export class Manager {
     audit('session.close', { session: rec.id, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0 });
     this.creds.revoke(rec.id);
     void this.expireAsks(rec.id);
+    this.sendMode.forget(rec.id); // sendmode
     const live = this.live.get(rec.id);
     if (live) {
       live.stopping = true;
@@ -1545,18 +1723,21 @@ export class Manager {
     this.store.close(rec);
   }
 
-  private newReply(live: Live, replyTo?: number): ReplyStream {
+  private newReply(live: Live, replyTo?: number, resume?: ReplySnapshot, o: { quiet?: boolean } = {}): ReplyStream {
     live.turnUsage = undefined;
     live.turnCtx = undefined;
+    live.replyTo = replyTo;
     // display: only the newest finished reply keeps its 🔁 / 📸 buttons.
     live.lastReply?.clearButtons();
     const rec = live.rec;
     const tmuxed = isTmuxAgent(this.cfg.agents[rec.agent]);
     const isPrivate = rec.target.chatId > 0;
-    const reply = new ReplyStream(this.tx, rec.target, {
+    const mode = this.cfg.streamMode ?? 'auto';
+    this.sendMode.onNewCard(rec); // sendmode: an older standalone final drops its 🔁 / 📸
+    const reply = new (this.sendMode.send ? StatusCard : ReplyStream)(this.tx, rec.target, {
       intervalMs: this.cfg.editIntervalMs,
       // Groups share a 20 msg/min budget: refresh the elapsed time less often there.
-      tickMs: isPrivate ? 5000 : 10_000,
+      tickMs: o.quiet ? 0 : isPrivate ? 5000 : 10_000,
       agent: rec.agent,
       stopData: `stop:${rec.id}`,
       shotData: tmuxed ? `shot:${rec.id}` : undefined,
@@ -1565,10 +1746,15 @@ export class Manager {
       restartData: `restart:${rec.id}`,
       replyTo,
       showTools: this.store.chatSettings(rec.target.chatId, botOf(rec.target)).cot !== false,
-      draft: (this.cfg.streamMode === 'draft' || this.cfg.streamMode === 'rich') && isPrivate,
-      rich: this.cfg.streamMode === 'rich',
+      // Native streaming (drafts) in private chats unless streamMode is "edit".
+      draft: isPrivate && mode !== 'edit',
+      rich: mode === 'rich' || (mode === 'auto' && isPrivate),
+      resume,
+      onState: (snap) => {
+        if (live.reply === reply && live.rec.turn) this.saveTurn(live, undefined, snap);
+      },
     });
-    if (tmuxed) this.display.turnStart(rec);
+    if (tmuxed && !o.quiet) this.display.turnStart(rec);
     return reply;
   }
 
@@ -1578,6 +1764,8 @@ export class Manager {
       live.reply = this.newReply(live);
       live.busy = true;
       this.creds.beginTurn(live.rec.id);
+      // Started outside Telegram (typed into the TUI, queued message): persist from here on.
+      this.saveTurn(live, live.runner?.position?.());
     }
     return live.reply;
   }
@@ -1593,14 +1781,19 @@ export class Manager {
     live.busy = false;
     live.interrupting = false;
     live.lastActive = Date.now();
-    void this.display.turnEnd(live.rec);
+    if (live.rec.turn) this.store.update(live.rec, { turn: undefined });
     this.creds.endTurn(live.rec.id);
+    const finalText = this.sendMode.finalText(live.rec.id); // sendmode: the turn's `tgmux send` final
+    this.sendMode.onEndTurn(live);
     const waiters = live.turnWaiters?.splice(0) ?? [];
     if (waiters.length) {
-      const text = reply?.outputText?.() ?? '';
+      const text = finalText || (reply?.outputText?.() ?? '');
       for (const w of waiters) w(state, text);
     }
-    if (reply?.running) await reply.finish(state, note);
+    // The final screenshot first, then the final reply, so the answer is the last message.
+    const shotShown = this.display.isLive(live.rec);
+    await this.display.turnEnd(live.rec).catch((e) => warn('final screenshot', e?.message));
+    if (reply?.running) await reply.finish(state, note, { repost: shotShown && !reply.native() });
     void this.afterTurn(live).catch((e) => warn('after turn', e?.message));
   }
 
@@ -1633,7 +1826,19 @@ export class Manager {
     // Reasoning effort (scheduled task --reasoning-effort): Claude --effort; Codex reads agentOptions.reasoningEffort.
     if (rec.effort && isClaudeDriver(this.cfg.agents[rec.agent]?.driver)) modelArgs.push('--effort', rec.effort);
     const baseArgs = [...this.cfg.extraArgs, ...modelArgs];
+    // ---- sendmode: Claude gets tgmux's skills as a per-process plugin (no ~/.claude edits)
+    const pluginDir = this.sendMode.send && isClaudeDriver(this.cfg.agents[rec.agent]?.driver) ? this.claudePluginDir() : undefined;
+    if (pluginDir && this.cfg.agents[rec.agent]?.driver === 'claude-stream') baseArgs.push('--plugin-dir', pluginDir);
+    env.TGMUX_REPLY_MODE = this.sendMode.mode;
+    // A login shell (/etc/profile) can rebuild PATH for Claude's Bash tool and drop tgmux's bin dir.
+    // CLAUDE_ENV_FILE (documented, per process) is sourced before each Bash command and puts it back.
+    if (isClaudeDriver(this.cfg.agents[rec.agent]?.driver)) {
+      const envFile = this.claudeEnvFile();
+      if (envFile) env.CLAUDE_ENV_FILE = envFile;
+    }
     return {
+      replyMode: this.sendMode.mode,
+      pluginDir,
       command: this.cfg.agents[rec.agent]?.command ?? [],
       agentOptions: { ...(this.cfg.agents[rec.agent]?.options ?? {}), ...(rec.model ? { model: rec.model } : {}), ...(rec.effort ? { reasoningEffort: rec.effort } : {}) },
       cwd: rec.cwd,
@@ -1641,11 +1846,12 @@ export class Manager {
       extraArgs: claudeFork ? [...baseArgs, '--fork-session'] : baseArgs,
       resumeId: rec.cliSessionId ?? (claudeFork ? fork : undefined),
       forkFrom: claudeFork ? undefined : fork,
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: this.sendMode.systemPrompt(SYSTEM_PROMPT),
       env,
       sessionName: tmuxName(rec),
       hookCommand: `${shq(process.execPath)} ${shq(path.join(this.binDir, '..', 'dist', 'cli.js'))} hook`,
       transcriptPath: rec.transcriptPath,
+      resumeOffset: this.live.get(rec.id)?.resumeOffset,
       sandbox: this.cfg.agents[rec.agent]?.sandbox,
       // Claude tmux: PermissionRequest hook -> Telegram buttons (agent option "permissionHook": false turns it off).
       permissionHook: (this.cfg.agents[rec.agent]?.options as any)?.permissionHook !== false,
@@ -1672,7 +1878,7 @@ export class Manager {
         // Process token in <turn dir>/session: hooks and read-only calls between turns (rotated per launch).
         this.creds.mintProcess(rec.id, true);
       } else opts.env.TGMUX_TURN_TOKEN = this.creds.mintProcess(rec.id);
-      this.opencodeAskEnv(this.spec(rec), opts.env);
+      if (!this.sendMode.send) this.opencodeAskEnv(this.spec(rec), opts.env); // sendmode: no CLI plugins/hooks
       const runner = this.runnerFactory(this.spec(rec), opts, ev);
       live.stopping = false;
       await runner.start();
@@ -1709,15 +1915,28 @@ export class Manager {
         if (learned) this.writeOwnership(live);
       },
       usage: (u) => this.onUsage(live, u),
-      text: (d) => this.replyFor(live).text(d),
-      textBreak: () => live.reply?.breakText(),
-      tool: (s, id) => this.replyFor(live).tool(s, id),
+      // ---- sendmode: runner text is never the reply; tools / thinking only feed an open card
+      text: (d) => (this.sendMode.send ? this.sendMode.onText(live, d) : this.replyFor(live).text(d)),
+      textBreak: () => (this.sendMode.send ? this.sendMode.onTextBreak(live) : live.reply?.breakText()),
+      tool: (s, id) => (this.sendMode.send ? live.reply?.running && live.reply.tool(s, id) : this.replyFor(live).tool(s, id)),
       toolResult: (id, ok) => live.reply?.toolResult(id, ok),
-      thinking: (d) => this.replyFor(live).think(d),
+      thinking: (d) => (this.sendMode.send ? live.reply?.running && live.reply.think(d) : this.replyFor(live).think(d)),
       turnEnd: (info) => {
-        const state = live.interrupting ? 'interrupted' : info.ok ? 'done' : 'error';
-        const note = info.ok ? (info.costUsd ? `累計 $${info.costUsd.toFixed(3)}` : undefined) : state === 'error' ? info.error : undefined;
-        void this.endTurn(live, state, note);
+        // A late turn-end (e.g. a Stop after the user already interrupted) has nothing to close.
+        if (!live.busy && !live.reply) return;
+        if (this.sendMode.send) {
+          void this.sendMode.onRunnerTurnEnd(live, info.ok, info.error).then(
+            (handled) => {
+              if (!handled) this.finishRunnerTurn(live, info);
+            },
+            (e) => {
+              warn('sendmode turn end', e?.message);
+              this.finishRunnerTurn(live, info);
+            },
+          );
+          return;
+        }
+        this.finishRunnerTurn(live, info);
       },
       permission: (req) => {
         void this.openAsk(
@@ -1774,6 +1993,38 @@ export class Manager {
         }
       },
     };
+  }
+
+  private finishRunnerTurn(live: Live, info: { ok: boolean; error?: string; costUsd?: number }): void {
+    const state = live.interrupting ? 'interrupted' : info.ok ? 'done' : 'error';
+    const note = info.ok ? (info.costUsd ? `累計 $${info.costUsd.toFixed(3)}` : undefined) : state === 'error' ? info.error : undefined;
+    void this.endTurn(live, state, note);
+  }
+
+  /** Shell snippet for CLAUDE_ENV_FILE: tgmux's bin dir first on PATH. */
+  private claudeEnvFile(): string | undefined {
+    try {
+      const file = path.join(paths.run, 'claude-env.sh');
+      const body = `# written by tgmux: keep its bin dir on PATH for Claude's Bash tool\nexport PATH=${shq(this.binDir)}:"$PATH"\n`;
+      if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== body) {
+        fs.mkdirSync(paths.run, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(file, body, { mode: 0o600 });
+      }
+      return file;
+    } catch (e: any) {
+      warn('claude env file', e?.message);
+      return undefined;
+    }
+  }
+
+  /** sendmode: tgmux's Claude plugin dir (skills), shared by the sessions of this TGMUX_HOME. */
+  private claudePluginDir(): string | undefined {
+    try {
+      return ensureClaudePlugin(path.join(paths.home, 'plugins', 'claude'));
+    } catch (e: any) {
+      warn('sendmode plugin dir', e?.message);
+      return undefined;
+    }
   }
 
   private status(target: Target): string {
@@ -1877,6 +2128,11 @@ function isTmuxAgent(spec: AgentSpec | undefined): boolean {
 export type RunnerLaunchOptions = ReturnType<Manager['runnerOptsPublic']>;
 
 function makeRunner(spec: AgentSpec, opts: RunnerLaunchOptions, ev: RunnerEvents): Runner {
+  // ---- sendmode: tmux agents without hooks / transcript / database readers
+  if (opts.replyMode === 'send') {
+    const r = sendModeRunner(spec, opts, ev);
+    if (r) return r;
+  }
   switch (spec.driver) {
     case 'claude-tmux':
       return new TmuxRunner(opts, ev);
@@ -1898,12 +2154,17 @@ function makeRunner(spec: AgentSpec, opts: RunnerLaunchOptions, ev: RunnerEvents
   }
 }
 
+/** sendmode: the agent's turn and screen live in a tmux TUI (as opposed to a protocol stream). */
+function isScreenAgent(spec: AgentSpec | undefined): boolean {
+  return !!spec && (spec.driver === 'claude-tmux' || spec.driver === 'tui');
+}
+
 function tmuxName(rec: SessionRec): string {
   return `tgmux-${rec.id.slice(0, 8)}`;
 }
 
 function tmuxAttach(rec: SessionRec): string {
-  return `tmux -L tgmux attach -t ${tmuxName(rec)}`;
+  return `tmux -L ${TMUX_SOCKET} attach -t ${tmuxName(rec)}`;
 }
 
 function isClaudeDriver(d: string | undefined): boolean {

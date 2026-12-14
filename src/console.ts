@@ -46,6 +46,10 @@ export class ConsoleTransport implements Transport {
   async editPhoto(_t: Target, id: number, png: Buffer, opts?: PhotoOpts): Promise<void> {
     this.show('photo edit', id, `${this.savePhoto(id, png)} (${png.length} bytes)${opts?.caption ? '\n' + opts.caption : ''}`, opts);
   }
+  async deleteMessage(_t: Target, id: number): Promise<void> {
+    this.texts.delete(id);
+    process.stdout.write(`\n── delete #${id}\n`);
+  }
   async typing(): Promise<void> {}
   async react(_t: Target, id: number, emoji: string): Promise<void> {
     process.stdout.write(`\n── react #${id} ${emoji}\n`);
