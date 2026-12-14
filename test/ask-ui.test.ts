@@ -28,7 +28,7 @@ const tx = {
   typing: async () => {},
   react: async (_t: unknown, _id: number, e: string) => void reacts.push(e),
 };
-const cfg: any = { agents: BUILTIN_AGENTS, defaultAgent: 'claude', defaultCwd: tmp, permissionMode: 'default', extraArgs: [], idleMinutes: 30, editIntervalMs: 1000, allowedUsers: [], admins: [] };
+const cfg: any = { agents: BUILTIN_AGENTS, defaultAgent: 'claude', defaultCwd: tmp, permissionMode: 'default', extraArgs: [], idleMinutes: 30, editIntervalMs: 1000, replyMode: "observe", allowedUsers: [], admins: [] };
 const store = new Store(path.join(tmp, 'state.json'));
 const mgr = new Manager(cfg, store, tx as any, path.join(ROOT, 'bin'));
 const target = { chatId: 42 };

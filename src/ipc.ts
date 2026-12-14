@@ -16,7 +16,19 @@ export interface SessionCred {
 
 export type IpcRequest =
   /** `dm`: a Telegram user id (the session's caller or an admin) instead of the session's chat. */
-  | ({ op: 'send'; text?: string; files?: string[]; dm?: number | 'caller' } & SessionCred)
+  | ({
+      op: 'send';
+      text?: string;
+      files?: string[];
+      dm?: number | 'caller';
+      /** sendmode (src/sendmode/): v2 = `tgmux send` with response kinds, mentions, buttons. */
+      v?: 2;
+      kind?: 'progress' | 'final' | 'auxiliary';
+      mention?: string[];
+      mentionBack?: boolean;
+      noMention?: boolean;
+      buttons?: string[];
+    } & SessionCred)
   | ({ op: 'hook'; event: string; payload: Record<string, unknown> } & SessionCred)
   | ({ op: 'history'; scope?: 'session' | 'topic' | 'chat'; limit?: number; since?: number; until?: number; query?: string; replyTo?: number } & SessionCred)
   | ({ op: 'ask'; agent?: string; questions: AskRequest['questions']; timeoutMs?: number } & SessionCred)

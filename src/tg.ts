@@ -343,7 +343,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       await sendTermLink(bot, tx, manager, target, ctx.callbackQuery.message?.chat.type === 'private', ctx.from.id);
       return;
     }
-    return ctx.answerCallbackQuery({ text: await manager.onButton(data) });
+    return ctx.answerCallbackQuery({ text: await manager.onButton(data, ctx.from.id) });
   });
 
   bot.on('message', async (ctx) => {
@@ -462,7 +462,10 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     }
     // Do not block the update loop (the stop button must stay responsive while Claude starts).
     const prompt = replyTo && !cmd ? `${quotePrefix(replyTo, msg.reply_to_message?.from?.id === me.id)}\n${text}` : text;
-    void manager.onMessage({ target, text: prompt, messageId: msg.message_id, attachments, fromId: msg.from.id }).catch((e) => warn('onMessage', e?.message || e));
+    // sendmode: sender / chat for the <sender> and <chat> envelope
+    const from = { id: msg.from.id, name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), username: msg.from.username, isBot: msg.from.is_bot };
+    const chat = { type: msg.chat.type, title: 'title' in msg.chat ? msg.chat.title : undefined, topicId: target.threadId };
+    void manager.onMessage({ target, text: prompt, messageId: msg.message_id, attachments, fromId: msg.from.id, from, chat }).catch((e) => warn('onMessage', e?.message || e));
     // After onMessage's synchronous part, so a session created for this message is already active.
     if (!cmd) record(attachments.length ? attachments : undefined);
   });

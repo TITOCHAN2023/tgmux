@@ -724,7 +724,7 @@ test('group context: chat-level override beats the global setting', async () => 
 
 test('manager: --reasoning-effort reaches Claude (--effort) and Codex (agent option); auto turns report the reply text', async () => {
   const tx: Transport = { send: async () => 11, edit: async () => {}, sendFile: async () => {}, typing: async () => {}, react: async () => {} };
-  const cfg: any = { allowedUsers: [1], admins: [], defaultCwd: home, defaultAgent: 'cc', agents: { cc: { driver: 'claude-stream', command: ['claude'] }, cx: { driver: 'codex-app', command: ['codex'] } }, permissionMode: 'default', extraArgs: [], idleMinutes: 30, editIntervalMs: 10 };
+  const cfg: any = { allowedUsers: [1], admins: [], defaultCwd: home, defaultAgent: 'cc', agents: { cc: { driver: 'claude-stream', command: ['claude'] }, cx: { driver: 'codex-app', command: ['codex'] } }, permissionMode: 'default', extraArgs: [], idleMinutes: 30, editIntervalMs: 10, replyMode: "observe" };
   const store = new Store(path.join(tmp(), 'state.json'));
   const m = new Manager(cfg, store, tx, path.join(home, 'bin'));
   const opts: any[] = [];

@@ -43,6 +43,9 @@ import { runAskHook, runPermHook } from './ask-hook.js';
 import { agyHookInstalled, agyHooksPath, installAgyHook, uninstallAgyHook } from './runners/agy-hooks.js';
 import { UsageLedger } from './usage/ledger.js';
 import { usageCmd } from './usage/cli.js';
+// ---- sendmode
+import { parseSendArgs, SEND_USAGE, type SendArgs } from './sendmode/send-args.js';
+import { skillByName, skillMarkdown, SKILLS } from './sendmode/skills.js';
 // ---- /g group creation (src/group/)
 import { groupCmd, makeGroupService } from './group/index.js';
 import type { CommandMeta } from './group/types.js';
@@ -67,8 +70,10 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux start --console      run against this terminal instead of Telegram (for testing)
   tgmux list                 list active sessions
   tgmux attach <id-prefix>   attach to a tmux-mode session
-  tgmux send [--file F]... [--dm <userId|caller>] [text]
-                             (inside a session) push a message/file to the chat (or DM the caller / an admin); text may come from stdin
+  tgmux send [text] [--response-kind progress|final|auxiliary] [--images F] [--files F] [--videos F]
+             [--mention ID|@user] [--mention-back] [--no-mention] [--buttons 'A|B'] [--dm <userId|caller>] [--content-file F]
+                             (inside a session) the agent's reply tool; text may come from stdin (tgmux send --help)
+  tgmux skill list|show <name>   tgmux's built-in skills (tgmux-send, tgmux-history, tgmux-schedule, tgmux-bots)
   tgmux history [--scope session|topic|chat] [--limit N] [--since T] [--until T] [--query Q] [--json]
                              (inside a session) read earlier messages of this chat/topic
   tgmux schedule add|list|update|remove|pause|resume|run|done ...
@@ -113,6 +118,9 @@ async function main(argv: string[]): Promise<number> {
       return serviceCmd(rest);
     case 'send':
       return send(rest);
+    case 'skill':
+    case 'skills':
+      return skillCmd(rest);
     case 'hook':
       return hook(rest[0]);
     case 'history':
@@ -543,38 +551,55 @@ async function start(consoleMode: boolean): Promise<number> {
 }
 
 async function send(args: string[]): Promise<number> {
+  // sendmode (src/sendmode/): `tgmux send` is the agent's reply tool (botmux `botmux send`).
   const auth = sessionAuthFromEnv(paths.run);
   if (!auth) {
     console.error('tgmux send only works inside a tgmux session (TGMUX_SESSION is not set)');
     return 1;
   }
-  const files: string[] = [];
-  const words: string[] = [];
-  let dm: number | 'caller' | undefined;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--file' || args[i] === '-f') files.push(path.resolve(args[++i] ?? ''));
-    else if (args[i] === '--dm') {
-      const v = args[++i] ?? '';
-      dm = v === 'caller' || v === 'me' ? 'caller' : Number(v);
-      if (dm !== 'caller' && !(Number.isSafeInteger(dm) && dm > 0)) {
-        console.error('usage: tgmux send --dm <userId|caller> [text]');
-        return 1;
-      }
-    } else words.push(args[i]);
+  let parsed: SendArgs;
+  try {
+    parsed = parseSendArgs(args, () => (process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8')));
+  } catch (e: any) {
+    console.error(`tgmux send: ${e.message}`);
+    console.error(SEND_USAGE);
+    return 2;
   }
-  let text = words.join(' ');
-  if (!text && !process.stdin.isTTY) text = fs.readFileSync(0, 'utf8');
-  if (!text.trim() && !files.length) {
-    console.error('nothing to send');
+  if (parsed.help) {
+    console.log(SEND_USAGE);
+    return 0;
+  }
+  try {
+    const r = await callIpc(paths.sock, { op: 'send', v: 2, ...auth, ...parsed.req }, 120_000);
+    const { hint, ...out } = r ?? {};
+    console.log(JSON.stringify(out));
+    if (hint) console.error(hint);
+    return 0;
+  } catch (e: any) {
+    console.log(JSON.stringify({ success: false, error: e?.message || String(e) }));
+    console.error(`tgmux send 失敗：${e?.message || e}`);
     return 1;
   }
-  for (const f of files) if (!fs.existsSync(f)) {
-    console.error(`no such file: ${f}`);
-    return 1;
+}
+
+/** `tgmux skill list|show <name>`: the built-in skills for CLIs without a plugin channel (botmux `botmux skill show`). */
+function skillCmd(args: string[]): number {
+  const [sub, name] = args;
+  if (sub === 'show' && name) {
+    const s = skillByName(name);
+    if (!s) {
+      console.error(`沒有這個技能：${name}（tgmux skill list）`);
+      return 1;
+    }
+    console.log(skillMarkdown(s));
+    return 0;
   }
-  await callIpc(paths.sock, { op: 'send', ...auth, text, files, ...(dm !== undefined ? { dm } : {}) }, 120_000);
-  console.log(dm !== undefined ? 'sent (DM)' : 'sent');
-  return 0;
+  if (!sub || sub === 'list') {
+    for (const s of SKILLS) console.log(`${s.name.padEnd(16)} ${s.description}`);
+    return 0;
+  }
+  console.error('用法：tgmux skill list | tgmux skill show <name>');
+  return 1;
 }
 
 /** Called by Claude Code hooks in tmux mode. Never fails loudly: a broken hook must not break Claude. */

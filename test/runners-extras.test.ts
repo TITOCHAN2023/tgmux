@@ -331,7 +331,7 @@ const baseCfg: any = {
   permissionMode: 'default',
   extraArgs: [],
   idleMinutes: 30,
-  editIntervalMs: 0,
+  editIntervalMs: 0, replyMode: "observe",
 };
 const managers: InstanceType<typeof Manager>[] = [];
 after(async () => {
