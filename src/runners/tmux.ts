@@ -1,15 +1,17 @@
 import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { promisify } from 'node:util';
+import { scrubEnv, tmuxEnvFlags } from '../env.js';
 import { log, warn } from '../log.js';
 import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
 
 const pexec = promisify(execFile);
 export const TMUX_SOCKET = 'tgmux';
 
-function tmux(args: string[], input?: string): Promise<string> {
+export function tmux(args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile('tmux', ['-L', TMUX_SOCKET, ...args], { timeout: 10_000 }, (err, stdout) =>
+    // Scrubbed env: if this call starts the tmux server, panes must not inherit secrets.
+    const child = execFile('tmux', ['-L', TMUX_SOCKET, ...args], { timeout: 10_000, env: scrubEnv(process.env) }, (err, stdout) =>
       err ? reject(err) : resolve(stdout),
     );
     if (input !== undefined) {
@@ -19,7 +21,7 @@ function tmux(args: string[], input?: string): Promise<string> {
 }
 
 export function tmuxHasSession(name: string): boolean {
-  return spawnSync('tmux', ['-L', TMUX_SOCKET, 'has-session', '-t', `=${name}`]).status === 0;
+  return spawnSync('tmux', ['-L', TMUX_SOCKET, 'has-session', '-t', `=${name}`], { env: scrubEnv(process.env) }).status === 0;
 }
 
 export interface TmuxRunnerOptions extends RunnerOptions {
@@ -36,7 +38,7 @@ export interface TmuxRunnerOptions extends RunnerOptions {
  * Turn boundaries: Claude's own SessionStart / Stop hooks call back into tgmux.
  */
 export class TmuxRunner implements Runner {
-  readonly kind = 'tmux' as const;
+  readonly persistent = true;
   private ready = false;
   private readyWaiters: Array<() => void> = [];
   private transcript?: string;
@@ -74,7 +76,7 @@ export class TmuxRunner implements Runner {
       },
     };
     const claudeArgs = [
-      this.o.claudeBin,
+      ...this.o.command,
       '--permission-mode', this.o.permissionMode,
       '--append-system-prompt', this.o.systemPrompt,
       '--allowedTools', 'Bash(tgmux send:*)',
@@ -82,11 +84,7 @@ export class TmuxRunner implements Runner {
       ...(this.o.resumeId ? ['--resume', this.o.resumeId] : []),
       ...this.o.extraArgs,
     ];
-    const envArgs: string[] = [];
-    for (const k of ['TGMUX_SESSION', 'TGMUX_SECRET', 'TGMUX_SOCK', 'PATH']) {
-      const v = this.o.env[k];
-      if (v !== undefined) envArgs.push('-e', `${k}=${v}`);
-    }
+    const envArgs = tmuxEnvFlags(this.o.env);
     // Run the tmux server itself with the scrubbed env, so panes never inherit secrets.
     await pexec(
       'tmux',

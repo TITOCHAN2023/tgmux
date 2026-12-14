@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { paths, type Mode } from './config.js';
+import { paths } from './config.js';
 
 export interface Target {
   chatId: number;
@@ -13,8 +13,9 @@ export interface SessionRec {
   key: string;
   target: Target;
   cwd: string;
-  mode: Mode;
-  /** Claude's own session id, used for --resume. */
+  /** Agent id (key of config.agents). */
+  agent: string;
+  /** The agent's own session/thread id, used to resume. */
   cliSessionId?: string;
   transcriptPath?: string;
   /** Per-session secret for `tgmux send` / hook calls. Never sent to Telegram. */
@@ -26,7 +27,7 @@ export interface SessionRec {
 
 export interface ChatPrefs {
   cwd?: string;
-  mode?: Mode;
+  agent?: string;
 }
 
 interface State {
@@ -48,6 +49,10 @@ export class Store {
     this.s = { sessions: {}, active: {}, prefs: {} };
     if (fs.existsSync(file)) {
       this.s = { ...this.s, ...JSON.parse(fs.readFileSync(file, 'utf8')) };
+      // v0.1 stored `mode` instead of `agent`.
+      const legacy = (m: unknown) => (m === 'tmux' ? 'claude' : 'claude-headless');
+      for (const r of Object.values(this.s.sessions) as any[]) if (!r.agent) r.agent = legacy(r.mode);
+      for (const p of Object.values(this.s.prefs) as any[]) if (p.mode && !p.agent) p.agent = legacy(p.mode);
     }
   }
 
@@ -69,14 +74,14 @@ export class Store {
     return Object.values(this.s.sessions).filter((r) => r.status === 'active');
   }
 
-  create(target: Target, cwd: string, mode: Mode): SessionRec {
+  create(target: Target, cwd: string, agent: string): SessionRec {
     const now = Date.now();
     const rec: SessionRec = {
       id: crypto.randomUUID(),
       key: keyOf(target),
       target,
       cwd,
-      mode,
+      agent,
       secret: crypto.randomBytes(24).toString('hex'),
       status: 'active',
       createdAt: now,

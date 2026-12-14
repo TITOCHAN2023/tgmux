@@ -178,7 +178,7 @@ async function list(): Promise<number> {
   if (!rows.length) console.log('no active sessions');
   for (const r of rows) {
     const where = `${r.target.chatId}${r.target.threadId ? '/' + r.target.threadId : ''}`;
-    console.log(`${r.id.slice(0, 8)}  ${r.mode.padEnd(6)}  ${r.busy ? 'busy' : r.running ? 'idle' : 'stopped'}  ${where}  ${r.cwd}${r.attach ? '  → ' + r.attach : ''}`);
+    console.log(`${r.id.slice(0, 8)}  ${String(r.agent).padEnd(14)}  ${r.busy ? 'busy' : r.running ? 'idle' : 'stopped'}  ${where}  ${r.cwd}${r.attach ? '  → ' + r.attach : ''}`);
   }
   return 0;
 }
@@ -189,8 +189,12 @@ function attach(prefix: string | undefined): number {
     return 1;
   }
   const rec = new Store().find(prefix);
-  if (!rec || rec.mode !== 'tmux') {
-    console.error('no tmux-mode session with that id');
+  if (!rec) {
+    console.error('no session with that id');
+    return 1;
+  }
+  if (spawnSync('tmux', ['-L', 'tgmux', 'has-session', '-t', `=tgmux-${rec.id.slice(0, 8)}`]).status !== 0) {
+    console.error('that session has no live tmux (headless agent, or not started yet)');
     return 1;
   }
   return spawnSync('tmux', ['-L', 'tgmux', 'attach', '-t', `tgmux-${rec.id.slice(0, 8)}`], { stdio: 'inherit' }).status ?? 1;

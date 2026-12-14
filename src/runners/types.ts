@@ -14,21 +14,28 @@ export interface RunnerEvents {
   tool(summary: string): void;
   turnEnd(info: TurnEnd): void;
   exit(code: number | null, detail?: string): void;
-  /** Stream mode: Claude asks whether it may run a tool. Answer with Runner.answerPermission. */
-  permission?(req: { id: string; tool: string; summary: string }): void;
+  /** The agent asks whether it may run a tool. Answer with Runner.answerPermission(id, optionId). */
+  permission?(req: PermissionRequest): void;
   /** Tmux mode: the TUI is waiting on a prompt (Notification hook). */
   prompt?(message: string): void;
 }
 
+export interface PermissionRequest {
+  id: string;
+  title: string;
+  options: { id: string; label: string }[];
+}
+
 export interface Runner {
-  readonly kind: 'stream' | 'tmux';
+  /** Whether the process survives a daemon restart (tmux) or must be resumed (everything else). */
+  readonly persistent: boolean;
   start(): Promise<void>;
   send(text: string): Promise<void>;
   /** Stop the current turn; session stays. Returns true if the runner will emit turnEnd itself. */
   interrupt(): Promise<boolean>;
   stop(): Promise<void>;
   alive(): boolean;
-  answerPermission?(id: string, allow: boolean): void;
+  answerPermission?(id: string, optionId: string): void;
   /** Tmux mode: last lines of the screen, and raw key presses. */
   capture?(lines: number): Promise<string>;
   sendKeys?(...keys: string[]): Promise<void>;
@@ -37,11 +44,15 @@ export interface Runner {
 }
 
 export interface RunnerOptions {
-  claudeBin: string;
+  /** Executable + leading args, e.g. ["claude"] or ["agy", "acp"]. */
+  command: string[];
   cwd: string;
   permissionMode: string;
   extraArgs: string[];
+  /** Agent-native session/thread id to resume. */
   resumeId?: string;
+  /** Agent-specific knobs from config (e.g. codex sandbox / approvalPolicy). */
+  agentOptions: Record<string, unknown>;
   systemPrompt: string;
   env: NodeJS.ProcessEnv;
 }

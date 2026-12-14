@@ -9,7 +9,7 @@ import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } fro
  * Structured events mean no terminal scraping and no idle heuristics.
  */
 export class StreamRunner implements Runner {
-  readonly kind = 'stream' as const;
+  readonly persistent = false;
   private proc?: ChildProcessWithoutNullStreams;
   private stderrTail: string[] = [];
   private inTurn = false;
@@ -32,7 +32,8 @@ export class StreamRunner implements Runner {
       ...(this.o.resumeId ? ['--resume', this.o.resumeId] : []),
       ...this.o.extraArgs,
     ];
-    const proc = spawn(this.o.claudeBin, args, { cwd: this.o.cwd, env: this.o.env, stdio: 'pipe' });
+    const [bin, ...lead] = this.o.command;
+    const proc = spawn(bin, [...lead, ...args], { cwd: this.o.cwd, env: this.o.env, stdio: 'pipe' });
     this.proc = proc;
     proc.on('error', (e) => warn('claude spawn error', e.message));
     readline.createInterface({ input: proc.stdout }).on('line', (l) => this.onLine(l));
@@ -81,9 +82,16 @@ export class StreamRunner implements Runner {
         if (r.subtype === 'can_use_tool') {
           this.pendingInputs.set(e.request_id, r.input);
           if (this.ev.permission) {
-            this.ev.permission({ id: e.request_id, tool: r.tool_name, summary: summarizeTool(r.tool_name, r.input) });
+            this.ev.permission({
+              id: e.request_id,
+              title: summarizeTool(r.tool_name, r.input).replace(/^🔧 /, ''),
+              options: [
+                { id: 'allow', label: '✅ 允許' },
+                { id: 'deny', label: '❌ 拒絕' },
+              ],
+            });
           } else {
-            this.answerPermission(e.request_id, false);
+            this.answerPermission(e.request_id, 'deny');
           }
         } else {
           this.write({ type: 'control_response', response: { subtype: 'error', request_id: e.request_id, error: `unsupported: ${r.subtype}` } });
@@ -111,7 +119,8 @@ export class StreamRunner implements Runner {
     this.write({ type: 'user', message: { role: 'user', content: text } });
   }
 
-  answerPermission(id: string, allow: boolean): void {
+  answerPermission(id: string, optionId: string): void {
+    const allow = optionId === 'allow';
     if (!this.pendingInputs.has(id) || !this.proc) return;
     const input = this.pendingInputs.get(id);
     this.pendingInputs.delete(id);

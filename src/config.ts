@@ -2,6 +2,40 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+/** How tgmux drives an agent CLI. */
+export type Driver =
+  | 'claude-tmux' // interactive Claude Code in tmux (hooks + transcript)
+  | 'codex-tmux' // codex app-server + `codex --remote` TUI in tmux
+  | 'tui' // any TUI in tmux (profile: agy | generic)
+  | 'claude-stream' // headless: claude -p stream-json
+  | 'codex-app' // headless: codex app-server over stdio
+  | 'acp'; // headless: Agent Client Protocol over stdio
+
+export interface AgentSpec {
+  driver: Driver;
+  /** Executable plus leading args. */
+  command: string[];
+  /** Driver-specific options (e.g. codex sandbox/approvalPolicy, model). */
+  options?: Record<string, unknown>;
+  description?: string;
+}
+
+export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
+  // tmux: the real TUI runs in tmux; `/attach` gives the command to watch or type into it.
+  claude: { driver: 'claude-tmux', command: ['claude'], description: 'Claude Code（tmux TUI）' },
+  codex: { driver: 'codex-tmux', command: ['codex'], description: 'OpenAI Codex（app-server + tmux TUI）' },
+  agy: { driver: 'tui', command: ['agy'], options: { profile: 'agy' }, description: 'Antigravity（tmux TUI）' },
+  opencode: { driver: 'tui', command: ['opencode'], options: { profile: 'generic', readyPattern: 'ctrl\\+p commands' }, description: 'OpenCode（tmux TUI，畫面擷取）' },
+  // headless: structured protocols, no terminal.
+  'claude-headless': { driver: 'claude-stream', command: ['claude'], description: 'Claude Code（stream-json，無終端）' },
+  'codex-headless': { driver: 'codex-app', command: ['codex'], description: 'Codex（app-server，無終端）' },
+  'agy-acp': { driver: 'acp', command: ['agy', 'acp'], description: 'Antigravity（ACP，無終端）' },
+  'opencode-acp': { driver: 'acp', command: ['opencode', 'acp'], description: 'OpenCode（ACP，無終端）' },
+  'gemini-acp': { driver: 'acp', command: ['gemini', '--experimental-acp'], description: 'Gemini CLI（ACP，無終端）' },
+  'qoder-acp': { driver: 'acp', command: ['qodercli', '--acp'], description: 'Qoder CLI（ACP，無終端）' },
+};
+
+/** Legacy `/mode` values. */
 export type Mode = 'stream' | 'tmux';
 
 export interface Config {
@@ -9,14 +43,16 @@ export interface Config {
   allowedUsers: number[];
   /** Working directory for new sessions. */
   defaultCwd: string;
-  /** Runner used for new sessions. */
-  defaultMode: Mode;
+  /** Agent for new sessions (key of `agents`). */
+  defaultAgent: string;
+  /** Agents available to /agent; merged over the built-ins. */
+  agents: Record<string, AgentSpec>;
   /** Passed to `claude --permission-mode`. */
   permissionMode: string;
-  /** Claude Code executable. */
-  claudeBin: string;
   /** Extra args appended to every claude launch. */
   extraArgs: string[];
+  /** Optional central context hub; without it history is stored locally. */
+  hub?: { url: string; tokenFile?: string };
   /** Stream-mode processes idle this long are stopped (session is kept and resumed later). */
   idleMinutes: number;
   /** Min interval between edits of one streaming message. */
@@ -40,9 +76,9 @@ export const paths = {
 const DEFAULTS: Config = {
   allowedUsers: [],
   defaultCwd: os.homedir(),
-  defaultMode: 'stream',
+  defaultAgent: 'claude',
+  agents: {},
   permissionMode: 'acceptEdits',
-  claudeBin: 'claude',
   extraArgs: [],
   idleMinutes: 30,
   editIntervalMs: 1500,
@@ -55,20 +91,28 @@ export function ensureHome(): void {
 }
 
 export function loadConfig(): Config {
-  let raw: Partial<Config> = {};
+  let raw: Partial<Config> & { defaultMode?: Mode; claudeBin?: string } = {};
   if (fs.existsSync(paths.config)) {
     raw = JSON.parse(fs.readFileSync(paths.config, 'utf8'));
   }
-  const cfg = { ...DEFAULTS, ...raw };
+  const cfg: Config = { ...DEFAULTS, ...raw };
   cfg.defaultCwd = expandHome(cfg.defaultCwd);
   cfg.allowedUsers = (cfg.allowedUsers || []).map(Number).filter(Number.isFinite);
-  if (cfg.defaultMode !== 'stream' && cfg.defaultMode !== 'tmux') cfg.defaultMode = 'stream';
+  cfg.agents = { ...BUILTIN_AGENTS, ...(raw.agents || {}) };
+  // v0.1 compatibility
+  if (raw.claudeBin) {
+    cfg.agents.claude = { ...cfg.agents.claude, command: [raw.claudeBin] };
+    cfg.agents['claude-headless'] = { ...cfg.agents['claude-headless'], command: [raw.claudeBin] };
+  }
+  if (!raw.defaultAgent && raw.defaultMode) cfg.defaultAgent = raw.defaultMode === 'tmux' ? 'claude' : 'claude-headless';
+  if (!cfg.agents[cfg.defaultAgent]) throw new Error(`defaultAgent "${cfg.defaultAgent}" is not defined in agents`);
   return cfg;
 }
 
 export function writeDefaultConfig(): boolean {
   if (fs.existsSync(paths.config)) return false;
-  fs.writeFileSync(paths.config, JSON.stringify({ ...DEFAULTS, defaultCwd: '~' }, null, 2) + '\n', { mode: 0o600 });
+  const { agents: _a, ...rest } = DEFAULTS;
+  fs.writeFileSync(paths.config, JSON.stringify({ ...rest, defaultCwd: '~' }, null, 2) + '\n', { mode: 0o600 });
   return true;
 }
 

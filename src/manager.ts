@@ -1,14 +1,17 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Config, Mode } from './config.js';
+import type { AgentSpec, Config } from './config.js';
 import { expandHome, paths } from './config.js';
 import type { IpcRequest } from './ipc.js';
 import { log, warn } from './log.js';
 import { escapeHtml, mdToHtml } from './render.js';
 import { ReplyStream } from './reply.js';
+import { AcpRunner } from './runners/acp.js';
+import { CodexAppRunner, CodexTmuxRunner } from './runners/codex.js';
 import { StreamRunner } from './runners/stream.js';
-import { TmuxRunner, tmuxHasSession } from './runners/tmux.js';
+import { tmux, TmuxRunner, tmuxHasSession } from './runners/tmux.js';
+import { agyProfile, genericProfile, TuiRunner } from './runners/tui.js';
 import type { Runner, RunnerEvents } from './runners/types.js';
 import { keyOf, type SessionRec, type Store, type Target } from './store.js';
 import type { Transport } from './transport.js';
@@ -29,8 +32,11 @@ interface PendingAsk {
   target: Target;
   messageId?: number;
   title: string;
-  /** stream: permission request id; tmux: undefined (answered with keys). */
+  /** Structured permission request id; undefined for TUI prompts answered with keys. */
   requestId?: string;
+  /** Option ids and labels, indexed by the button number. */
+  options?: string[];
+  labels?: string[];
 }
 
 export interface InboundMessage {
@@ -50,16 +56,8 @@ Keep replies concise; long outputs are split into several Telegram messages.`;
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
 
-/** Strip variables a child CLI must never inherit (our bot token, a parent bridge's credentials). */
-export function scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (/^(TGMUX_|BOTMUX_)/.test(k)) continue;
-    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) continue;
-    out[k] = v;
-  }
-  return out;
-}
+export { scrubEnv } from './env.js';
+import { scrubEnv } from './env.js';
 
 export class Manager {
   private live = new Map<string, Live>();
@@ -118,7 +116,7 @@ export class Manager {
       case 'new': {
         if (rec) await this.closeSession(rec);
         const r = this.createSession(target, arg ? this.resolveDir(arg) : undefined);
-        return `已開新會話 <code>${r.id.slice(0, 8)}</code>\n模式：${r.mode}\n目錄：<code>${escapeHtml(r.cwd)}</code>`;
+        return `已開新會話 <code>${r.id.slice(0, 8)}</code>\nAgent：${r.agent}\n目錄：<code>${escapeHtml(r.cwd)}</code>`;
       }
       case 'stop': {
         if (!live?.busy) return '目前沒有執行中的回合。';
@@ -133,20 +131,27 @@ export class Manager {
         this.store.setPrefs(key, { cwd: dir });
         if (rec) await this.closeSession(rec);
         const r = this.createSession(target, dir);
-        return `已切換到 <code>${escapeHtml(dir)}</code>，並開新會話 <code>${r.id.slice(0, 8)}</code>（Claude 的歷史依目錄保存）。`;
+        return `已切換到 <code>${escapeHtml(dir)}</code>，並開新會話 <code>${r.id.slice(0, 8)}</code>（多數 CLI 的歷史依目錄保存）。`;
       }
-      case 'mode': {
-        if (arg !== 'stream' && arg !== 'tmux') {
-          return `目前模式：${rec?.mode ?? this.prefMode(key)}\n用法：/mode stream | /mode tmux\nstream：結構化串流，最穩。\ntmux：互動 TUI，可在終端 attach 進去看。`;
+      case 'mode': // v0.1 alias
+      case 'cli':
+      case 'agent': {
+        const want = cmd === 'mode' ? (arg === 'stream' ? 'claude-headless' : arg === 'tmux' ? 'claude' : '') : arg;
+        if (!want || !this.cfg.agents[want]) {
+          const cur = rec?.agent ?? this.prefAgent(key);
+          const list = Object.entries(this.cfg.agents)
+            .map(([id, a]) => `${id === cur ? '▸' : '•'} <code>${escapeHtml(id)}</code> ${escapeHtml(a.description ?? a.driver)}`)
+            .join('\n');
+          return `${want ? `沒有這個 agent：${escapeHtml(want)}\n\n` : ''}目前：<code>${escapeHtml(cur)}</code>\n用法：/agent &lt;id&gt;\n\n${list}`;
         }
-        this.store.setPrefs(key, { mode: arg });
+        this.store.setPrefs(key, { agent: want });
         if (rec) await this.closeSession(rec);
         const r = this.createSession(target);
-        return `已切換為 ${arg} 模式，並開新會話 <code>${r.id.slice(0, 8)}</code>。`;
+        return `已切換為 <code>${escapeHtml(want)}</code>，並開新會話 <code>${r.id.slice(0, 8)}</code>。`;
       }
       case 'attach': {
         if (!rec) return '這裡還沒有會話。';
-        if (rec.mode !== 'tmux') return '目前是 stream 模式，沒有終端可以 attach。用 /mode tmux 切換。';
+        if (!isTmuxAgent(this.spec(rec))) return `<code>${escapeHtml(rec.agent)}</code> 是無終端模式，沒有 tmux 可以 attach。用 /agent 換成 tmux 型的 agent。`;
         await this.ensureRunner(this.liveOf(rec));
         return `在主機上執行：\n<code>${escapeHtml(tmuxAttach(rec))}</code>\n離開時按 Ctrl-b d，不要用 Ctrl-c。`;
       }
@@ -180,10 +185,13 @@ export class Manager {
       await this.closeAsk(id, '已失效（行程已結束）');
       return '已失效';
     }
-    if (kind === 'pa' || kind === 'pd') {
-      live.runner.answerPermission?.(ask.requestId!, kind === 'pa');
-      await this.closeAsk(id, kind === 'pa' ? '✅ 已允許' : '❌ 已拒絕');
-      return kind === 'pa' ? '已允許' : '已拒絕';
+    if (kind === 'pp') {
+      const opt = ask.options?.[Number(key)];
+      if (opt === undefined) return '';
+      live.runner.answerPermission?.(ask.requestId!, opt);
+      const label = ask.labels?.[Number(key)] ?? opt;
+      await this.closeAsk(id, label);
+      return label;
     }
     if (kind === 'tk') {
       const keys = key === 'esc' ? ['Escape'] : key === 'enter' ? ['Enter'] : [key];
@@ -196,9 +204,15 @@ export class Manager {
     return '';
   }
 
-  private async openAsk(live: Live, title: string, body: string, buttons: { text: string; data: (tok: string) => string }[], requestId?: string) {
+  private async openAsk(
+    live: Live,
+    title: string,
+    body: string,
+    buttons: { text: string; data: (tok: string) => string }[],
+    perm?: { requestId: string; options: string[]; labels: string[] },
+  ) {
     const tok = crypto.randomBytes(5).toString('hex');
-    const ask: PendingAsk = { sessionId: live.rec.id, target: live.rec.target, title, requestId };
+    const ask: PendingAsk = { sessionId: live.rec.id, target: live.rec.target, title, ...perm };
     this.asks.set(tok, ask);
     const btns = buttons.map((b) => ({ text: b.text, data: b.data(tok) }));
     ask.messageId = await this.tx.send(live.rec.target, `${title}\n${body}`, {
@@ -224,11 +238,11 @@ export class Manager {
       return this.store.listActive().map((r) => ({
         id: r.id,
         target: r.target,
-        mode: r.mode,
+        agent: r.agent,
         cwd: r.cwd,
         running: !!this.live.get(r.id)?.runner?.alive(),
         busy: !!this.live.get(r.id)?.busy,
-        attach: r.mode === 'tmux' ? tmuxAttach(r) : undefined,
+        attach: isTmuxAgent(this.cfg.agents[r.agent]) ? tmuxAttach(r) : undefined,
       }));
     }
     const rec = this.store.get(req.session);
@@ -257,7 +271,7 @@ export class Manager {
   /** Reconnect to tmux sessions that survived a daemon restart. */
   async restore(): Promise<void> {
     for (const rec of this.store.listActive()) {
-      if (rec.mode === 'tmux' && tmuxHasSession(tmuxName(rec))) {
+      if (isTmuxAgent(this.cfg.agents[rec.agent]) && tmuxHasSession(tmuxName(rec))) {
         await this.ensureRunner(this.liveOf(rec)).catch((e) => warn('restore', rec.id, e.message));
       }
     }
@@ -267,8 +281,8 @@ export class Manager {
     clearInterval(this.reaper);
     for (const live of this.live.values()) {
       live.stopping = true;
-      // tmux sessions keep running on purpose; stream processes are resumed later.
-      if (live.runner?.kind === 'stream') await live.runner.stop();
+      // tmux sessions keep running on purpose; headless processes are resumed later.
+      if (live.runner && !live.runner.persistent) await live.runner.stop();
     }
     this.store.flush();
   }
@@ -276,7 +290,7 @@ export class Manager {
   private reapIdle(): void {
     const limit = this.cfg.idleMinutes * 60_000;
     for (const live of this.live.values()) {
-      if (live.runner?.kind === 'stream' && !live.busy && Date.now() - live.lastActive > limit) {
+      if (live.runner && !live.runner.persistent && !live.busy && Date.now() - live.lastActive > limit) {
         log(`idle: stopping ${live.rec.id.slice(0, 8)}`);
         live.stopping = true;
         void live.runner.stop();
@@ -288,8 +302,8 @@ export class Manager {
 
   private createSession(target: Target, cwd?: string): SessionRec {
     const key = keyOf(target);
-    const rec = this.store.create(target, cwd ?? this.prefCwd(key), this.prefMode(key));
-    log(`session ${rec.id.slice(0, 8)} created for ${key} (${rec.mode}, ${rec.cwd})`);
+    const rec = this.store.create(target, cwd ?? this.prefCwd(key), this.prefAgent(key));
+    log(`session ${rec.id.slice(0, 8)} created for ${key} (${rec.agent}, ${rec.cwd})`);
     return rec;
   }
 
@@ -297,8 +311,15 @@ export class Manager {
     return this.store.prefs(key).cwd ?? this.cfg.defaultCwd;
   }
 
-  private prefMode(key: string): Mode {
-    return this.store.prefs(key).mode ?? this.cfg.defaultMode;
+  private prefAgent(key: string): string {
+    const a = this.store.prefs(key).agent;
+    return a && this.cfg.agents[a] ? a : this.cfg.defaultAgent;
+  }
+
+  private spec(rec: SessionRec): AgentSpec {
+    const s = this.cfg.agents[rec.agent];
+    if (!s) throw new UserError(`agent「${rec.agent}」已不在設定中，請用 /agent 換一個。`);
+    return s;
   }
 
   private resolveDir(arg: string): string {
@@ -323,8 +344,8 @@ export class Manager {
       if (live.reply?.running) await live.reply.finish('interrupted', '會話已關閉');
       await live.runner?.stop();
       this.live.delete(rec.id);
-    } else if (rec.mode === 'tmux' && tmuxHasSession(tmuxName(rec))) {
-      await new TmuxRunner(this.runnerOpts(rec) as any, NOOP_EVENTS).stop();
+    } else if (tmuxHasSession(tmuxName(rec))) {
+      await tmux(['kill-session', '-t', `=${tmuxName(rec)}`]).catch(() => {});
     }
     this.store.close(rec);
   }
@@ -362,6 +383,10 @@ export class Manager {
     if (!selfEnds) await this.endTurn(live, 'interrupted');
   }
 
+  runnerOptsPublic(rec: SessionRec) {
+    return this.runnerOpts(rec);
+  }
+
   private runnerOpts(rec: SessionRec) {
     const env = scrubEnv(process.env);
     env.TGMUX_SESSION = rec.id;
@@ -370,7 +395,8 @@ export class Manager {
     if (process.env.TGMUX_HOME) env.TGMUX_HOME = process.env.TGMUX_HOME;
     env.PATH = `${this.binDir}${path.delimiter}${env.PATH ?? ''}`;
     return {
-      claudeBin: this.cfg.claudeBin,
+      command: this.cfg.agents[rec.agent]?.command ?? [],
+      agentOptions: this.cfg.agents[rec.agent]?.options ?? {},
       cwd: rec.cwd,
       permissionMode: this.cfg.permissionMode,
       extraArgs: this.cfg.extraArgs,
@@ -390,7 +416,7 @@ export class Manager {
       const rec = live.rec;
       const ev = this.events(live);
       const opts = this.runnerOpts(rec);
-      const runner: Runner = rec.mode === 'tmux' ? new TmuxRunner(opts, ev) : new StreamRunner(opts, ev);
+      const runner = makeRunner(this.spec(rec), opts, ev);
       live.stopping = false;
       await runner.start();
       live.runner = runner;
@@ -419,13 +445,10 @@ export class Manager {
       permission: (req) => {
         void this.openAsk(
           live,
-          '🔐 <b>Claude 要求權限</b>',
-          `<code>${escapeHtml(req.summary.replace(/^🔧 /, ''))}</code>`,
-          [
-            { text: '✅ 允許', data: (t) => `pa:${t}` },
-            { text: '❌ 拒絕', data: (t) => `pd:${t}` },
-          ],
-          req.id,
+          `🔐 <b>${escapeHtml(live.rec.agent)} 要求權限</b>`,
+          `<code>${escapeHtml(req.title)}</code>`,
+          req.options.map((o, i) => ({ text: o.label, data: (t: string) => `pp:${t}:${i}` })),
+          { requestId: req.id, options: req.options.map((o) => o.id), labels: req.options.map((o) => o.label) },
         );
       },
       prompt: (message) => {
@@ -455,8 +478,8 @@ export class Manager {
         if (live.busy) void this.endTurn(live, live.interrupting ? 'interrupted' : 'error', expected ? undefined : `CLI 結束 (${code ?? '?'})`);
         if (!expected) {
           warn(`cli exited for ${live.rec.id.slice(0, 8)}: ${code}`, (detail || '').slice(-500));
-          if (live.rec.mode === 'tmux') {
-            void this.tx.send(live.rec.target, '<i>tmux 裡的 Claude 已結束；下一則訊息會接續原會話重新啟動。</i>').catch(() => {});
+          if (isTmuxAgent(this.cfg.agents[live.rec.agent])) {
+            void this.tx.send(live.rec.target, '<i>tmux 裡的 CLI 已結束；下一則訊息會接續原會話重新啟動。</i>').catch(() => {});
           }
         }
       },
@@ -465,23 +488,47 @@ export class Manager {
 
   private status(target: Target): string {
     const rec = this.store.activeFor(keyOf(target));
-    if (!rec) return `這裡還沒有會話。\n下一則訊息會用 ${this.prefMode(keyOf(target))} 模式，在 <code>${escapeHtml(this.prefCwd(keyOf(target)))}</code> 開新會話。`;
+    if (!rec) return `這裡還沒有會話。\n下一則訊息會用 <code>${escapeHtml(this.prefAgent(keyOf(target)))}</code>，在 <code>${escapeHtml(this.prefCwd(keyOf(target)))}</code> 開新會話。`;
     const live = this.live.get(rec.id);
     const lines = [
       `會話 <code>${rec.id.slice(0, 8)}</code>`,
-      `模式：${rec.mode}`,
+      `Agent：<code>${escapeHtml(rec.agent)}</code>`,
       `目錄：<code>${escapeHtml(rec.cwd)}</code>`,
-      `Claude 會話：<code>${rec.cliSessionId ? rec.cliSessionId.slice(0, 8) : '（尚未開始）'}</code>`,
+      `CLI 會話：<code>${rec.cliSessionId ? rec.cliSessionId.slice(0, 8) : '（尚未開始）'}</code>`,
       `行程：${live?.runner?.alive() ? (live.busy ? '執行中' : '閒置') : '未啟動'}`,
     ];
-    if (rec.mode === 'tmux') lines.push(`attach：<code>${escapeHtml(tmuxAttach(rec))}</code>`);
+    if (isTmuxAgent(this.cfg.agents[rec.agent])) lines.push(`attach：<code>${escapeHtml(tmuxAttach(rec))}</code>`);
     return lines.join('\n');
   }
 }
 
 export class UserError extends Error {}
 
-const NOOP_EVENTS: RunnerEvents = { init() {}, text() {}, textBreak() {}, tool() {}, turnEnd() {}, exit() {} };
+function isTmuxAgent(spec: AgentSpec | undefined): boolean {
+  return !!spec && (spec.driver === 'claude-tmux' || spec.driver === 'codex-tmux' || spec.driver === 'tui');
+}
+
+function makeRunner(spec: AgentSpec, opts: ReturnType<Manager['runnerOptsPublic']>, ev: RunnerEvents): Runner {
+  switch (spec.driver) {
+    case 'claude-tmux':
+      return new TmuxRunner(opts, ev);
+    case 'codex-tmux':
+      return new CodexTmuxRunner(opts, ev);
+    case 'tui': {
+      const profile = spec.options?.profile === 'agy' ? agyProfile() : genericProfile();
+      if (typeof spec.options?.readyPattern === 'string') profile.readyPattern = new RegExp(spec.options.readyPattern, 'm');
+      return new TuiRunner(opts, profile, ev);
+    }
+    case 'claude-stream':
+      return new StreamRunner(opts, ev);
+    case 'codex-app':
+      return new CodexAppRunner(opts, ev);
+    case 'acp':
+      return new AcpRunner(opts, ev);
+    default:
+      throw new UserError(`unknown driver: ${(spec as AgentSpec).driver}`);
+  }
+}
 
 function tmuxName(rec: SessionRec): string {
   return `tgmux-${rec.id.slice(0, 8)}`;
@@ -495,14 +542,14 @@ function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 Claude Code。一個聊天（或一個 Forum 話題）對應一個 Claude 會話。
+export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude Code、Codex、Antigravity…）。一個聊天（或一個 Forum 話題）對應一個 CLI 會話。
 
 /new [路徑] 開新會話
 /stop 中斷目前回合
 /status 查看會話狀態
 /cd &lt;路徑&gt; 切換工作目錄（會開新會話）
-/mode stream|tmux 切換執行模式
+/agent [id] 切換 CLI（Claude、Codex、Antigravity…）
 /attach 顯示 tmux attach 指令
 /close 關閉會話
 
-直接傳文字、圖片或檔案就會交給 Claude。`;
+直接傳文字、圖片或檔案就會交給 CLI。`;

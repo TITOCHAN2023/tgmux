@@ -110,7 +110,7 @@ export class ReplyStream {
       if (last) {
         const foot = running ? '<i>⏳ 執行中…</i>' : this.footer;
         if (!body && running) body = '<i>⏳ 思考中…</i>';
-        else if (!body) body = '<i>（沒有文字輸出）</i>';
+        else if (!body) body = '<i>（沒有文字輸出）</i>\n\n' + foot;
         else body += '\n\n' + foot;
         plain += '\n\n' + foot.replace(/<[^>]+>/g, '');
       }
