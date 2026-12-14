@@ -743,7 +743,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     ...(hooks.commands?.schedule ? [{ command: 'schedule', description: '定時任務（list / 新增 / 刪除）' }] : []),
     ...(hooks.commands?.bots ? [{ command: 'bots', description: '這個 daemon 的 bot' }] : []),
     ...(hooks.commands?.introduce ? [{ command: 'introduce', description: '自我介紹（agent、能力、怎麼叫我、其他 bot）' }] : []),
-    ...(hooks.commands?.workflow ? [{ command: 'workflow', description: 'Workflow（list / run / status / cancel）' }] : []),
+    ...(hooks.commands?.workflow ? [{ command: 'workflow', description: 'Workflow（list / run / new / status / cancel）' }] : []),
     ...(hooks.commands?.['context_sharing'] ? [{ command: 'context_sharing', description: '群組近況共享 on / off / status' }] : []),
     ...(hooks.commands?.budget ? [{ command: 'budget', description: '今日預算（管理者：override 解除）' }] : []),
     // ---- integrations (src/api/commands.ts)

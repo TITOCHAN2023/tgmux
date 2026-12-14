@@ -98,7 +98,7 @@ export interface InboundMessage {
    * Automation (schedules / hand-offs): post this notice first; suppress the streamed reply when silent; throw on failure.
    * `agent` / `model` apply only when this message creates the session.
    */
-  auto?: { notice?: string; silent?: boolean; agent?: string; model?: string; /** Reasoning effort (new sessions only). */ effort?: string };
+  auto?: { notice?: string; silent?: boolean; agent?: string; model?: string; /** Reasoning effort (new sessions only). */ effort?: string; /** ---- workflow: working directory (new sessions only). */ cwd?: string };
 }
 
 /** What onMessage reports for automated messages (schedule run history). */
@@ -225,14 +225,14 @@ export class Manager {
       await this.tx.send(m.target, `🚫 這則訊息被前置檢查攔下，沒有交給 CLI${sub.denied ? `：${escapeHtml(sub.denied)}` : ''}`).catch(() => {});
       return;
     }
-    const rec = existing ?? this.createSession(m.target, undefined, m.auto);
+    const rec = existing ?? this.createSession(m.target, m.auto?.cwd, m.auto); // ---- workflow: per-node cwd
     if (!existing && m.fromId && !m.auto) this.store.update(rec, { ownerId: m.fromId }); // chat features: topic starter
     const live = this.liveOf(rec);
     live.lastActive = Date.now();
     // ---- automation: per-task agent/model only for a new session; turn-end promise for the run history
     let autoNote: string | undefined;
-    if (existing && m.auto && ((m.auto.agent && m.auto.agent !== rec.agent) || (m.auto.model && m.auto.model !== rec.model) || (m.auto.effort && m.auto.effort !== rec.effort))) {
-      autoNote = `沿用這裡已有的會話（${rec.agent}${rec.model ? ` / ${rec.model}` : ''}）；任務的 agent / 模型 / 思考強度只在新開會話時生效`;
+    if (existing && m.auto && ((m.auto.agent && m.auto.agent !== rec.agent) || (m.auto.model && m.auto.model !== rec.model) || (m.auto.effort && m.auto.effort !== rec.effort) || (m.auto.cwd && m.auto.cwd !== rec.cwd))) {
+      autoNote = `沿用這裡已有的會話（${rec.agent}${rec.model ? ` / ${rec.model}` : ''}）；任務的 agent / 模型 / 思考強度 / 工作目錄只在新開會話時生效`;
     }
     let output: Promise<string> | undefined;
     const done = m.auto
@@ -2418,7 +2418,7 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 回覆上方是狀態列：狀態、agent、經過時間、目前的工具；按鈕可停止、截圖、開終端，結束後可重試
 /schedule 定時任務（/schedule list、/schedule runs &lt;id&gt;）
 /introduce 自我介紹（agent、怎麼叫我、同 daemon 的其他 bot）
-/workflow 預先定義的多步驟流程（/workflow list、/workflow run &lt;名稱&gt;）
+/workflow 多步驟流程（/workflow list、/workflow run &lt;名稱&gt;、/workflow new &lt;目標&gt;）
 /context-sharing on|off 這個群組的近況共享（被叫到時補看錯過的訊息）
 /schedule claim &lt;id&gt; 認領定時任務，之後以你的身分執行
 回覆（引用）一則訊息再叫我，我會看到被引用的內容和附件

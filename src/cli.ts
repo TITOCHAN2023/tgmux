@@ -27,8 +27,8 @@ import { claimSchedule, handleScheduleIpc, schedulePolicy, telegramSchedule } fr
 import { dashboardSchedules, scheduleTimeZone } from './schedule/index.js';
 import { Scheduler, schedulesFile } from './schedule/scheduler.js';
 import { botsCmd, handoffCmd, scheduleCmd, workflowCmd } from './automation-cli.js';
-import { WorkflowEngine } from './workflow/engine.js';
-import { handleWorkflowIpc, telegramWorkflow } from './workflow/commands.js';
+import { makeWorkflowWiring } from './workflow/wiring.js'; // ---- workflow
+import { routes as workflowRouteRegistry } from './dashboard/routes.js'; // ---- workflow
 import { contextSharingCommand, effortCheck, rosterSync, workflowsDir } from './data-wiring.js';
 import { calendarFile, WorkCalendars } from './schedule/calendar.js';
 import { makeDeliver } from './schedule/deliver.js';
@@ -97,8 +97,8 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux schedule add|list|update|remove|pause|resume|run|done ...
                              scheduled prompts (cron, every 2h, 30m, 每天9:00; --until-done); tgmux schedule --help
   tgmux bots [--local]       (inside a session) list the bots of this daemon (and, with a hub, of other machines)
-  tgmux workflow list|show|run|status|runs|cancel|validate ...
-                             file-defined multi-step workflows ($TGMUX_HOME/workflows/*.json); tgmux workflow --help
+  tgmux workflow list|show|run|new|status|runs|cancel|approve|retry|save|validate ...
+                             multi-step workflows (DAG, gates, loops; $TGMUX_HOME/workflows/*.json); tgmux workflow --help
   tgmux handoff <bot> [text] (inside a session) hand the next step to another bot in this chat/topic; text may come from stdin
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
@@ -419,22 +419,10 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     manager.setGroupContext((m) => gc.digest(m), (t) => gc.seen(t));
   }
 
-  // ---- workflows (src/workflow/)
+  // ---- workflow (src/workflow/wiring.ts): DAG engine, drafts, /workflow, wf: buttons, IPC, dashboard routes
   const wfDir = workflowsDir(cfg, paths.home);
-  const workflows = new WorkflowEngine({
-    dir: wfDir,
-    runsFile: path.join(paths.home, 'workflow-runs.json'),
-    deliver: async (target, text, o) => (await manager.onMessage({ target, text, ...(o.fromId ? { fromId: o.fromId } : {}), auto: { notice: o.notice, agent: o.agent, model: o.model, effort: o.effort } })) || undefined,
-    send: (t, html) => router.send(t, html),
-    edit: (t, id, html) => router.edit(t, id, html),
-    createTopic: (chatId, name, bot) => router.createTopic(chatId, name, bot),
-    busy: (t) => manager.listSessions().some((v) => v.status === 'busy' && keyOf(v.target) === keyOf(t)),
-    stop: async (t) => void (await manager.command(t, 'stop', '')),
-    hasBot: (b) => specs.some((sp) => sp.name === b),
-    checkAgent: (a) => (cfg.agents[a] ? undefined : `沒有這個 agent：${a}`),
-    maxConcurrent: cfg.workflows?.maxConcurrent,
-  });
-  const workflowsOn = cfg.workflows?.enabled !== false;
+  const wf = makeWorkflowWiring({ cfg, home: paths.home, dir: wfDir, bots: specs.map((sp) => ({ name: sp.name, agent: sp.defaultAgent ?? cfg.defaultAgent, description: sp.description })), manager, router });
+  wf.registerRoutes(workflowRouteRegistry);
 
   // ---- /g group creation (src/group/): one requirement = one topic / group
   const groupSvc = makeGroupService({ cfg, specs, store, manager, router, canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined), tz });
@@ -466,7 +454,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     ...groupSvc.commands(),
     schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed, policy }),
     bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.listAll(target)))}</pre>`,
-    ...(workflowsOn ? { workflow: (target: Target, arg: string, userId: number) => telegramWorkflow(target, arg, workflows, wfDir, userId) } : {}),
+    ...wf.commands, // ---- workflow
     context_sharing: async (target: Target, arg: string, userId: number) =>
       contextSharingCommand({ target, arg, userId, cfg, store, primaryBot: specs[0].name, historyOn: !!history, botHub }),
     introduce: async (target: Target) => {
@@ -545,7 +533,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
         if (m && m[1] === 'btn') {
           // ---- integrations: buttons handled outside the Manager (e.g. adp: /adopt picker)
           const data = m[2].trim();
-          const cb = (integ.callbacks as Record<string, ((d: string, u: number) => Promise<string>) | undefined>)[data.split(':')[0]];
+          const cb = ({ ...integ.callbacks, wf: wf.callback } as Record<string, ((d: string, u: number) => Promise<string>) | undefined>)[data.split(':')[0]]; // ---- workflow: wf: buttons
           console.log('toast:', cb ? await cb(data, 0) : await manager.onButton(data));
           return;
         }
@@ -584,6 +572,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
             // data: inline buttons outside the Manager (schedule claim).
             callbacks: {
               adp: integ.callbacks.adp, // ---- integrations (/adopt picker)
+              wf: wf.callback, // ---- workflow (gates, blocked nodes, drafts)
               sch: async (data, userId) => {
                 const m = data.match(/^sch:claim:([0-9a-f]{8})$/);
                 if (!m) return '看不懂的按鈕';
@@ -595,7 +584,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
             onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), integ.registerBot(sp.name, info), chat.onBotReady(sp.name, info)),
             chat: chat.tgHooks(sp.name),
             addressed: (t, raw) => groupSvc.addressed(t, raw),
-            route: (m) => groupSvc.route(m),
+            route: (m) => wf.route(m) || groupSvc.route(m), // ---- workflow: ✏️ edit replies first
             lifecycle: false,
           }),
         );
@@ -611,6 +600,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     };
   }
   scheduler.start();
+  wf.resume(); // ---- workflow: continue runs that were going when the daemon stopped
   log(`schedules: ${scheduler.all().filter((x) => x.state === 'active').length} active (time zone ${tz})`);
   // data: cross-machine bot roster through the hub (register + list, cached).
   const roster = history?.hub && cfg.hub?.roster !== false ? rosterSync({ hub: history.hub, cfg, specs, botHub, historyBot }) : undefined;
@@ -635,13 +625,8 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       const rec = manager.authIpc(req, 'read');
       return req.remote === false ? botHub.list(rec.target) : botHub.listAll(rec.target);
     }
-    if (req.op === 'workflow') {
-      if (!workflowsOn) throw new Error('workflows are disabled in config (workflows.enabled = false)');
-      const readOnly = req.action === 'list' || req.action === 'show' || req.action === 'status' || req.action === 'runs';
-      if (req.session === undefined) hostOnly();
-      const rec = req.session !== undefined ? manager.authIpc(req as any, readOnly ? 'read' : 'chat') : undefined;
-      return handleWorkflowIpc(req, workflows, wfDir, { rec, userId: rec ? manager.callerOf(rec.id) : undefined }, specs[0].name);
-    }
+    if (req.op === 'workflow' && req.session === undefined) hostOnly();
+    if (req.op === 'workflow') return wf.ipc(req, (level) => (req.session !== undefined ? manager.authIpc(req as any, level) : undefined), (id) => manager.callerOf(id)); // ---- workflow
     // ---- integrations (src/api/routes.ts): tgmux session … (host credential in $TGMUX_HOME/api/host.token)
     if ((req as { op: string }).op === 'api') return integ.ipc(req as any);
     if (req.op === 'handoff') return botHub.handoff(manager.authIpc(req, 'chat'), String(req.bot ?? ''), String(req.text ?? ''));
@@ -655,8 +640,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     cfg,
     Object.assign(manager, {
       schedules: dashboardSchedules(scheduler, { bots: specs.map((sp) => sp.name), agents: Object.keys(cfg.agents), primaryBot: specs[0].name }),
-      // data: read-only workflow and history-search API routes
-      workflows: { dir: wfDir, engine: workflows },
+      // data: history-search API route (workflow routes: src/workflow/api.ts via the registry)
       integrations: { pre: integ.preHandler }, // ---- integrations (src/api/): bearer API + webhooks, own auth
       ...(history ? { historySearch: (q: { query?: string; chatId?: number; bot?: string; limit?: number }) => history.local.query({ ...q, bot: q.bot ? historyBot(q.bot) : undefined }) } : {}),
       ...dash2.backend, // dashboard2
@@ -687,7 +671,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     chat.stop();
     scheduler.stop();
     triggers?.stop();
-    workflows.stop();
+    wf.stop(); // ---- workflow
     roster?.stop();
     await stop().catch((e) => warn('shutdown', e?.message));
     integ.stop(); // ---- integrations: after the manager, so hooks / turn results see the interrupted turns

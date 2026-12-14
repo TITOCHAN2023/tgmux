@@ -6,8 +6,7 @@ import { callIpc } from './ipc.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
 import { readHostToken } from './api/tokens.js';
 import { formatResult, parseScheduleArgv, SCHEDULE_USAGE } from './schedule/commands.js';
-import { formatWorkflowResult, parseWorkflowArgv, WORKFLOW_USAGE } from './workflow/commands.js';
-import { parseWorkflowText } from './workflow/spec.js';
+import { workflowClient } from './workflow/commands.js';
 import { loadConfig } from './config.js';
 import { workflowsDir } from './data-wiring.js';
 
@@ -75,35 +74,20 @@ export async function handoffCmd(args: string[]): Promise<number> {
 
 /** `tgmux workflow ...`: inside a session (its own chat) or on the host (needs --chat for run). */
 export async function workflowCmd(args: string[]): Promise<number> {
-  if (!args.length || args.includes('--help') || args.includes('-h')) {
-    console.log(WORKFLOW_USAGE);
-    return args.length ? 0 : 1;
-  }
-  let req: ReturnType<typeof parseWorkflowArgv>;
-  try {
-    req = parseWorkflowArgv(args);
-  } catch (e: any) {
-    console.error(e?.message || e);
-    return 1;
-  }
-  const { json, file, ...rest } = req;
-  if ((rest.action as string) === 'validate') {
-    const f = path.resolve(file!);
-    const name = path.basename(f).replace(/\.json$/, '');
-    try {
-      const def = parseWorkflowText(fs.readFileSync(f, 'utf8'), name);
-      console.log(`OK：${name}，${def.steps.length} 個步驟（${def.steps.map((s) => s.id).join(' → ')}）`);
-      return 0;
-    } catch (e: any) {
-      console.error(`${f}：${e?.message || e}`);
-      return 1;
-    }
-  }
-  const res = await callIpc(paths.sock, { op: 'workflow', ...callerAuth(), ...rest }, 120_000);
-  let dir = '$TGMUX_HOME/workflows';
-  try {
-    dir = workflowsDir(loadConfig(), paths.home);
-  } catch {}
-  console.log(json ? JSON.stringify(res, null, 2) : formatWorkflowResult(rest.action, res, dir));
-  return 0;
+  return workflowClient(args, {
+    call: (req) => callIpc(paths.sock, req as any, 120_000),
+    sessionAuth: () => callerAuth() as Record<string, string>,
+    dir: () => {
+      try {
+        return workflowsDir(loadConfig(), paths.home);
+      } catch {
+        return '$TGMUX_HOME/workflows';
+      }
+    },
+    readStdin: async () => {
+      let t = '';
+      for await (const c of process.stdin) t += c;
+      return t;
+    },
+  });
 }
