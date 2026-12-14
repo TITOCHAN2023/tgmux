@@ -306,6 +306,14 @@ export class Manager {
       return '正在停止…';
     }
     if (kind === 'shot' || kind === 'disp' || kind === 'retry') return this.displayButton(kind, id, key);
+    if (kind === 'restart') {
+      // 🔄 on a stalled reply (src/status.ts): same as /restart in that session's chat.
+      const rec = this.store.get(id);
+      if (!rec || rec.status !== 'active') return '這個會話已關閉';
+      const out = await this.restart(rec.target);
+      void this.tx.send(rec.target, out).catch(() => {});
+      return '正在重新啟動 CLI…';
+    }
     const ask = this.asks.get(id);
     if (!ask) return '這個請求已失效';
     const live = this.live.get(ask.sessionId);
@@ -1039,6 +1047,7 @@ export class Manager {
         return name ? capturePane(name) : undefined;
       },
       saveMode: (rec, mode) => this.store.update(rec, { display: mode }),
+      noScreen: (rec) => (isTmuxAgent(this.spec(rec)) ? undefined : noScreenText(rec.agent)),
       shot: { fonts: shot?.fonts, fontSize: shot?.fontSize, scale: shot?.scale },
       intervalMs: shot?.intervalMs,
     });
@@ -1059,7 +1068,7 @@ export class Manager {
   private async displayCommand(target: Target, cmd: string, arg: string): Promise<string> {
     const rec = this.store.activeFor(keyOf(target));
     if (!rec) return '這裡還沒有會話。';
-    if (!isTmuxAgent(this.spec(rec))) return `<code>${escapeHtml(rec.agent)}</code> 是無終端模式，沒有終端畫面可以截圖。用 /agent 換成 tmux 型的 agent。`;
+    if (!isTmuxAgent(this.spec(rec))) return escapeHtml(noScreenText(rec.agent));
     const live = this.live.get(rec.id);
     if (cmd === 'display') {
       const a = arg.toLowerCase();
@@ -1279,9 +1288,11 @@ export class Manager {
       shotData: tmuxed ? `shot:${rec.id}` : undefined,
       termData: tmuxed && this.termLinker ? `term:${rec.id}` : undefined,
       retryData: `retry:${rec.id}`,
+      restartData: `restart:${rec.id}`,
       replyTo,
       showTools: this.store.chatSettings(rec.target.chatId, botOf(rec.target)).cot !== false,
-      draft: this.cfg.streamMode === 'draft' && isPrivate,
+      draft: (this.cfg.streamMode === 'draft' || this.cfg.streamMode === 'rich') && isPrivate,
+      rich: this.cfg.streamMode === 'rich',
     });
     if (tmuxed) this.display.turnStart(rec);
     return reply;
@@ -1524,6 +1535,11 @@ export interface SessionView {
   attach?: string;
   usage?: UsageTotals;
   context?: { used: number; window?: number };
+}
+
+/** Remote / headless agents (stream-json, app-server, ACP) talk a protocol and have no screen at all. */
+function noScreenText(agent: string): string {
+  return `「${agent}」是無終端（遠端協定）模式的 agent：它透過協定和 tgmux 溝通，沒有終端畫面可以截圖或開網頁終端。要看畫面請用 /agent 換成 tmux 型的 agent。`;
 }
 
 function isTmuxAgent(spec: AgentSpec | undefined): boolean {

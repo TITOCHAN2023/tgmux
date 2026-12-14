@@ -113,6 +113,10 @@ export class RecordingTransport implements Transport {
     return this.inner.draft ? this.inner.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
   }
 
+  richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
+    return this.inner.richDraft ? this.inner.richDraft(t, draftId, markdown) : Promise.reject(new Error('rich drafts are not supported here'));
+  }
+
   /** Pass-through: forum topics for /fork and scheduled --new-topic runs. */
   createTopic(chatId: number, name: string): Promise<number> {
     if (!this.inner.createTopic) return Promise.reject(new Error('topics are not supported here'));

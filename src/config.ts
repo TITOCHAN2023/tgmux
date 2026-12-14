@@ -116,9 +116,12 @@ export interface Config {
   /**
    * How private-chat replies stream: 'edit' (default) edits the reply message;
    * 'draft' streams the text with Bot API 9.3 sendMessageDraft and sends it when done.
-   * Groups always use 'edit'.
+   * 'rich' uses Bot API 10.1 rich messages (sendRichMessage, editMessageText rich_message;
+   * sendRichMessageDraft in private chats): up to 32768 chars per message, Markdown tables /
+   * headings rendered natively; falls back to HTML edits when the server or chat refuses.
+   * Groups use 'edit' for drafts ('draft'), and rich messages without drafts ('rich').
    */
-  streamMode?: 'edit' | 'draft';
+  streamMode?: 'edit' | 'draft' | 'rich';
   /** Terminal screenshots (/screenshot, /display). Fonts default to auto-detection (common paths, fc-match). */
   screenshot?: {
     fonts?: { mono?: string; cjk?: string; emoji?: string };

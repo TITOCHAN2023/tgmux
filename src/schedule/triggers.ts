@@ -1,6 +1,6 @@
 import { log, warn } from '../log.js';
 import type { Target } from '../store.js';
-import type { SendOpts, Transport } from '../transport.js';
+import type { PhotoOpts, SendOpts, Transport } from '../transport.js';
 import { DEFAULT_TRIGGER_DEBOUNCE_MS, DEFAULT_TRIGGER_PER_HOUR, type Schedule, type Scheduler } from './scheduler.js';
 
 /**
@@ -250,6 +250,20 @@ export class ObservingTransport implements Transport {
   createTopic(chatId: number, name: string): Promise<number> {
     if (!this.inner.createTopic) return Promise.reject(new Error('topics are not supported here'));
     return this.inner.createTopic(chatId, name);
+  }
+  // ---- display pass-through (screenshots, drafts): without these the router behind this
+  // decorator reports photos / drafts as unsupported.
+  sendPhoto(t: Target, png: Buffer, opts?: PhotoOpts): Promise<number> {
+    return this.inner.sendPhoto ? this.inner.sendPhoto(t, png, opts) : Promise.reject(new Error('photos are not supported here'));
+  }
+  editPhoto(t: Target, id: number, png: Buffer, opts?: PhotoOpts): Promise<void> {
+    return this.inner.editPhoto ? this.inner.editPhoto(t, id, png, opts) : Promise.reject(new Error('photos are not supported here'));
+  }
+  draft(t: Target, draftId: number, html: string): Promise<void> {
+    return this.inner.draft ? this.inner.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
+  }
+  richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
+    return this.inner.richDraft ? this.inner.richDraft(t, draftId, markdown) : Promise.reject(new Error('rich drafts are not supported here'));
   }
 }
 

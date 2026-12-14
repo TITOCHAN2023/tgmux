@@ -183,6 +183,8 @@ test('telegram: /admin revoke takes effect on the next message; /admin pair DMs 
 
     push({ message_id: 4, chat: group, from: u(7), text: '/admin pair' });
     await until(() => calls.some((c) => c.method === 'sendMessage' && c.body.chat_id === 7 && /配對碼/.test(c.body.text)));
+    // The group notice follows the DM.
+    await until(() => calls.some((c) => c.method === 'sendMessage' && c.body.chat_id === -100 && /已私訊你/.test(c.body.text)));
     const inGroup = calls.filter((c) => c.method === 'sendMessage' && c.body.chat_id === -100).map((c) => c.body.text);
     assert.ok(inGroup.some((t) => /已私訊你/.test(t)));
     assert.ok(!inGroup.some((t) => /\/pair [A-Z2-9]{4}-/.test(t)), 'code never posted in the group');

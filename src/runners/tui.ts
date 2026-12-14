@@ -9,6 +9,7 @@ import { opencodeDbBridge } from './opencode-db.js';
 import { sandboxArgv } from './sandbox.js';
 import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions, type UsageDelta } from './types.js';
 import { AgyUsage } from './usage.js';
+import { extraPatterns, geminiScraper, genericScraper, ScrapeTracker, type ScreenScraper } from '../tui-scrape.js';
 
 export type TuiItem = { kind: 'text' | 'tool'; s: string };
 
@@ -58,6 +59,8 @@ export interface TuiProfile {
   /** Token usage from transcript lines. */
   usage?: () => UsageTracker;
   db?: TuiDbBridge;
+  /** Screen-scraped CLIs: best-effort tool calls (✓/✗) and thinking from screen diffs (src/tui-scrape.ts). */
+  scrape?: (o: RunnerOptions) => ScreenScraper;
 }
 
 export interface TuiRunnerOptions extends RunnerOptions {
@@ -97,6 +100,7 @@ export class TuiRunner implements Runner {
   private usage?: UsageTracker;
   private db?: TuiDbBridge;
   private dbSession?: string;
+  private scrape?: ScrapeTracker;
 
   constructor(private o: TuiRunnerOptions, private p: TuiProfile, private ev: RunnerEvents) {
     this.pipeFile = path.join(paths.run, `${o.sessionName}.pipe`);
@@ -105,6 +109,14 @@ export class TuiRunner implements Runner {
     if (p.db?.available()) {
       this.db = p.db;
       this.dbSession = o.resumeId;
+    }
+    // Only when nothing better (transcript / database) reports the turn.
+    if (p.scrape && !p.transcript && !this.db) {
+      this.scrape = new ScrapeTracker(p.scrape(o), {
+        tool: (s, id) => this.ev.tool(s, id),
+        toolResult: (id, ok) => this.ev.toolResult?.(id, ok),
+        thinking: (t) => this.ev.thinking?.(t),
+      });
     }
   }
 
@@ -218,6 +230,7 @@ export class TuiRunner implements Runner {
     if (screen !== this.lastScreen) {
       this.lastScreen = screen;
       this.lastChange = Date.now();
+      if (this.scrape && this.turn !== 'idle') this.scrape.feed(TuiRunner.clean(screen).filter((l) => !this.before.has(l)));
       return;
     }
     if (this.p.osc7501 || this.turn === 'idle') return;
@@ -244,6 +257,8 @@ export class TuiRunner implements Runner {
       this.locateTranscript();
       await this.drainTranscript();
     } else {
+      // Last look for tool results that turned final after the previous poll.
+      if (this.scrape) this.scrape.feed(TuiRunner.clean(await this.screen().catch(() => '')).filter((l) => !this.before.has(l)));
       const text = await this.screenSinceAnchor().catch(() => '');
       if (text) {
         this.ev.textBreak();
@@ -346,7 +361,7 @@ export class TuiRunner implements Runner {
   }
 
   /** Visible lines with UI chrome (box drawing, gutters) stripped. */
-  private static clean(screen: string): string[] {
+  static clean(screen: string): string[] {
     return screen
       .split('\n')
       .map((l) => l.replace(/^[\s│┃▌]+/, '').replace(/[\s│┃]+$/, ''))
@@ -360,7 +375,7 @@ export class TuiRunner implements Runner {
   private async screenSinceAnchor(): Promise<string> {
     const now = TuiRunner.clean(await this.screen());
     const sent = new Set(this.sentText.split('\n').map((l) => l.trim()).filter(Boolean));
-    const fresh = now.filter((l) => !this.before.has(l) && !sent.has(l.replace(/^[>›❯]\s*/, '').trim()));
+    const fresh = now.filter((l) => !this.before.has(l) && !sent.has(l.replace(/^[>›❯]\s*/, '').trim()) && !this.scrape?.isChrome(l));
     return fresh.join('\n').trim();
   }
 
@@ -376,6 +391,7 @@ export class TuiRunner implements Runner {
     }
     this.before = new Set(TuiRunner.clean(await this.screen().catch(() => '')));
     this.sentText = text;
+    this.scrape?.reset();
     if (this.p.input === 'bracketed') {
       const buf = `tgmux-${this.o.sessionName}`;
       await tmux(['load-buffer', '-b', buf, '-'], text);
@@ -541,6 +557,7 @@ export function genericProfile(): TuiProfile {
     input: 'bracketed',
     trustPattern: /trust (this|the) (folder|files|directory)|Do you trust/i,
     preamble: true,
+    scrape: (o) => genericScraper(extraPatterns(o.agentOptions)),
   };
 }
 
@@ -571,6 +588,7 @@ export function cursorProfile(): TuiProfile {
     readyPattern: new RegExp(`→\\s+${CURSOR_PLACEHOLDER}|^\\s*>\\s+${CURSOR_PLACEHOLDER}`, 'm'),
     busyPattern: /ctrl\+c to stop/i,
     preamble: true,
+    scrape: (o) => genericScraper(extraPatterns(o.agentOptions)),
   };
 }
 
@@ -604,6 +622,7 @@ export function geminiProfile(): TuiProfile {
     busyPattern: /esc to cancel/i,
     trustPattern: /Do you trust this folder/i,
     preamble: true,
+    scrape: (o) => geminiScraper(extraPatterns(o.agentOptions)),
   };
 }
 

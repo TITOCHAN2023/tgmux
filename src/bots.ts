@@ -109,6 +109,10 @@ export class BotRouter implements Transport {
     const tx = this.of(t);
     return tx.draft ? tx.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
   }
+  richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
+    const tx = this.of(t);
+    return tx.richDraft ? tx.richDraft(t, draftId, markdown) : Promise.reject(new Error('rich drafts are not supported here'));
+  }
 }
 
 /** Runtime facts about a running bot. */

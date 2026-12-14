@@ -12,6 +12,7 @@ import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
 import { handlePairMessage, PairLimiter } from './pairing.js';
 import { escapeHtml } from './render.js';
+import { isRichUnsupported, richState } from './rich.js';
 import type { Target } from './store.js';
 import type { PhotoOpts, SendOpts, Transport } from './transport.js';
 
@@ -48,6 +49,7 @@ export class TelegramTransport implements Transport {
   }
 
   async send(t: Target, html: string, opts?: SendOpts): Promise<number> {
+    if (opts?.rich) return this.sendRich(t, html, opts);
     const base = {
       ...this.thread(t),
       reply_markup: keyboard(opts),
@@ -65,6 +67,7 @@ export class TelegramTransport implements Transport {
   }
 
   async edit(t: Target, id: number, html: string, opts?: SendOpts): Promise<void> {
+    if (opts?.rich) return this.editRich(t, id, html, opts);
     const base = { reply_markup: keyboard(opts), link_preview_options: { is_disabled: true } };
     try {
       await this.bot.api.editMessageText(t.chatId, id, html, { ...base, parse_mode: 'HTML' });
@@ -128,6 +131,37 @@ export class TelegramTransport implements Transport {
 
   async draft(t: Target, draftId: number, html: string): Promise<void> {
     await this.bot.api.sendMessageDraft(t.chatId, draftId, html, { ...this.thread(t), ...(html ? { parse_mode: 'HTML' as const } : {}) });
+  }
+
+  // ---- Bot API 10.1 rich messages (src/rich.ts)
+  private rich<T>(fn: () => Promise<T>): Promise<T> {
+    return fn().catch((e) => {
+      if (isRichUnsupported(e)) richState.unsupported = true;
+      throw e;
+    });
+  }
+
+  private async sendRich(t: Target, markdown: string, opts?: SendOpts): Promise<number> {
+    const m = await this.rich(() =>
+      this.bot.api.sendRichMessage(t.chatId, { markdown }, {
+        ...this.thread(t),
+        reply_markup: keyboard(opts),
+        ...(opts?.replyTo ? { reply_parameters: { message_id: opts.replyTo, allow_sending_without_reply: true } } : {}),
+      }),
+    );
+    return m.message_id;
+  }
+
+  private async editRich(t: Target, id: number, markdown: string, opts?: SendOpts): Promise<void> {
+    try {
+      await this.rich(() => this.bot.api.editMessageText(t.chatId, id, { markdown }, { reply_markup: keyboard(opts) }));
+    } catch (e) {
+      if (!isNotModified(e)) throw e;
+    }
+  }
+
+  async richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
+    await this.rich(() => this.bot.api.sendRichMessageDraft(t.chatId, draftId, { markdown }, this.thread(t)));
   }
 }
 

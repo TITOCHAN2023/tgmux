@@ -115,8 +115,8 @@ test('status header: state, agent, elapsed, current tool', () => {
   assert.equal(fmtElapsed(65_000), '1m05s');
   assert.equal(fmtElapsed(3_720_000), '1h02m');
   const h = statusHeader(model({ phase: 'tool', tools: [{ s: '🔧 Bash: npm test <x>' }] }));
-  assert.equal(h, '<b>🔧 執行工具</b> · claude · 1m05s · <code>Bash: npm test &lt;x&gt;</code>');
-  assert.match(statusHeader(model({ phase: 'done', tools: [{ s: 'a' }, { s: 'b' }] })), /✅ 完成.*2 個工具/);
+  assert.equal(h, '<b>🔵 執行工具</b> · claude · 1m05s · <code>Bash: npm test &lt;x&gt;</code>');
+  assert.match(statusHeader(model({ phase: 'done', tools: [{ s: 'a' }, { s: 'b' }] })), /🟢 完成.*2 個工具/);
   assert.doesNotMatch(statusHeader(model({ phase: 'tool', showTools: false, tools: [{ s: 'Bash: secret' }] })), /secret/);
 });
 
@@ -143,7 +143,7 @@ test('reply stream: state transitions thinking → tool → writing → waiting 
   const tx = new MemTx();
   const r = new ReplyStream(tx, T, { intervalMs: 0, tickMs: 0, agent: 'claude', stopData: 'stop:x', shotData: 'shot:x', termData: 'term:x', retryData: 'retry:x' });
   await r.begin();
-  assert.equal(tx.last(), '<b>🟡 思考中</b> · claude · 0s');
+  assert.equal(tx.last(), '<b>🔵 思考中</b> · claude · 0s');
   assert.deepEqual(tx.msgs.get(1)!.opts!.buttons![0].map((b) => b.text), ['⏹ 停止', '📸 截圖', '🖥 終端']);
   r.think('let me look at the files');
   await settle();
@@ -152,7 +152,7 @@ test('reply stream: state transitions thinking → tool → writing → waiting 
   r.tool('🔧 Bash: ls', 't2');
   await settle();
   assert.equal(r.state, 'tool');
-  assert.match(tx.last(), /🔧 執行工具.*Bash: ls/);
+  assert.match(tx.last(), /🔵 執行工具.*Bash: ls/);
   r.toolResult('t1', true);
   r.toolResult('t2', false);
   await settle();
@@ -160,7 +160,7 @@ test('reply stream: state transitions thinking → tool → writing → waiting 
   r.text('Hello **world**');
   await settle();
   assert.equal(r.state, 'writing');
-  assert.match(tx.last(), /✍️ 回覆中[\s\S]*Hello <b>world<\/b>/);
+  assert.match(tx.last(), /🔵 回覆中[\s\S]*Hello <b>world<\/b>/);
   assert.doesNotMatch(tx.last(), /💭/, 'thinking of the previous step is replaced once text starts');
   r.waiting(true);
   r.tool('🔧 Edit: b.ts');
@@ -172,7 +172,7 @@ test('reply stream: state transitions thinking → tool → writing → waiting 
   r.setUsage('輸入 1k · 輸出 20');
   await settle();
   const final = tx.last();
-  assert.match(final, /^<b>✅ 完成<\/b> · claude · 0s · 3 個工具 · 累計 \$0\.010/);
+  assert.match(final, /^<b>🟢 完成<\/b> · claude · 0s · 3 個工具 · 累計 \$0\.010/);
   assert.match(final, /Hello <b>world<\/b>\n\n<i>輸入 1k · 輸出 20<\/i>$/);
   assert.deepEqual(tx.msgs.get(1)!.opts!.buttons![0].map((b) => b.text), ['🔁 重試', '📸 截圖']);
   r.clearButtons();
@@ -204,10 +204,10 @@ test('reply stream: /cot off hides tools and thinking but keeps the state', asyn
   r.think('secret thoughts');
   r.tool('🔧 Bash: rm -rf x');
   await settle();
-  assert.match(tx.last(), /🔧 執行工具/);
+  assert.match(tx.last(), /🔵 執行工具/);
   assert.doesNotMatch(tx.last(), /secret|rm -rf/);
   await r.finish('interrupted');
-  assert.match(tx.last(), /⏹ 已中斷/);
+  assert.match(tx.last(), /🟠 已中斷/);
 });
 
 test('reply stream: draft mode streams the body via sendMessageDraft and sends it at the end', async () => {

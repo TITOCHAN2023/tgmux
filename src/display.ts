@@ -21,12 +21,18 @@ export interface PaneShot {
   ansi: string;
   cols: number;
   rows: number;
+  /** Cursor cell relative to the captured screen; absent when hidden (or in copy mode). */
+  cursor?: { x: number; y: number };
+  /** The pane is in copy mode scrolled up this many lines; the shot shows that region. */
+  scrolled?: number;
 }
 
 export interface DisplayDeps {
   tx: Transport;
   /** Visible pane of the session (with ANSI), or undefined when it has no live tmux pane. */
   capture(rec: SessionRec): Promise<PaneShot | undefined>;
+  /** Why a session has no screen at all (remote / headless agent); undefined = it normally has one. */
+  noScreen?(rec: SessionRec): string | undefined;
   /** Persist the session's display mode. */
   saveMode(rec: SessionRec, mode: DisplayMode): void;
   /** PNG renderer; default renderAnsiPng (undefined result = text fallback). */
@@ -40,12 +46,31 @@ export interface DisplayDeps {
   chatGapMs?: number;
 }
 
-/** tmux pane of a session: visible screen with colors, plus its size. */
+/** Parse `display-message` output of PANE_INFO. */
+export function parsePaneInfo(info: string): { cols: number; rows: number; cursor?: { x: number; y: number }; scrolled: number } {
+  const [cols, rows, cx, cy, flag, inMode, scroll] = info.trim().split(/\s+/).map((v) => (v === '' || v === undefined ? NaN : Number(v)));
+  const scrolled = inMode === 1 && scroll > 0 ? scroll : 0;
+  const cursor = flag === 1 && !inMode && Number.isFinite(cx) && Number.isFinite(cy) ? { x: cx, y: cy } : undefined;
+  return { cols: cols || 80, rows: rows || 24, cursor, scrolled };
+}
+
+const PANE_INFO = '#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{?pane_in_mode,1,0} #{?scroll_position,#{scroll_position},0}';
+
+/**
+ * tmux pane of a session: what the pane shows (with colors), its size and cursor. In copy
+ * mode the scrolled-back region is captured instead of the live screen (and no cursor drawn).
+ */
 export async function capturePane(name: string): Promise<PaneShot> {
   const t = `=${name}:`;
-  const [raw, info] = await Promise.all([tmux(['capture-pane', '-p', '-e', '-t', t]), tmux(['display-message', '-p', '-t', t, '#{pane_width} #{pane_height}'])]);
-  const [cols, rows] = info.trim().split(/\s+/).map(Number);
-  return { ansi: raw.endsWith('\n') ? raw.slice(0, -1) : raw, cols: cols || 80, rows: rows || 24 };
+  const p = parsePaneInfo(await tmux(['display-message', '-p', '-t', t, PANE_INFO]));
+  const range = p.scrolled ? ['-S', String(-p.scrolled), '-E', String(p.rows - 1 - p.scrolled)] : [];
+  const raw = await tmux(['capture-pane', '-p', '-e', ...range, '-t', t]);
+  return { ansi: raw.endsWith('\n') ? raw.slice(0, -1) : raw, cols: p.cols, rows: p.rows, cursor: p.cursor, ...(p.scrolled ? { scrolled: p.scrolled } : {}) };
+}
+
+/** Caption suffix for a copy-mode shot. */
+function scrollNote(shot: PaneShot): string {
+  return shot.scrolled ? ` · 捲動檢視（往上 ${shot.scrolled} 行）` : '';
 }
 
 function clock(): string {
@@ -135,7 +160,7 @@ class LiveShot {
   private async draw(final: boolean): Promise<void> {
     const shot = await this.hub.deps.capture(this.rec);
     if (!shot) return;
-    const hash = crypto.createHash('sha1').update(`${shot.cols}x${shot.rows}\n${shot.ansi}`).digest('hex');
+    const hash = crypto.createHash('sha1').update(`${shot.cols}x${shot.rows} ${shot.cursor?.x},${shot.cursor?.y} ${shot.scrolled ?? 0}\n${shot.ansi}`).digest('hex');
     // The final frame always goes out when a message exists, to drop its buttons.
     if (hash === this.lastHash && !(final && this.msgId !== undefined)) return;
     const chat = this.rec.target.chatId;
@@ -144,7 +169,7 @@ class LiveShot {
       if (!final) return; // the next tick catches up
       await sleep(wait);
     }
-    const caption = `🖥 <b>終端畫面</b> · ${final ? '最後畫面' : '即時'} · ${clock()}`;
+    const caption = `🖥 <b>終端畫面</b> · ${final ? '最後畫面' : '即時'} · ${clock()}${scrollNote(shot)}`;
     const buttons: Button[][] | undefined = final ? undefined : [[{ text: '🙈 隱藏截圖', data: `disp:${this.rec.id}:hidden` }]];
     this.hub.gate.mark(chat);
     const t = this.rec.target;
@@ -183,7 +208,7 @@ export class DisplayHub {
 
   renderPng(shot: PaneShot): Promise<Buffer | undefined> {
     const r = this.deps.render ?? renderAnsiPng;
-    return r(shot.ansi, { cols: shot.cols, rows: shot.rows, ...this.deps.shot }).catch((e) => {
+    return r(shot.ansi, { cols: shot.cols, rows: shot.rows, cursor: shot.cursor, ...this.deps.shot }).catch((e) => {
       warn('screenshot render', e?.message || e);
       return undefined;
     });
@@ -199,7 +224,7 @@ export class DisplayHub {
 
   /** A turn started: in screenshot mode, open its live screenshot message. */
   turnStart(rec: SessionRec): void {
-    if (this.mode(rec) !== 'screenshot' || this.lives.has(rec.id)) return;
+    if (this.mode(rec) !== 'screenshot' || this.lives.has(rec.id) || this.deps.noScreen?.(rec)) return;
     const l = new LiveShot(this, rec);
     this.lives.set(rec.id, l);
     l.start();
@@ -238,10 +263,12 @@ export class DisplayHub {
 
   /** Send one screenshot now. Returns an error text, or '' when sent. */
   async oneShot(rec: SessionRec, target: Target = rec.target): Promise<string> {
+    const none = this.deps.noScreen?.(rec);
+    if (none) return none;
     const shot = await this.deps.capture(rec).catch(() => undefined);
     if (!shot) return '這個會話目前沒有終端畫面（tmux 尚未啟動或已結束）。';
     this.gate.mark(target.chatId);
-    const caption = `🖥 <b>終端畫面</b> · ${clock()}`;
+    const caption = `🖥 <b>終端畫面</b> · ${clock()}${scrollNote(shot)}`;
     const png = await this.renderPng(shot);
     if (png && this.deps.tx.sendPhoto) await this.deps.tx.sendPhoto(target, png, { caption });
     else await this.deps.tx.send(target, `${caption}\n${textSnapshot(shot.ansi)}`);
