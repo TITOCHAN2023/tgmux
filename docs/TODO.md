@@ -32,9 +32,11 @@
 - ✅ 按鈕：執行中 ⏹ 停止／📸 截圖／🖥 終端（走 `/term` 私訊流程），結束後 🔁 重試／📸 截圖；新回合開始時移除舊回覆的按鈕
 - ✅ 終端截圖：`/screenshot`（`/shot`）、`/display screenshot|hidden`（每會話保存）；10 秒更新同一張圖、操作後 +1 秒、雜湊去重、結束補最後一張、每聊天室 3 秒間隔；沒有 canvas 時退回 `<pre>` 文字
 - ✅ 工具結果與思考事件：Claude（stream-json、tmux transcript）、Codex（item/completed、reasoning）、ACP（tool_call_update、agent_thought_chunk）
-- ⬜ 截圖：游標位置、滾動到捲動區、截圖裡的 OSC 8 連結；遠端（非 tmux）agent 的畫面
-- ⬜ 畫面擷取型 TUI（generic、cursor、gemini…）的工具結果 ✓／✗、思考片段
-- ⬜ 狀態列的「長時間無進展」提示、背景子任務數（botmux 的卡頭顏色狀態）
+- ✅ 截圖：游標方塊（`cursor_x/y`、`cursor_flag`）、OSC 8 連結畫成底線、copy mode 截捲動後的區段（`scroll_position`）、缺字替換（⏵⏴⏺⎿✻✶…，用 `fc-list` 判斷主機有沒有字型）；遠端（無終端）agent 明確說明沒有畫面
+- 🚧 畫面擷取型 TUI 的工具結果 ✓／✗、思考片段：generic／cursor 用保守的通用規則、gemini 用 Gemini 規則，可用 `toolPattern`／`thinkingPattern` 自訂；只用畫面樣本測過，cursor、gemini 沒有實機驗證（本機沒有可用的 CLI）
+- ✅ 狀態列：botmux 配色（🔵 進行中、🟡 等你、🟢 完成、🔴 出錯／無進展、🟠 中斷）、「⚠️ 長時間無進展 · 最後動作 Xm 前」（2 分鐘無事件，附建議按鈕和 🔄 重啟 CLI）、Claude Task／Agent 子任務數
+- ⬜ Codex collab agent 的子任務數：status 已認得 collab 工具名稱，但 Codex runner 還沒把 `collabAgentToolCall` 轉成工具事件（runners 範圍）
+- ⬜ 背景子任務在主回合結束後仍在跑的狀態（botmux 的「主回合已結束 · 後台子任務運行中」）：需要 CLI 回報背景工作，目前沒有來源
 
 ## Onboarding（subagent A）
 - ✅ `tgmux setup` 互動式引導：驗證 token、配對白名單、選預設 agent 和工作目錄；`--non-interactive` 腳本模式
@@ -42,14 +44,15 @@
 - ✅ `tgmux doctor`：檢查 node、tmux、各 CLI、token、Telegram 連線（proxy）、socket、檔案權限、保活狀態
 - ✅ 服務安裝：`tgmux service install|uninstall`（systemd user unit，否則 cron + scripts/run.sh），加上 `tgmux start -d|stop|restart|status|logs`
 - ✅ 管理者指令：`/admin users|pair|revoke|promote|demote|sessions|kill`（原子寫回 config.json、即時生效、稽核）
-- ⬜ `/admin` 依 bot 分開的權限（目前 `admins` 是全域的）；指令選單依身分顯示（BotCommandScope）
+- ✅ `/admin` 依 bot 分開的權限（`bots[].admins`，沒寫就用全域 `admins`；有自己名單的 bot 只管自己的會話）；指令選單依身分顯示（預設 scope 給所有人，管理者私聊加 `/admin`，promote／demote／revoke／首次配對時更新，啟動時清掉非管理者殘留的選單）
+- ⬜ 群組裡依身分顯示選單：Telegram 只能依群組管理員（`chat_administrators`）或逐人逐群（`chat_member`）設定，和 tgmux 的管理者對不上，暫不做
 
 ## 管理後台（subagent B）
 - ✅ Web Dashboard：會話列表、中斷、關閉、狀態、設定（遮蔽機敏欄位）、agents 執行檔檢查、日誌
 - ✅ Web 終端（tmux，唯讀和可寫兩種；可寫連結每個會話各自簽發、會過期）、`/term` 私訊連結
 - ✅ Dashboard 登入：token 和 cookie、CSRF 與同源檢查、輪換，對齊 botmux 的 dashboard current/rotate
-- ⬜ 後台查看已關閉的會話、恢復會話（聊天裡已可用 `/sessions`、`/resume`）；多個 viewer 共用一份畫面擷取
-- ⬜ 終端增量更新（目前每 400ms 擷取整個畫面，有變化才送）
+- ✅ 後台「已關閉」分頁：列出關閉的會話、一鍵恢復（沿用 `/sessions` ▶ 的恢復邏輯，回到原聊天／話題）
+- ✅ 網頁終端：同一會話的多個 viewer 共用一個擷取迴圈；只送變動的列（含捲動偵測），每 15 秒補完整畫面，前端可要求重送
 
 ## 安全與上下文（subagent C）
 - ✅ 機敏資料加密存放：AES-256-GCM、0600 金鑰檔或 `TGMUX_MASTER_KEY`、拒絕不安全權限和 symlink、舊 token 自動遷移（`tgmux secret`）
@@ -67,7 +70,7 @@
 - ✅ 用量帳本（usage ledger，`~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`）、回覆結尾的 token 與上下文用量、`/usage`、`tgmux usage`、後台「用量」頁（Claude、Codex、ACP、agy、OpenCode 的 runner 都已回報 `usage`）
 - ⬜ Workflow；用量依 provider／定價歸屬、預算上限
 - ✅ 原生串流 sendMessageDraft（私聊，`"streamMode": "draft"`，失敗自動退回編輯）
-- ⬜ Rich Messages（sendRichMessage／sendRichMessageDraft）
+- ✅ Rich Messages（Bot API 10.1 `sendRichMessage`／`sendRichMessageDraft`／`editMessageText` 的 `rich_message`）：`"streamMode": "rich"`，伺服器不支援或內容被拒時退回 HTML；只用假 Bot API 測過，尚未在真的 Telegram 上驗證顯示效果
 - ✅ 選用檔案沙箱（bwrap，`"sandbox": true`）：tmpfs 根目錄、私有家目錄、工作目錄與 CLI 狀態目錄可寫
 - ⬜ 沙箱：macOS（sandbox-exec）、網路限制、Codex 內建沙箱與 bwrap 巢狀時的相容性（未測 shell 指令）
 

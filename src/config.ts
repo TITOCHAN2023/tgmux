@@ -56,6 +56,8 @@ export interface BotConfig {
   defaultCwd?: string;
   /** Overrides the global allowedUsers for this bot. */
   allowedUsers?: number[];
+  /** Overrides the global admins for this bot (/admin, admin command menu). */
+  admins?: number[];
   /**
    * Telegram user ids of bots in OTHER daemons whose addressed messages this bot accepts
    * (Bot API 10.0 bot-to-bot; enable it for both bots in @BotFather). Bots of this daemon
@@ -116,9 +118,12 @@ export interface Config {
   /**
    * How private-chat replies stream: 'edit' (default) edits the reply message;
    * 'draft' streams the text with Bot API 9.3 sendMessageDraft and sends it when done.
-   * Groups always use 'edit'.
+   * 'rich' uses Bot API 10.1 rich messages (sendRichMessage, editMessageText rich_message;
+   * sendRichMessageDraft in private chats): up to 32768 chars per message, Markdown tables /
+   * headings rendered natively; falls back to HTML edits when the server or chat refuses.
+   * Groups use 'edit' for drafts ('draft'), and rich messages without drafts ('rich').
    */
-  streamMode?: 'edit' | 'draft';
+  streamMode?: 'edit' | 'draft' | 'rich';
   /** Terminal screenshots (/screenshot, /display). Fonts default to auto-detection (common paths, fc-match). */
   screenshot?: {
     fonts?: { mono?: string; cjk?: string; emoji?: string };
@@ -180,6 +185,11 @@ export function loadConfig(): Config {
   cfg.defaultCwd = expandHome(cfg.defaultCwd);
   cfg.allowedUsers = (cfg.allowedUsers || []).map(Number).filter(Number.isFinite);
   cfg.admins = (cfg.admins || []).map(Number).filter(Number.isFinite);
+  // Per-bot lists are compared as numbers too (/admin, access checks).
+  for (const b of cfg.bots ?? []) {
+    if (Array.isArray(b.admins)) b.admins = b.admins.map(Number).filter(Number.isFinite);
+    if (Array.isArray(b.allowedUsers)) b.allowedUsers = b.allowedUsers.map(Number).filter(Number.isFinite);
+  }
   cfg.agents = { ...BUILTIN_AGENTS, ...(raw.agents || {}) };
   // v0.1 compatibility
   if (raw.claudeBin) {

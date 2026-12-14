@@ -1,0 +1,21 @@
+ ███ GEMINI
+Tips for getting started:
+1. Ask questions, edit files, or run commands.
+
+> run the tests and fix failures
+
+╭──────────────────────────────────────────────────────────────╮
+│ ✓  ReadFile package.json                                       │
+╰──────────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────────╮
+│ ⊷  Shell npm test (Run the test suite)                         │
+│                                                                │
+│ > tgmux@0.1.0 test                                             │
+╰──────────────────────────────────────────────────────────────╯
+
+⠏ Analyzing test failures (esc to cancel, 12s)
+
+╭──────────────────────────────────────────────────────────────╮
+│ >   Type your message or @path/to/file                         │
+╰──────────────────────────────────────────────────────────────╯
+~/proj (main)          no sandbox          gemini-2.5-pro (98% context left)

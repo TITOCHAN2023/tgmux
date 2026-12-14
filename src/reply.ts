@@ -1,5 +1,6 @@
 import { chunkMarkdown, escapeHtml, mdToHtml } from './render.js';
-import { isRunning, statusPanel, type Phase, type StatusModel, type ToolEntry } from './status.js';
+import { panelToRich, RICH_BODY_CHUNK, RICH_MAX, richSafeMarkdown, richState } from './rich.js';
+import { isRunning, isStalled, STALL_MS, statusPanel, type Phase, type StatusModel, type ToolEntry } from './status.js';
 import type { Target } from './store.js';
 import type { Button, Transport } from './transport.js';
 import { warn } from './log.js';
@@ -25,11 +26,19 @@ export interface ReplyOpts {
   termData?: string;
   /** 🔁 on the finished reply. */
   retryData?: string;
+  /** 🔄 restart-the-CLI button, offered when the turn looks stalled. */
+  restartData?: string;
+  /** No output / tool event for this long = stalled. Default STALL_MS (2 min); 0 = never. */
+  stallMs?: number;
+  /** Clock (tests). */
+  now?: () => number;
   replyTo?: number;
   /** Show tool calls and thinking (/cot). Default true. */
   showTools?: boolean;
   /** Bot API 9.3 sendMessageDraft for the live body (private chats). */
   draft?: boolean;
+  /** Bot API 10.1 rich messages (streamMode "rich"); falls back to HTML when refused. */
+  rich?: boolean;
 }
 
 /**
@@ -54,18 +63,21 @@ export class ReplyStream {
   private typingTimer?: NodeJS.Timeout;
   private tickTimer?: NodeJS.Timeout;
   private lastFlush = 0;
-  private startedAt = Date.now();
+  private startedAt: number;
+  private lastProgress: number;
   private newTextBlock = true;
   private buttonsCleared = false;
   private draftId = 0;
   private draftFailed = false;
   private lastDraft = '';
+  private richFailed = false;
 
   constructor(
     private tx: Transport,
     private target: Target,
     private opts: ReplyOpts,
   ) {
+    this.startedAt = this.lastProgress = this.now();
     this.typingTimer = setInterval(() => this.tx.typing(target).catch(() => {}), 4500);
     this.typingTimer.unref?.();
     this.tx.typing(target).catch(() => {});
@@ -74,7 +86,16 @@ export class ReplyStream {
       this.tickTimer = setInterval(() => this.schedule(), tick);
       this.tickTimer.unref?.();
     }
-    if (opts.draft && tx.draft) this.draftId = 1 + Math.floor(Math.random() * 2_000_000_000);
+    if (opts.draft && (tx.draft || (opts.rich && tx.richDraft))) this.draftId = 1 + Math.floor(Math.random() * 2_000_000_000);
+  }
+
+  private now(): number {
+    return this.opts?.now ? this.opts.now() : Date.now();
+  }
+
+  /** Output, a tool event or thinking arrived: the turn is making progress. */
+  private progress(): void {
+    this.lastProgress = this.now();
   }
 
   get running(): boolean {
@@ -93,6 +114,7 @@ export class ReplyStream {
 
   text(delta: string): void {
     if (!delta || !this.running) return;
+    this.progress();
     const i = this.texts.length - 1;
     if (i >= 0 && !this.newTextBlock) this.texts[i] += delta;
     else this.texts.push(delta);
@@ -110,6 +132,7 @@ export class ReplyStream {
   /** Thinking delta (stream-json thinking_delta, transcript thinking block). */
   think(delta: string): void {
     if (!delta || !this.running) return;
+    this.progress();
     if (this.newThinking) this.thinking = '';
     this.newThinking = false;
     this.thinking = (this.thinking + delta).slice(-4000);
@@ -121,6 +144,7 @@ export class ReplyStream {
     this.newTextBlock = true;
     this.newThinking = true;
     if (!this.running) return;
+    this.progress();
     this.tools.push({ s: line.replace(/\s+/g, ' ').slice(0, 200), id });
     if (this.tools.length > 500) this.tools.splice(0, this.tools.length - 500);
     this.setPhase('tool');
@@ -131,6 +155,7 @@ export class ReplyStream {
   toolResult(id: string | undefined, ok: boolean): void {
     const t = id ? this.tools.find((x) => x.id === id) : this.tools.find((x) => x.ok === undefined);
     if (!t || t.ok !== undefined) return;
+    this.progress();
     t.ok = ok;
     if (this.phase === 'tool' && this.tools.every((x) => x.ok !== undefined)) this.setPhase('thinking');
     this.schedule();
@@ -144,6 +169,8 @@ export class ReplyStream {
       this.phase = 'waiting';
     } else if (!on && this.phase === 'waiting') {
       this.phase = this.beforeWait;
+      // Time spent waiting on the user is not a stall.
+      this.progress();
     } else return;
     this.schedule();
   }
@@ -156,7 +183,7 @@ export class ReplyStream {
   async finish(state: EndState, note?: string): Promise<void> {
     if (!this.running) return;
     this.phase = state;
-    this.endedAt = Date.now();
+    this.endedAt = this.now();
     this.note = note;
     this.stopTimers();
     await this.enqueue();
@@ -190,15 +217,34 @@ export class ReplyStream {
 
   /** Visible for tests. */
   model(): StatusModel {
+    const stall = this.opts.stallMs ?? STALL_MS;
+    const idle = this.now() - this.lastProgress;
     return {
       phase: this.phase,
       agent: this.opts.agent,
-      elapsedMs: (this.endedAt || Date.now()) - this.startedAt,
+      elapsedMs: (this.endedAt || this.now()) - this.startedAt,
       tools: this.tools,
       showTools: this.opts.showTools !== false,
       thinking: this.thinking,
       note: this.note,
+      ...(stall > 0 && this.running && idle >= stall ? { stalledMs: Math.max(idle, STALL_MS), stallHint: this.stallHint() } : {}),
     };
+  }
+
+  /** Suggestions under a stalled header, naming only the buttons this reply has. */
+  private stallHint(): string {
+    const o = this.opts;
+    const tips: string[] = [];
+    if (o.shotData) tips.push('📸 看目前畫面（可能卡在確認提示）');
+    if (o.termData) tips.push('🖥 開終端處理');
+    if (o.restartData) tips.push('🔄 重啟 CLI（保留上下文）');
+    if (o.stopData) tips.push('⏹ 停止後再 🔁 重試');
+    return tips.length ? `可以試試：${tips.join('、')}。` : '';
+  }
+
+  /** Stalled right now (tests / status). */
+  get stalled(): boolean {
+    return isStalled(this.model());
   }
 
   private raw(): string {
@@ -229,7 +275,9 @@ export class ReplyStream {
       if (o.stopData) row.push({ text: '⏹ 停止', data: o.stopData });
       if (o.shotData) row.push({ text: '📸 截圖', data: o.shotData });
       if (o.termData) row.push({ text: '🖥 終端', data: o.termData });
-      return row.length ? [row] : undefined;
+      const rows = row.length ? [row] : [];
+      if (o.restartData && isStalled(this.model())) rows.push([{ text: '🔄 重啟 CLI', data: o.restartData }]);
+      return rows.length ? rows : undefined;
     }
     if (this.buttonsCleared) return undefined;
     const row: Button[] = [];
@@ -251,7 +299,7 @@ export class ReplyStream {
     const lastBody = bodies[bodies.length - 1];
     let lastHtml = lastBody ? mdToHtml(lastBody) : this.running ? '' : '<i>（沒有文字輸出）</i>';
     // Draft mode streams the body through sendMessageDraft; the message keeps only the status.
-    const drafting = this.draftId && !this.draftFailed && this.running;
+    const drafting = this.drafting();
     const pages = drafting ? [] : bodies.slice(0, -1).map((b) => mdToHtml(b));
     if (drafting) lastHtml = '';
     const budget = TG_MAX - lastHtml.length - footer.length - 8;
@@ -260,36 +308,84 @@ export class ReplyStream {
     return pages;
   }
 
+  /** Rich messages in use for this reply (asked for, supported by the transport, not refused). */
+  get rich(): boolean {
+    return !!this.opts.rich && !richState.unsupported && !this.richFailed;
+  }
+
+  private drafting(): boolean {
+    return !!this.draftId && !this.draftFailed && this.running && !!(this.rich ? this.tx.richDraft : this.tx.draft);
+  }
+
+  /** Rich Markdown pages (streamMode "rich"): bigger pages, the agent's Markdown rendered natively. */
+  richPages(): string[] {
+    const raw = this.raw();
+    const bodies = raw ? chunkMarkdown(raw, RICH_BODY_CHUNK).map(richSafeMarkdown) : [''];
+    const footer = this.footer();
+    const drafting = this.drafting();
+    const pages = drafting ? [] : bodies.slice(0, -1);
+    let last = drafting ? '' : bodies[bodies.length - 1];
+    if (!last && !this.running) last = '*（沒有文字輸出）*';
+    const budget = Math.max(500, RICH_MAX - last.length - footer.length - 200);
+    const panel = panelToRich(statusPanel(this.model(), Math.min(budget, 6000)));
+    pages.push([panel, last, footer ? panelToRich(footer) : ''].filter(Boolean).join('\n\n'));
+    return pages;
+  }
+
   private async flush(): Promise<void> {
     this.lastFlush = Date.now();
-    const pages = this.pages();
+    if (this.rich) {
+      try {
+        await this.flushPages(true);
+      } catch (e: any) {
+        // Refused (old server, unsupported chat, content it cannot parse): HTML from here on.
+        warn('rich message failed, using HTML', e?.description || e?.message || e);
+        this.richFailed = true;
+        this.rendered = [];
+        await this.flushPages(false);
+      }
+    } else await this.flushPages(false);
+    await this.flushDraft();
+  }
+
+  private async flushPages(rich: boolean): Promise<void> {
+    const pages = rich ? this.richPages() : this.pages();
     const buttons = this.buttons();
     for (let i = 0; i < pages.length; i++) {
       const last = i === pages.length - 1;
       const body = pages[i];
       const b = last ? buttons : undefined;
-      const plain = htmlToPlain(body);
-      const sig = body + (b ? '#' + JSON.stringify(b) : '');
+      const sig = (rich ? 'R' : 'H') + body + (b ? '#' + JSON.stringify(b) : '');
       if (this.rendered[i] === sig) continue;
+      const plain = rich ? richToPlain(body) : htmlToPlain(body);
+      const extra = rich ? { rich: true } : {};
       if (this.msgIds[i] === undefined) {
-        this.msgIds[i] = await this.tx.send(this.target, body, { buttons: b, plain, replyTo: i === 0 ? this.opts.replyTo : undefined });
+        this.msgIds[i] = await this.tx.send(this.target, body, { buttons: b, plain, replyTo: i === 0 ? this.opts.replyTo : undefined, ...extra });
       } else {
-        await this.tx.edit(this.target, this.msgIds[i], body, { buttons: b, plain });
+        await this.tx.edit(this.target, this.msgIds[i], body, { buttons: b, plain, ...extra });
       }
       this.rendered[i] = sig;
     }
-    await this.flushDraft();
   }
 
   private async flushDraft(): Promise<void> {
-    if (!this.draftId || this.draftFailed || !this.running || !this.tx.draft) return;
+    if (!this.drafting()) return;
     const raw = this.raw();
-    const bodies = raw ? splitBody(raw) : [''];
-    const html = bodies[bodies.length - 1] ? mdToHtml(bodies[bodies.length - 1]) : '';
-    if (html === this.lastDraft) return;
+    const rich = this.rich;
+    let content: string;
+    if (rich) {
+      const bodies = raw ? chunkMarkdown(raw, RICH_BODY_CHUNK) : [''];
+      content = richSafeMarkdown(bodies[bodies.length - 1]);
+    } else {
+      const bodies = raw ? splitBody(raw) : [''];
+      content = bodies[bodies.length - 1] ? mdToHtml(bodies[bodies.length - 1]) : '';
+    }
+    if (content === this.lastDraft) return;
     try {
-      await this.tx.draft(this.target, this.draftId, html);
-      this.lastDraft = html;
+      if (rich) {
+        if (content) await this.tx.richDraft!(this.target, this.draftId, content);
+      } else await this.tx.draft!(this.target, this.draftId, content);
+      this.lastDraft = content;
     } catch (e: any) {
       // Not supported here (group chat, old server): fall back to editing messages.
       warn('sendMessageDraft failed, using edits', e?.message || e);
@@ -307,6 +403,11 @@ export function splitBody(md: string, max = BODY_CHUNK): string[] {
     else out.push(c);
   }
   return out;
+}
+
+/** Rich Markdown page → plain text (history / trigger observers read `plain`). */
+function richToPlain(md: string): string {
+  return htmlToPlain(md.replace(/<br\s*\/?>/gi, '\n')).replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)));
 }
 
 function htmlToPlain(html: string): string {
