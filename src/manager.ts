@@ -1744,8 +1744,15 @@ export class Manager {
       live.busy = true;
       this.creds.beginTurn(rec.id);
       if (turn.send) this.sendMode.restoreTurn(live, turn.send);
-      const runner = await this.ensureRunner(live);
-      runner.turnStarted?.();
+      // Codex: the first turn of a fresh thread runs over the protocol (no TUI yet); the runner
+      // needs to know a turn is open to rejoin it, or to report it lost (src/runners/codex.ts).
+      if (this.cfg.agents[rec.agent]?.driver === 'codex-tmux') live.resumeTurnAt = turn.startedAt;
+      try {
+        const runner = await this.ensureRunner(live);
+        runner.turnStarted?.();
+      } finally {
+        live.resumeTurnAt = undefined;
+      }
       return;
     }
     if (alive && claude && (turn.transcript || rec.transcriptPath)) {
@@ -2282,14 +2289,16 @@ export class Manager {
             .map((l) => l.match(/^\s*(?:❯\s*)?(\d)\.\s+(.+?)\s*$/))
             .filter((m): m is RegExpMatchArray => !!m)
             .slice(0, 6);
+          // Menus without numbers (agy): Enter picks the highlighted row, so the button names it.
+          const selected = lines.slice(-12).map((l) => l.match(/^\s*[>❯›]\s+(\S.*?)\s*$/)?.[1]).filter(Boolean).pop();
           const buttons = options.length
             ? options.map((m) => ({ text: `${m[1]}. ${m[2].slice(0, 28)}`, data: (t: string) => `tk:${t}:${m[1]}` }))
-            : [{ text: 'Enter', data: (t: string) => `tk:${t}:enter` }];
+            : [{ text: selected ? t('core.manager.prompt.enterOption', { option: selected.slice(0, 40) }) : t('core.manager.prompt.enter'), data: (t: string) => `tk:${t}:enter` }];
           buttons.push({ text: t('core.manager.perm.esc'), data: (tok: string) => `tk:${tok}:esc` });
           await this.openAsk(
             live,
-            `🔐 <b>${escapeHtml(message)}</b>`,
-            `<pre>${escapeHtml(lines.slice(-14).join('\n').slice(-2500))}</pre>`,
+            t('core.manager.prompt.title', { agent: escapeHtml(live.rec.agent), message: escapeHtml(message) }),
+            `${t('core.manager.prompt.hint')}\n<pre>${escapeHtml(lines.slice(-14).join('\n').slice(-2500))}</pre>`,
             buttons,
           );
         })().catch((e) => warn('prompt forward', e?.message));

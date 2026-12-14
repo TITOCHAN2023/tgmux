@@ -368,8 +368,9 @@ test('CLI: hub serve reloads on SIGHUP; token --admin, cert init/issue/revoke/li
     fs.writeFileSync(file, raw.replace(id, 'f'.repeat(12)));
     fs.utimesSync(file, s0.atime, s0.mtime);
     srv.kill('SIGHUP');
-    await until(async () => (await st()) === 401, 5000);
-    assert.match(log, /SIGHUP/);
+    await until(async () => (await st()) === 401, 15_000);
+    // The reload is visible over HTTP before its log line has necessarily come through the pipe.
+    await until(() => /SIGHUP/.test(log), 15_000);
   } finally {
     srv.kill('SIGTERM');
   }

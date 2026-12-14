@@ -125,7 +125,7 @@ while IFS= read -r line; do
 done
 `;
 
-test('workflow e2e: /workflow run → parallel topic nodes → join with send-mode outputs → gate button → done', { skip: !hasTmux && 'tmux not installed', timeout: 120_000 }, async () => {
+test('workflow e2e: /workflow run → parallel topic nodes → join with send-mode outputs → gate button → done', { skip: !hasTmux && 'tmux not installed', timeout: 180_000 }, async () => {
   const bin = path.join(home, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   const tsx = import.meta.resolve('tsx');
@@ -186,9 +186,13 @@ test('workflow e2e: /workflow run → parallel topic nodes → join with send-mo
     // Two forum topics, one per parallel node, both running at once.
     await until(() => calls.filter((c) => c.method === 'createForumTopic').length === 2, 20_000, 'topics');
     assert.deepEqual(calls.filter((c) => c.method === 'createForumTopic').map((c) => c.body.name).sort(), ['🧩 大綱 · article', '🧩 研究 · article']);
-    await until(() => node('research').status === 'running' && node('outline').status === 'running', 30_000, 'parallel nodes');
     // The join node gets both outputs (send-mode finals) and runs in the main chat.
-    await until(() => node('write').status === 'ok', 60_000, 'write');
+    await until(() => node('write').status === 'ok', 90_000, 'write');
+    // Both topic nodes ran at the same time (their run windows overlap). Checked from the recorded
+    // times, not by catching both "running" at one poll: a fast node may already be done by then.
+    const r = node('research');
+    const o = node('outline');
+    assert.ok(r.startedAt! < o.finishedAt! && o.startedAt! < r.finishedAt!, `not parallel: ${JSON.stringify([r.startedAt, r.finishedAt, o.startedAt, o.finishedAt])}`);
     assert.equal(node('research').output, 'findings TOPIC-ALPHA');
     assert.equal(node('outline').output, 'outline 1-2-3');
     assert.equal(node('write').output, 'article from [findings TOPIC-ALPHA] and [outline 1-2-3]');
@@ -202,14 +206,15 @@ test('workflow e2e: /workflow run → parallel topic nodes → join with send-mo
     push({ callback_query: { id: 'q1', from, chat_instance: 'x', data: kb[0].callback_data, message: { message_id: card.body.message_id ?? 1, date: 0, chat: group } } });
     await until(() => wf.engine.get(run.id).status !== 'running', 20_000, 'run end');
     assert.equal(wf.engine.get(run.id).status, 'ok');
-    assert.ok(calls.some((c) => c.method === 'answerCallbackQuery' && /已核准/.test(c.body.text)));
-    assert.ok(calls.some((c) => c.method === 'sendMessage' && c.body.text.includes('發布：article from [findings TOPIC-ALPHA]')));
+    await until(() => calls.some((c) => c.method === 'answerCallbackQuery' && /已核准/.test(c.body.text)), 20_000, 'gate toast');
+    await until(() => calls.some((c) => c.method === 'sendMessage' && c.body.text.includes('發布：article from [findings TOPIC-ALPHA]')), 20_000, 'published message');
     // Node cards in the topics, the board edited in place (same message id) to 完成.
     assert.ok(calls.some((c) => c.method === 'sendMessage' && c.body.message_thread_id && /節點 <code>research<\/code>/.test(c.body.text)));
     const boardId = wf.engine.get(run.id).statusMessageId;
-    const boardEdits = calls.filter((c) => c.method === 'editMessageText' && c.body.message_id === boardId);
-    assert.ok(boardEdits.length >= 3);
-    assert.match(boardEdits.at(-1)!.body.text, /完成/);
+    const boardEdit = (re: RegExp) => calls.some((c) => c.method === 'editMessageText' && c.body.message_id === boardId && re.test(c.body.text));
+    // The final board edit goes out after the run ends (an async Telegram call): wait for it.
+    await until(() => boardEdit(/完成/), 20_000, 'board edited to done');
+    assert.ok(calls.filter((c) => c.method === 'editMessageText' && c.body.message_id === boardId).length >= 3);
     // Persisted on disk.
     wf.engine.flush();
     const onDisk = JSON.parse(fs.readFileSync(path.join(home, 'workflow-runs', `${run.id}.json`), 'utf8'));

@@ -10,8 +10,8 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 
 - **回覆由 agent 自己送出（預設 `replyMode: "send"`）**：和 botmux 一樣，agent 用 `tgmux send --response-kind final` 交付答覆；tgmux 不寫 hook、不讀 transcript、不改 CLI 的設定檔。見下方「回覆方式」
 - **兩種執行模式**
-  - `stream`（預設）：`claude -p` 搭配 stream-json 常駐行程。結構化事件，不需要讀終端畫面。
-  - `tmux`：互動式 Claude 跑在 tmux 裡，可以 `tmux attach` 進去看真正的 TUI。輸出來自 Claude 的 transcript，回合邊界由 Claude 的 `SessionStart`、`Stop`、`Notification` hook 回報。
+  - `tmux`（預設，agent `claude`）：互動式 Claude 跑在 tmux 裡，可以 `tmux attach` 進去看真正的 TUI。預設的 `send` 模式從畫面判斷回合結束；`observe` 模式才讀 Claude 的 transcript，回合邊界由 `SessionStart`、`Stop`、`Notification` hook 回報。
+  - `stream`（agent `claude-headless`）：`claude -p` 搭配 stream-json 常駐行程。結構化事件，不需要讀終端畫面。
 - 私聊和 Forum 超級群的話題都支援，每個話題各自是獨立的會話
 - 串流回覆：文字即時更新，超過 4096 字自動分段；回覆上方有狀態列（狀態、agent、經過時間、目前的工具），下面是可展開的工具時間軸（✓／✗）和思考片段，結尾顯示用量
 - 終端截圖：tmux 型 agent 可以 `/screenshot` 拿一張彩色終端截圖，回合執行中預設每 10 秒貼一張新截圖、刪掉舊的，最新畫面永遠在最下面（對齊 botmux；`/display hidden` 關閉）
@@ -219,8 +219,8 @@ tgmux service uninstall
 
 和 botmux 的預設模式相同：使用者在 Telegram 看不到終端，agent 必須自己執行 `tgmux send` 送出答覆。tgmux **不入侵 CLI**：
 
-- 不寫任何 hook（不帶 `--settings`、不裝 agy 的全域 hook、不載入 OpenCode 外掛），不讀 transcript 或 CLI 的資料庫當作回覆，不改使用者或全域設定。
-- 只用 CLI 官方支援、只對這個行程有效的參數與環境變數：Claude 的 `--append-system-prompt`（路由規則）、`--plugin-dir`（tgmux 的技能，放在 `$TGMUX_HOME/plugins/claude`）、`--session-id`（tgmux 自己指定會話 id，重啟後用 `--resume` 接續，不需要 SessionStart hook）、`--allowedTools 'Bash(tgmux send:*)' …`、`CLAUDE_ENV_FILE`（指向 `$TGMUX_HOME/run/claude-env.sh`，讓 Claude 的 Bash 工具在登入 shell 重設 PATH 後仍找得到 `tgmux`）；agy 的 `AGY_CLI_OSC7501`（CLI 自己送出的狀態訊號）。
+- 不寫任何 hook（不用 `--settings` 掛 hook、不裝 agy 的全域 hook、不載入 OpenCode 外掛），不讀 transcript 或 CLI 的資料庫當作回覆，不改使用者或全域設定。
+- 只用 CLI 官方支援、只對這個行程有效的參數與環境變數：Claude 的 `--append-system-prompt`（路由規則）、`--plugin-dir`（tgmux 的技能，放在 `$TGMUX_HOME/plugins/claude`）、`--session-id`（tgmux 自己指定會話 id，重啟後用 `--resume` 接續，不需要 SessionStart hook）、`--allowedTools 'Bash(tgmux send:*)' …`、`CLAUDE_ENV_FILE`（指向 `$TGMUX_HOME/run/claude-env.sh`，讓 Claude 的 Bash 工具在登入 shell 重設 PATH 後仍找得到 `tgmux`）；agy 的 `AGY_CLI_OSC7501`（CLI 自己送出的狀態訊號）和 `--settings '{"permissions":{"allow":["command(tgmux send)", …]}}'`（agy 的 `--settings` 只對這次執行有效、不會存檔；沒有它的話 agy 每次跑 `tgmux send` 都會先問權限，`auto` 模式也一樣；允許清單是 `tgmux send|history|skill|bots`；agent 設 `"allowTgmux": false` 就不帶，或在 `args` 自己傳 `--settings`，tgmux 就改用你的）。
 
 **`tgmux send`**（完整說明：`tgmux skill show tgmux-send`）
 
@@ -249,7 +249,7 @@ tgmux send --response-kind final --buttons '套用|先不要' --mention-back '�
 2. 畫面上多了一行 `TGMUX_NOTHING_TO_SEND`（不是發給它的訊息，或已經用一般 send 完整答覆）→ 靜默結束，狀態卡移除。
 3. 兩者都沒有 → 貼一次提醒進 CLI，要它用 `tgmux send --response-kind final` 交付或輸出靜默標記；還是沒有 → 聊天室收到一則說明和一張終端截圖，回合結束。
 
-權限確認和選單（Claude 的「Do you want to proceed?」、AskUserQuestion 選單）從畫面偵測，Telegram 出現對應的數字按鈕，按下就送出按鍵。
+權限確認和選單（Claude 的「Do you want to proceed?」、AskUserQuestion 選單、agy 的核准對話框）從畫面偵測（agy 看它的 OSC 7501 `blocked` 狀態），Telegram 出現「🔐 <agent> 在等你確認：<要確認的內容>」、CLI 畫面和對應的數字按鈕，按下就送出按鍵。沒有編號的選單（agy）會在 Enter 按鈕上標出目前反白的選項。
 
 **無終端（協定）型 agent**（`claude-headless`、`codex`、`codex-headless`、ACP）：它們本來就是協定用戶端，不算入侵，工具與思考照樣從協定事件顯示在狀態卡上。回覆仍以 `tgmux send` 的 final 為準；agent 沒送時，用協定本身的最終文字當後備（頁尾標「協定最終輸出」），只有協定也沒有文字時才走上面的提醒／說明。
 
@@ -314,7 +314,8 @@ tgmux send --response-kind final --buttons '套用|先不要' --mention-back '�
 - `replyMode: "send"`（預設）不依賴 transcript，見「回覆方式 → 重啟」；以下是 `observe` 模式的行為。
 - daemon 收到 SIGTERM 時先把待送的編輯送出；進行中的回合（回覆訊息 id 或草稿 id、開始時間、Claude transcript 的位置）存在 `state.json`。
 - 重啟後，Claude tmux 會話接回同一則回覆（或同一個草稿），從回合開始的位置重讀 transcript（不漏也不重複），秒數從原本的開始時間算。daemon 停機期間 Claude 已經答完、Stop hook 送不到時，靠 transcript 的回合結束紀錄（`stop_hook_summary`／`turn_duration`）或畫面閒置判斷收尾。
-- codex（tmux）和畫面擷取型 TUI 目前無法重播停機期間的輸出：重啟後那則回覆會標成「已中斷」並說明 CLI 仍在背景執行，可用 `/screenshot` 查看。無終端型 agent 的行程會隨 daemon 結束，關機時回覆直接標成已中斷。
+- codex（tmux）和其他 tmux TUI 也會接回進行中的回合、沿用同一則回覆：Codex 用 `thread/resume` 回傳的 turn items 重播（回合還在跑就繼續收、已結束就照紀錄收尾）；agy／OpenCode 從回合起點重讀 transcript／資料庫；畫面擷取型 TUI 只收重新接上之後出現的新行。pane 已不在的回合標成「已中斷」。無終端型 agent 的行程會隨 daemon 結束，關機時回覆直接標成已中斷。
+- Codex 新對話的第一輪：這一輪完成前 Codex 沒有可接續的紀錄（rollout），重啟後 `thread/resume` 會失敗。如果 tmux 裡的 app-server 還在、而且還載著這個 thread，tgmux 會接回同一個 thread（只取中繼資料的 resume；不行就輪詢 `thread/read` 等回合結束再訂閱）；app-server 也不在時會開新對話，那則回覆以錯誤結束並說明原因，用 /retry 重送剛才的訊息。兩種回覆模式都適用。
 - `tgmux stop`／`tgmux restart` 遇到執行中的回合會先提示並等待（最多 60 秒），`--force` 不等；`tgmux status --json` 可以先查 `busy`。
 
 ## Rich Messages（`"streamMode": "rich"`）
@@ -952,3 +953,5 @@ npm run build && npm test
 ```
 
 QA 端對端測試（`test/e2e-*.test.ts`、`test/ext-e2e.test.ts`）在子行程裡啟動真的 daemon，接假的 Telegram Bot API、假的 Claude TUI 和隔離的 tmux server，檢查使用者在聊天室裡實際看到的內容（訊息、編輯、按鈕）。測試骨架在 `test/fixtures/e2e.ts`，包含在 `npm test` 裡。
+
+`node --test` 會平行跑多個測試檔，同一台機器上其他 checkout 也可能同時在跑測試，所以測試不共用固定資源：每個檔案有自己的 tmux server（`npm test` 預載的 `test/fixtures/isolate.ts` 在檔案沒有自訂時給每個行程 `tgmux-test-<pid>`；e2e 骨架用 `tgmux-qa-<名稱>-<pid>`）；埠由核心分配（`listen(0)`；daemon 的 dashboard 埠先挑空埠，萬一啟動前被佔走，骨架會換一個埠重啟 daemon）；等待一律用條件加上寬鬆但有限的上限，不用固定 sleep。不要加固定的 socket 名稱、固定埠，或對共用名稱 `tmux kill-server`。

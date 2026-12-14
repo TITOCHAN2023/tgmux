@@ -1,6 +1,7 @@
 /**
- * End to end through a real daemon (`node dist/cli.js start`): fake Bot API, a fake bash TUI agent on
- * an isolated tmux server (TGMUX_TMUX_SOCKET=tgmux-plg), a fake model upstream.
+ * End to end through a real daemon (`src/cli.ts start` under tsx, no build needed): fake Bot API, a
+ * fake bash TUI agent on an isolated tmux server (TGMUX_TMUX_SOCKET=tgmux-plg-<pid>), a fake model
+ * upstream.
  *
  *  - plugin installed + enabled with the CLI: auto host service, Telegram /plug_hi answered by it,
  *    command in the menu, plugin skill listed in the session prompt and readable from the session;
@@ -9,7 +10,7 @@
  *  - decisions: the agent runs `tgmux decide ask`, the card shows in the steward chat, the owner
  *    taps an option, the answer arrives in the session as a new message.
  *
- * Needs a fresh build (`npx tsc -p .`) and tmux.
+ * Needs tmux.
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -22,10 +23,11 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CLI = path.join(ROOT, 'dist', 'cli.js');
-const TMUX_SOCKET = 'tgmux-plg';
+const CLI = path.join(ROOT, 'src', 'cli.ts');
+const TSX = path.join(ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs');
+// Per process: node --test runs files in parallel, and other checkouts may run the suite at the same time.
+const TMUX_SOCKET = `tgmux-plg-${process.pid}`;
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
-const built = fs.existsSync(CLI) && fs.existsSync(path.join(ROOT, 'dist', 'ext-wiring.js'));
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-e2e-'));
 const home = path.join(base, 'home');
@@ -45,7 +47,8 @@ const env: NodeJS.ProcessEnv = {
   PATH: (process.env.PATH ?? '').split(':').filter((d) => d && !d.includes('.botmux')).join(':'),
 };
 
-const cli = (args: string[], input?: string) => execFileSync(process.execPath, [CLI, ...args], { env, input, encoding: 'utf8' });
+const NODE_ARGS = ['--import', TSX, CLI];
+const cli = (args: string[], input?: string) => execFileSync(process.execPath, [...NODE_ARGS, ...args], { env, input, encoding: 'utf8', timeout: 60_000 });
 
 async function freePort(): Promise<number> {
   const s = net.createServer();
@@ -127,6 +130,7 @@ after(async () => {
     });
   }
   spawnSync('tmux', ['-L', TMUX_SOCKET, 'kill-server']);
+  fs.rmSync(path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid?.()}`, TMUX_SOCKET), { force: true });
   tg?.closeAllConnections();
   tg?.close();
   up?.closeAllConnections();
@@ -136,7 +140,7 @@ after(async () => {
 // Absolute path: tmux gives panes the PATH of the tmux client, not the session env (see the routing block).
 const AGENT = `#!/usr/bin/env bash
 OUT=${JSON.stringify(out)}
-tgmux() { ${JSON.stringify(path.join(ROOT, 'bin', 'tgmux'))} "$@"; }
+tgmux() { ${JSON.stringify(process.execPath)} --import ${JSON.stringify(TSX)} ${JSON.stringify(CLI)} "$@"; }
 emit() { printf '\\033]7501;state=%s\\007' "$1"; }
 printf '\\033[?2004h'
 emit idle
@@ -185,8 +189,7 @@ const push = (u: any) => queue.push({ update_id: updateId++, ...u });
 const dm = (text: string) => push({ message: { message_id: ++msgId, date: Math.floor(Date.now() / 1000), chat: { id: 7, type: 'private' }, from: { id: 7, is_bot: false, first_name: 'Owner' }, text, ...(text.startsWith('/') ? { entities: [{ type: 'bot_command', offset: 0, length: text.split(' ')[0].length }] } : {}) } });
 const read = (f: string) => (fs.existsSync(path.join(out, f)) ? fs.readFileSync(path.join(out, f), 'utf8') : '');
 
-test('daemon: plugin command + service, plugin skill, model proxy usage, decision card round trip', { skip: !hasTmux || !built ? 'needs tmux and a build (npx tsc -p .)' : false, timeout: 120_000 }, async () => {
-  spawnSync('tmux', ['-L', TMUX_SOCKET, 'kill-server']);
+test('daemon: plugin command + service, plugin skill, model proxy usage, decision card round trip', { skip: !hasTmux ? 'needs tmux' : false, timeout: 240_000 }, async () => {
   const agentFile = path.join(base, 'agent.sh');
   fs.writeFileSync(agentFile, AGENT, { mode: 0o700 });
 
@@ -225,25 +228,27 @@ test('daemon: plugin command + service, plugin skill, model proxy usage, decisio
   assert.match(cli(['model-proxy', 'key', 'set', 'fakeant'], 'sk-e2e-key\n'), /已加密存入 proxy-fakeant/);
   assert.ok(!fs.readFileSync(path.join(home, 'secrets.json'), 'utf8').includes('sk-e2e-key'));
 
-  daemon = spawn(process.execPath, [CLI, 'start'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  daemon = spawn(process.execPath, [...NODE_ARGS, 'start'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   daemon.stdout!.on('data', (c) => (daemonLog += c));
   daemon.stderr!.on('data', (c) => (daemonLog += c));
   try {
+    // Started: polling and IPC (CLI calls below need the socket; the menu can be set before it listens).
+    await until(() => /telegram: polling/.test(daemonLog) && /ipc listening/.test(daemonLog), 60_000, 'daemon start');
     // menu carries the plugin command and /decisions
-    const menu = await until(() => calls.filter((c) => c.method === 'setMyCommands').map((c) => c.body.commands.map((x: any) => x.command)).find((l: string[]) => l.includes('plug_hi')), 20_000, 'menu');
+    const menu = await until(() => calls.filter((c) => c.method === 'setMyCommands').map((c) => c.body.commands.map((x: any) => x.command)).find((l: string[]) => l.includes('plug_hi')), 60_000, 'menu');
     assert.ok(menu.includes('decisions'));
     assert.match(cli(['plugin', 'service', 'status']), /e2e\s+running\s+auto/);
 
     // 1. plugin slash command → host service → reply (no session)
-    await until(() => fs.existsSync(path.join(home, 'plugins', 'home', 'e2e', 'env.json')), 10_000, 'service');
+    await until(() => fs.existsSync(path.join(home, 'plugins', 'home', 'e2e', 'env.json')), 30_000, 'service');
     const svcEnv: string[] = JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'home', 'e2e', 'env.json'), 'utf8'));
     assert.ok(svcEnv.includes('TGMUX_PLUGIN_TOKEN') && !svcEnv.includes('TGMUX_BOT_TOKEN') && !svcEnv.includes('TGMUX_MASTER_KEY'));
     dm('/plug_hi world');
-    await until(() => calls.find((c) => c.method === 'sendMessage' && /plugin says: world \(7\)/.test(c.body.text)), 15_000, 'plugin reply');
+    await until(() => calls.find((c) => c.method === 'sendMessage' && /plugin says: world \(7\)/.test(c.body.text)), 30_000, 'plugin reply');
 
     // 2. a turn that uses the model proxy and reads the plugin skill
     dm('PROXY please');
-    await until(() => read('proxy.json').includes('pong') && read('skill.txt'), 45_000, 'proxy call');
+    await until(() => read('proxy.json').includes('pong') && read('skill.txt'), 90_000, 'proxy call');
     const first = read('msg-1.txt');
     assert.match(first, /e2e\/e2e-skill：E2E helper/, 'plugin skills listed in the prompt');
     assert.match(first, /tgmux decide ask/, 'decision hint in the prompt');
@@ -256,9 +261,9 @@ test('daemon: plugin command + service, plugin skill, model proxy usage, decisio
     const usage = await until(() => {
       const recs = fs.existsSync(ledgerDir) ? fs.readdirSync(ledgerDir).flatMap((f) => fs.readFileSync(path.join(ledgerDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : [];
       return recs.find((r) => r.inputTokens === 21 && r.outputTokens === 4);
-    }, 10_000, 'ledger');
+    }, 30_000, 'ledger');
     assert.equal(usage.model, 'claude-e2e');
-    await until(() => calls.some((c) => /^(sendMessage|editMessageText)$/.test(c.method) && /ok 1\n\n<i>輸入 21 · 輸出 4<\/i>/.test(c.body.text)), 20_000, 'final 1 with the proxy usage in the footer');
+    await until(() => calls.some((c) => /^(sendMessage|editMessageText)$/.test(c.method) && /ok 1\n\n<i>輸入 21 · 輸出 4<\/i>/.test(c.body.text)), 60_000, 'final 1 with the proxy usage in the footer');
 
     // 3. decision: ask from the session → card with buttons in the steward chat → tap → answer in the session
     dm('DECIDE now');
@@ -268,27 +273,30 @@ test('daemon: plugin command + service, plugin skill, model proxy usage, decisio
       } catch {
         return undefined;
       }
-    }, 45_000, `decide ask (${read('ask.err')})`);
+    }, 90_000, `decide ask (${read('ask.err')})`);
     assert.equal(ask.success, true);
-    const card = await until(() => calls.find((c) => c.method === 'sendMessage' && /待你拍板/.test(c.body.text)), 10_000, 'card');
+    const card = await until(() => calls.find((c) => c.method === 'sendMessage' && /待你拍板/.test(c.body.text)), 30_000, 'card');
     assert.equal(card.body.chat_id, 7);
     const buttons = card.body.reply_markup.inline_keyboard.flat();
     const b = buttons.find((x: any) => x.callback_data === `dc:a:${ask.id}:1`);
     assert.ok(b, JSON.stringify(buttons));
-    await until(() => calls.some((c) => /^(sendMessage|editMessageText)$/.test(c.method) && /ok 2/.test(c.body.text)), 20_000, 'final 2');
+    await until(() => calls.some((c) => /^(sendMessage|editMessageText)$/.test(c.method) && /ok 2/.test(c.body.text)), 60_000, 'final 2');
     push({ callback_query: { id: 'cb1', chat_instance: 'x', from: { id: 7, is_bot: false, first_name: 'Owner' }, message: { message_id: 1, date: 0, chat: { id: 7, type: 'private' } }, data: b.callback_data } });
-    await until(() => calls.find((c) => c.method === 'answerCallbackQuery' && /已選 B/.test(c.body.text)), 10_000, 'callback');
-    const answer = await until(() => read('answer.txt'), 45_000, 'answer in session');
+    await until(() => calls.find((c) => c.method === 'answerCallbackQuery' && /已選 B/.test(c.body.text)), 30_000, 'callback');
+    const answer = await until(() => read('answer.txt'), 90_000, 'answer in session');
     assert.match(answer, new RegExp(`tgmux 決策回覆 #${ask.id}`));
     assert.match(answer, /決定：B — 先不要/);
-    await until(() => calls.find((c) => c.method === 'editMessageText' && /已拍板/.test(c.body.text) && /已交回會話/.test(c.body.text)), 10_000, 'card edited');
+    await until(() => calls.find((c) => c.method === 'editMessageText' && /已拍板/.test(c.body.text) && /已交回會話/.test(c.body.text)), 30_000, 'card edited');
   } catch (e) {
     console.error(daemonLog.slice(-4000));
     console.error(JSON.stringify(calls.filter((c) => !/getUpdates/.test(c.method)).map((c) => [c.method, c.body.text ?? c.body.commands?.length]), null, 0).slice(-3000));
     throw e;
   } finally {
-    daemon.kill('SIGTERM');
-    await new Promise((r) => daemon!.once('exit', r));
+    if (daemon.exitCode === null && daemon.signalCode === null) {
+      const exited = new Promise((r) => daemon!.once('exit', r));
+      daemon.kill('SIGTERM');
+      await exited;
+    }
   }
   // shutdown stopped the host service
   const listening = () => new Promise<boolean>((r) => net.connect(svcPort, '127.0.0.1').once('connect', function (this: net.Socket) { this.destroy(); r(true); }).once('error', () => r(false)));

@@ -37,29 +37,31 @@
 
 ## 回覆方式（對齊 botmux 的 `botmux send`）
 - ✅ `replyMode: "send"`（預設）：agent 用 `tgmux send --response-kind progress|final|auxiliary` 回覆；每輪一次 final、final 後拒絕 progress、排隊訊息自動切到下一輪；`--mention`／`--mention-back`／`--no-mention`（群組三選一）、`--images|--files|--videos`、`--buttons`、`--content-file`／heredoc；JSON 輸出與 stderr 下一步提示
-- ✅ 不入侵 CLI：無 hook、不讀 transcript、不改設定；Claude 用 `--append-system-prompt`（`<tgmux_routing>`）、`--plugin-dir`（四個技能）、`--session-id`、`--allowedTools`、`CLAUDE_ENV_FILE`；其他 CLI 在第一則訊息帶路由規則，`tgmux skill show`
+- ✅ 不入侵 CLI：無 hook、不讀 transcript、不改設定；Claude 用 `--append-system-prompt`（`<tgmux_routing>`）、`--plugin-dir`（四個技能）、`--session-id`、`--allowedTools`、`CLAUDE_ENV_FILE`；agy 用 `--settings '{"permissions":{"allow":["command(tgmux send)",…]}}'`（只對這個行程有效、不存檔，agy 的 `auto` 模式對 `tgmux send` 也會跳權限確認）；其他 CLI 在第一則訊息帶路由規則，`tgmux skill show`
 - ✅ 回合由畫面判斷（輸入框＋閒置＋無 busy 標記，agy 用 OSC 7501）；靜默標記 `TGMUX_NOTHING_TO_SEND`；沒有 final 時提醒一次 → 說明＋截圖；權限與選單從畫面偵測
 - ✅ 狀態卡承載 progress（私聊原生草稿），final 取代卡片成為留存的 rich／HTML 訊息（頁尾＋🔁／📸＋使用者按鈕）；send 狀態存進 `rec.turn.send`，重啟不依賴 transcript
 - ✅ 協定型 agent（claude-headless、codex、ACP）用協定最終文字當沒有 final 時的後備
 - ✅ `replyMode: "observe"`：保留舊的 transcript／hook 行為（標明會介入）
 - ✅（附註）`send` 模式下 Claude（tmux）／agy／其他 TUI 的用量：改由 model proxy 記（`modelProxy` + agent `options.modelProxy`，逐 agent 選用；agy 只有在它的模型走 Anthropic／OpenAI 相容端點時才算得到）；沒開時 `tgmux doctor` 和 `/usage` 會說明怎麼開。Codex tmux 在 send 模式仍由 app-server 協定回報用量
 - ✅ `observe` 對齊 botmux `replyDelivery: "transcript"`：回合結束時只留最後一則 assistant 訊息、最後一則是 `TGMUX_NOTHING_TO_SEND` 就不轉發（卡片註明「沒有要回覆的內容」）、回合中用 `tgmux send --response-kind final` 送過就不再轉發 transcript 文字；系統提示補上這兩條規則
-- ✅ codex-tmux 在 `send` 模式（CodexSendRunner）：保留 app-server + `codex --remote` 混合架構（thread id、/rename、/fork、工具事件、collab、用量走協定），輸入改打進 TUI 視窗、回合結束看畫面（`›` 輸入框、沒有 `esc to interrupt`，app-server 仍回報回合進行中時不結束），不用協定文字後備、靜默標記從畫面判斷；TUI 加 `--no-alt-screen`、`-c check_for_update_on_startup=false`。新 thread 在第一個回合完成前沒有 rollout，`codex resume --remote` 會失敗（0.163 實測），所以第一則訊息走協定 `turn/start`，回合結束後才開 TUI 視窗（observe 模式同樣延後開窗，修掉新會話 TUI 視窗直接死掉的問題）
-- 🚧 `send` 模式真模型實測（每個 CLI 一個極小回合，最便宜模型，環境清掉 BOTMUX_*／CLAUDECODE／CLAUDE_CODE_*）：見下方「實測紀錄」；其他 TUI（Cursor、Kimi、Copilot、Gemini）本機沒有
+- ✅ codex-tmux 在 `send` 模式（CodexSendRunner）：保留 app-server + `codex --remote` 混合架構（thread id、/rename、/fork、工具事件、collab、用量走協定），輸入改打進 TUI 視窗、回合結束看畫面（`›` 輸入框、沒有 `esc to interrupt`，app-server 仍回報回合進行中時不結束），不用協定文字後備、靜默標記從畫面判斷；TUI 加 `--no-alt-screen`、`-c check_for_update_on_startup=false`。新 thread 在第一個回合完成前沒有 rollout，`codex resume --remote` 會失敗（0.163 實測），所以第一則訊息走協定 `turn/start`，回合結束後才開 TUI 視窗（observe 模式同樣延後開窗，修掉新會話 TUI 視窗直接死掉的問題）。第一個回合進行中 daemon 重啟：`thread/resume` 因沒有 rollout 失敗時，若 tmux 裡的 app-server 還在且 `thread/loaded/list` 有這個 thread，就接回同一個 thread（先試只取中繼資料的 resume，不行就用 `thread/read` 輪詢狀態，回合結束、有了 rollout 再正式 resume 訂閱並開 TUI）；app-server 也不在時開新 thread，並把進行中的回合標成出錯、說明第一輪被中斷、請用 /retry（假 codex 測試涵蓋兩種情況，未用真 codex 重現）
+- 🚧 `send` 模式真模型實測（每個 CLI 一個極小回合，最便宜模型，環境清掉 BOTMUX_*／CLAUDECODE／CLAUDE_CODE_*）：見下方「實測紀錄」；其他 TUI（Cursor、Kimi、Copilot、Gemini、pi、CodeBuddy、Kiro、Qwen）本機沒有
 
 ### 實測紀錄（send 模式，2026-12-15）
 - codex 0.163.0（gpt-5.6-luna、low）：✅ 25 秒內收到 `tgmux send --response-kind final` 的答覆，卡片轉成 final；第一則走協定、回合結束後 TUI 視窗開啟。codex 自己的 workspace-write 沙箱第一次擋了 unix socket（EPERM），agent 自行重試成功；TUI 打字路徑只用假 TUI 測過（每個 CLI 只跑一個回合）
-- agy（gemini-4-hydrogen-low）：🚧 第一次實測發現既有 bug：plain 輸入用 `send-keys -l` 送以 `-` 開頭的行（路由規則的清單項）被 tmux 當成旗標，整則訊息送不出去；已修（`-l --`，adopt 一併修）。修好後 agy 收到訊息並執行 `tgmux send --response-kind final`，但 agy 自己對 `tgmux send` 跳出權限確認（`auto` 模式也會），tgmux 已把對話框轉成 🔐 按鈕；實測環境沒人按，所以沒有收到 final
+- agy（gemini-4-hydrogen-low）：🚧 第一次實測發現既有 bug：plain 輸入用 `send-keys -l` 送以 `-` 開頭的行（路由規則的清單項）被 tmux 當成旗標，整則訊息送不出去；已修（`-l --`，adopt 一併修）。修好後 agy 收到訊息並執行 `tgmux send --response-kind final`，但 agy 自己對 `tgmux send` 跳出權限確認（`auto` 模式也會）。已處理：啟動時帶 `--settings` 的 `permissions.allow`（`command(tgmux send|history|skill|bots)`，只對這個行程有效）；agy 1.5.30 實測接受這個設定、`/permissions` 看得到這些規則、`settings.json` 沒有被改。尚未用真模型再跑一輪確認不再跳確認；仍跳出的對話框（其他指令）照舊轉成 🔐 按鈕，標題寫明哪個 agent 在等什麼，沒有編號的選單 Enter 鍵標出目前反白的選項
 - OpenCode 1.19.4（opencode/deepseek-v4.1-flash-free）：✅ 43 秒內收到 final（`tgmux send`），之後模型輸出 `TGMUX_NOTHING_TO_SEND`，卡片轉成 final、沒有重複訊息
 
 ## CLI 接入（tmux 優先）
-- ✅ Claude Code：tmux TUI，用 hooks 和 transcript 取得輸出
+- ✅ Claude Code：tmux TUI；`send` 模式（預設）不用 hook，`observe` 模式用 hooks 和 transcript 取得輸出
 - ✅ Codex：app-server 走 unix socket，tmux 裡跑 `codex --remote` 當 TUI
-- ✅ Antigravity：tmux TUI，OSC 7501 判斷狀態、transcript 取得輸出
+- ✅ Antigravity：tmux TUI，OSC 7501 判斷狀態；`observe` 模式從 transcript 取得輸出；`--settings` 的 allow 規則讓 tgmux 自己的指令免確認
 - ✅ 通用 TUI：閒置偵測加畫面差異（OpenCode 等）
 - ✅ headless：Claude stream-json、Codex app-server stdio、ACP（agy、opencode、gemini、qoder）
 - ✅ OpenCode 改用 SQLite bridge 讀輸出和用量（經 `sqlite3` 或 `python3`，都沒有時退回畫面差異）
 - 🚧 Cursor、Kimi、Copilot、Gemini 的 TUI profile 已加，未實測（本機沒有可用的 CLI）
+- 🚧 額外 TUI profile（`"driver": "tui"` + `options.profile`）：`grok` 在 tmux 跑過一輪短對話；`pi`、`codebuddy`、`kiro`、`qwen` 已加，未實測（本機沒有安裝）
+- ✅ `/agent <id>` 切換 agent；`tgmux upgrade [--check] [--dry-run]` 更新 tgmux
 - ✅ Ask 轉發：Claude tmux（PreToolUse hook）、Claude stream-json（can_use_tool）、Codex（item/tool/requestUserInput）、agy（全域 hooks.json，需 `tgmux agy-hook install`）
 - ✅ Claude 的 PermissionRequest hook 轉成「允許／一律允許（本會話）／拒絕」按鈕（2.1.346 實測 allow／deny／session 規則）；Notification + 畫面選項保留為後備
 - 🚧 Ask 轉發：OpenCode 用每會話外掛（`OPENCODE_CONFIG_CONTENT`，不動全域設定）；外掛載入已確認，真模型提問流程未跑通（模型 API 當時失敗）
@@ -129,6 +131,22 @@
 - ✅ 多 bot：跨機器 bot 名冊（hub `/v1/bots`，`tgmux bots` 列出其他機器，自我回報）、`/context-sharing on|off|default` 聊天室層級開關、編輯過的訊息以新版本取代
 - ⬜ 撤回（刪除）訊息從近況與紀錄中移除：Telegram Bot API 不送刪除事件，做不到（已寫進 README／SECURITY.md）
 - ⬜ 引用訊息：quote 的部分引用只取文字；引用的是很舊或 bot 看不到的訊息時，Telegram 仍會附上內容，但附件可能已過期無法下載
+
+## 擴充與整合
+- ✅ 整合（feat/integrations，見 docs/integrations-api.md）：事件匯流排＋hooks（`$TGMUX_HOME/hooks.json`，指令或 HTTP；`prompt.submit`、`chat.bot_added` 可同步攔截）；Trigger API（`tgmux api token add`、`POST /api/trigger`，同步／非同步、冪等鍵）；Webhook（`tgmux webhook add`，令牌或 HMAC、防重放、呼叫紀錄）；無聊天室會話（`tgmux session start|send|wait|bind|publish`）、`tgmux serve --api-only`；`recovery`（暫時性錯誤續跑、換備援 agent）與 `resources` 限制
+- ✅ 語音：語音訊息轉文字、`/tts` 念上一則回覆的摘要；引擎可接 OpenAI 相容服務、whisper.cpp、edge-tts、piper 或自訂指令（測試用假引擎，未記錄真引擎實測）
+- ✅ `/adopt` 接入本機 tmux 裡已在跑的 CLI 或最近的 Claude／Codex 對話，`/detach` 斷開（不動原 pane；沙箱 agent 不能用）
+- ✅ Skills 與提示詞：`tgmux skills add|list|update|rm|show`、`tgmux prompt set|show|reset|history|rollback|export|import`，後台「自訂」頁可改、有快照可回滾
+- ✅ 插件（feat/plugins，見 docs/plugins-api.md）：`tgmux plugin install|list|info|enable|disable|remove|service|skill`，加斜線指令、技能、MCP server 與受監管的常駐服務，依 bot 啟用；後台「插件」頁
+- ✅ 模型代理：`modelProxy` + agent `options.modelProxy` 逐 agent 選用，每會話各自的 token、上游自動切換、金鑰加密存放（`tgmux model-proxy key set`、`status`），用量與預算記進帳本；後台「模型代理」頁
+- ✅ 決策看板＋steward：`tgmux decide ask|list|cancel|answer`，附選項按鈕的卡片送到 steward 聊天室、答案回到原會話（已關閉的會話會被恢復）；`/decisions`、後台「決策看板」頁
+- ✅ 聊天功能（feat/chat，見 docs/chat-api.md）：`/grant`／`/revoke` 與封鎖使用者、`/mention_mode`、`/oncall`、`/role`（版本與回滾）、`/model`／`/effort` 選單、`/repo`、`/relay`／`/quote`、`/assistant`（`assistantMode`）、專案模式（`/project`、`tgmux dispatch|report`、專案卡）、白板（`tgmux whiteboard`）、回覆回饋按鈕；後台「群組」頁的每聊天設定
+- ✅ 介面語言（feat/i18n）：英文與繁體中文，`/lang en|zh-TW|auto|reset`、`locale`／`bots[].locale`（聊天 > bot > 全域）；全新安裝預設英文、既有設定沒寫 `locale` 維持繁體中文；CLI、後台、agent 路由提示跟著切換
+- ✅ 管理後台第二輪（feat/dashboard2，見 docs/dashboard-api.md）：route registry、設定寫入（`/api/settings/patch`，原子寫入、版本衝突 409）、Telegram Mini App 登入（`/dash`，需 https 的 `dashboard.publicUrl`；owner／admin／viewer 角色）、會話看板、bot 設定、工作台、群組、監控、角色／skills／洞察、主機終端、總覽；Mini App 登入未記錄在真 Telegram 上的實測
+
+## 測試
+- ✅ 端對端測試（`test/e2e-*.test.ts`、`test/ext-e2e.test.ts`）：真 daemon（`src/cli.ts`，用 tsx 跑原始碼，不需要先 build）＋假 Bot API＋假 CLI＋隔離的 tmux server，檢查使用者在聊天室看到的內容
+- ✅ 高負載下的穩定性：不共用固定資源（每個行程自己的 tmux server，`test/fixtures/isolate.ts` 預載；ext-e2e／runners2 不再用固定的 `tgmux-plg`／`tgmux-r2`，也不再對共用名稱 kill-server）；dashboard 埠改由核心挑空埠、等到「dashboard listening」才算啟動，被搶走時換埠重啟（原本 20000–40000 隨機埠落在本機的臨時埠範圍內，偶爾綁不到，dashboard／trigger／webhook／SIGTERM 幾個測試就一起失敗）；固定 sleep 換成條件等待（回合寫進 state.json、hub SIGHUP 的日誌行、workflow 用節點起訖時間判斷並行並等看板最後一次編輯送出、ext-e2e 等 daemon 的 IPC 開始監聽才呼叫 CLI，原本選單設好時 socket 可能還沒建立；runners2 的假 codex 子 agent 改由測試通知才結束，不再賭 1.5 秒內畫面先判定回合結束）；關機時間只對照 daemon 的 8 秒看門狗（exit code 0），不用固定毫秒數。`npm test` 連跑 5 次、CPU 半數核心滿載下 2 次全綠
 
 ## 已完成（摘要）
 - 管理後台（subagent B）：Web Dashboard（會話、中斷／關閉、設定遮蔽、agents 檢查、日誌）、Web 終端（唯讀／可寫、每會話簽發會過期的連結、`/term`、共用擷取迴圈與逐列差異）、登入（token＋cookie、CSRF、同源、輪換）、「已關閉」分頁一鍵恢復

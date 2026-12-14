@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { createHubServer } from '../src/hub/server.ts';
-import { E2E, waitFor } from './fixtures/e2e.ts';
+import { E2E, freePort, waitFor } from './fixtures/e2e.ts';
 
 const a = new E2E('hubA');
 const b = new E2E('hubB');
@@ -38,7 +38,7 @@ test('primary / standby: one poller per bot, takeover when the primary stops', a
   b.tg = a.tg;
   b.bot = a.bot;
   const cfg = JSON.parse(fs.readFileSync(path.join(a.home, 'config.json'), 'utf8'));
-  fs.writeFileSync(path.join(b.home, 'config.json'), JSON.stringify({ ...cfg, defaultCwd: b.work, dashboard: { host: '127.0.0.1', port: a.dashPort + 1 }, ...hubCfg('box-b') }), { mode: 0o600 });
+  b.useConfig({ ...cfg, defaultCwd: b.work, dashboard: { host: '127.0.0.1', port: await freePort() }, ...hubCfg('box-b') });
   (b as any).opts = { env: { TGMUX_HUB_TOKEN: token } };
   const started = b.spawn(); // resolves once b polls
   await waitFor(() => /telegram: standby \(bot 111111 is polled by box-a/.test(b.out), 20000, 'standby logged');

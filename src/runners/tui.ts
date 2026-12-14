@@ -276,7 +276,7 @@ export class TuiRunner implements Runner {
       if (this.turn === 'idle' && !this.ready) return; // startup dialogs are handled by waitStartup
       if (!this.prompted) {
         this.prompted = true;
-        this.ev.prompt?.(msg || `${f.kind ?? 'input'} required`);
+        this.ev.prompt?.(msg || blockedText(f.kind));
       }
     } else if (state === 'done' || state === 'error' || state === 'idle') {
       if (!this.ready && state === 'idle') this.ready = true;
@@ -632,6 +632,22 @@ export const agyTranscript: TranscriptBridge = {
   },
 };
 
+/**
+ * tgmux commands agy may run without asking (its own approval dialog asks even in `auto` mode).
+ * agy rules prefix-match the binary and subcommand: `command(tgmux send)` covers any `tgmux send …`.
+ */
+export const AGY_ALLOWED = ['command(tgmux send)', 'command(tgmux history)', 'command(tgmux skill)', 'command(tgmux bots)'];
+
+/**
+ * `agy --settings <json>`: settings for this process only, never saved (agy --help). Only an allow
+ * list for tgmux's own commands; nothing is written to ~/.gemini. Left out when the agent's own args
+ * already pass --settings (agy takes one), or with agent option `allowTgmux: false`.
+ */
+export function agySettingsArgs(o: RunnerOptions): string[] {
+  if (o.agentOptions.allowTgmux === false || agentArgs(o).some((a) => a === '--settings' || a.startsWith('--settings='))) return [];
+  return ['--settings', JSON.stringify({ permissions: { allow: AGY_ALLOWED } })];
+}
+
 export function agyProfile(): TuiProfile {
   return {
     argv: (o) => [
@@ -639,6 +655,7 @@ export function agyProfile(): TuiProfile {
       ...(o.resumeId ? ['--conversation', o.resumeId] : []),
       ...(o.agentOptions.model ? ['--model', String(o.agentOptions.model)] : []),
       ...(o.agentOptions.mode ? ['--mode', String(o.agentOptions.mode)] : []),
+      ...agySettingsArgs(o),
       ...agentArgs(o),
     ],
     env: { AGY_CLI_OSC7501: 'on', AGY_CLI_OSC7501_MESSAGES: 'brief' },
@@ -753,4 +770,11 @@ const PROFILES: Record<string, () => TuiProfile> = {
 /** Profile by name (agent option `profile`); unknown names get the generic profile. */
 export function tuiProfile(name: string | undefined): TuiProfile {
   return (PROFILES[name ?? 'generic'] ?? genericProfile)();
+}
+
+/** OSC 7501 `blocked` without a message: what the CLI waits for, by kind. */
+function blockedText(kind: string | undefined): string {
+  if (kind === 'permission') return t('core.runners.tui.blockedPermission');
+  if (kind === 'question') return t('core.runners.tui.blockedQuestion');
+  return t('core.runners.tui.blockedInput');
 }
