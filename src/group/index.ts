@@ -1,13 +1,19 @@
 /** Daemon wiring for /g (src/cli.ts calls makeGroupService). */
+import path from 'node:path';
 import type { BotSpec } from '../bots.js';
 import { paths, secrets, type Config } from '../config.js';
 import type { Manager } from '../manager.js';
+import { RoleStore } from '../roles/store.js';
 import { updateConfigFile } from '../pairing.js';
-import type { Store } from '../store.js';
+import { audit } from '../audit.js';
+import type { ChatFeatures } from '../chatcmd/features.js';
+import type { HistoryEvent, HistoryQuery } from '../history/types.js';
+import { botOf, type Store } from '../store.js';
 import type { Transport } from '../transport.js';
 import type { GroupBotApi, GroupBotRuntime } from './backends.js';
 import { GramUserClient, loadUserSession, type UserClient } from './mtproto.js';
-import { GroupService } from './service.js';
+import { registerGroupRoutes } from './dashboard.js';
+import { GroupService, type GroupExtras } from './service.js';
 import { GroupStore } from './state.js';
 
 export { groupCmd } from './cli.js';
@@ -20,6 +26,8 @@ export interface GroupWiring {
   router: Transport;
   canPost: (bot: string, chatId: number) => Promise<boolean | undefined>;
   tz?: string;
+  /** false: no dashboard routes (tests, console tools). */
+  dashboard?: boolean;
 }
 
 export function makeGroupService(w: GroupWiring): GroupService & { registerBot(name: string, info: { id?: number; username?: string; api?: unknown }): void } {
@@ -56,9 +64,58 @@ export function makeGroupService(w: GroupWiring): GroupService & { registerBot(n
       }),
     tz: w.tz,
   });
+  // Dashboard "create group" page. Profiles are read from the same directory the chat features use.
+  if (w.dashboard !== false) registerGroupRoutes(svc, w.cfg, () => new RoleStore(path.join(paths.home, 'roles')).profiles());
   return Object.assign(svc, {
     registerBot(name: string, info: { id?: number; username?: string; api?: unknown }) {
       bots.set(name, { name, id: info.id, username: info.username, api: info.api as GroupBotApi | undefined });
     },
   });
+}
+
+/** The pieces of other features GroupExtras needs (chat features, sessions, history). */
+export interface GroupExtrasDeps {
+  chat: Pick<ChatFeatures, 'roles' | 'projects' | 'renderCard'>;
+  store: Pick<Store, 'listForChat' | 'setChatSettings'>;
+  manager: Pick<Manager, 'closeById'>;
+  history?: (q: HistoryQuery) => Promise<HistoryEvent[]>;
+}
+
+/** GroupExtras backed by the daemon's roles, project cards, sessions and history. */
+export function groupExtras(d: GroupExtrasDeps): GroupExtras {
+  return {
+    roleProfileExists: (name) => !!d.chat.roles.profile(name),
+    applyRoleProfile: (bot, chatId, name, by) => {
+      const text = d.chat.roles.profile(name)?.[bot];
+      if (!text) return 'none';
+      d.chat.roles.set(bot, chatId, text, { mode: 'replace', by: String(by) });
+      audit('role.profile_apply', { bot, chatId, profile: name, by, via: 'g' });
+      return 'applied';
+    },
+    projectCard: async (dest, o) => {
+      const p = d.chat.projects.init(dest.chatId, { title: o.title, goal: o.goal, controller: { bot: botOf(dest), ...(dest.threadId ? { threadId: dest.threadId } : {}) } });
+      d.store.setChatSettings(dest.chatId, { projectMode: true }, botOf(dest));
+      await d.chat.renderCard(p);
+    },
+    participants: async (chatId, threadId) => {
+      if (!d.history) return [];
+      const evs = await d.history({ chatId, ...(threadId ? { threadId } : {}), limit: 1000 });
+      const out: number[] = [];
+      for (const e of [...evs].sort((a, b) => b.ts - a.ts)) {
+        const id = e.sender.id;
+        if (e.direction === 'in' && id && !e.sender.isBot && !out.includes(id)) out.push(id);
+      }
+      return out;
+    },
+    closeSessions: async (chatId, threadId, bots, reason) => {
+      let n = 0;
+      for (const bot of new Set(bots)) {
+        for (const r of d.store.listForChat(chatId, bot)) {
+          if (r.status !== 'active' || (threadId !== undefined && r.target.threadId !== threadId)) continue;
+          if (await d.manager.closeById(r.id, reason).catch(() => false)) n++;
+        }
+      }
+      return n;
+    },
+  };
 }

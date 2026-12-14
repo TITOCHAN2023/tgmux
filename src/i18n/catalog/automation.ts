@@ -289,7 +289,7 @@ tgmux schedule done <id|self> [--note "結果說明"]      (--until-done 任務�
   'automation.group.cfg.agents': 'groupCreation.agents 必須是 bot 名稱陣列',
   'automation.group.cfg.autoStart': 'groupCreation.autoStart 必須是 true 或 false',
   'automation.group.cfg.dir': 'groupCreation.dir 必須是路徑',
-  'automation.group.cfg.backend': 'groupCreation.backend 必須是 topic、mtproto 或 auto',
+  'automation.group.cfg.backend': 'groupCreation.backend 必須是 topic、request_chat、mtproto 或 auto',
   'automation.group.cfg.replyMode': 'groupCreation.privateReplyMode 必須是 chat、topic 或 group',
   // ---- src/group/backends.ts
   'automation.group.noWorkspaceHelp': `這裡不能開話題，也還沒設定 /g 工作區。Telegram bot 不能自己建群，tgmux 預設用「Forum 超級群組裡的話題」當作一個需求的專屬空間：
@@ -340,7 +340,7 @@ Telegram bot 不能自己建群組。登入你自己的 Telegram 帳號後，/g 
   'automation.group.cli.inputClosed': '輸入已結束',
   'automation.group.cli.gramjs': 'gramjs：{status}',
   // ---- src/group/mtproto.ts
-  'automation.group.mt.noGramjs': '找不到 gramjs（npm 套件 telegram）：在 tgmux 目錄執行 npm install telegram（{error}）',
+  'automation.group.mt.noGramjs': '找不到 MTProto 函式庫：在 tgmux 目錄執行 npm install teleproto（維護中的 gramjs 分支；舊的 telegram 套件也可以）（{error}）',
   'automation.group.mt.floodSecs': 'Telegram 限流（flood wait），請 {n} 秒後再試',
   'automation.group.mt.flood': 'Telegram 限流（flood wait），請 一段時間 秒後再試',
   'automation.group.mt.sessionGone': '帳號登入已失效：在主機上執行 tgmux group login 重新登入',
@@ -382,7 +382,7 @@ Telegram bot 不能自己建群組。登入你自己的 Telegram 帳號後，/g 
   'automation.group.doctor.wsOk': '「{title}」（話題已開、bot 可管理話題）',
   'automation.group.doctor.gramjs': '/g 真群組（gramjs）',
   'automation.group.cli.notInstalledShort': '未安裝',
-  'automation.group.doctor.gramjsHint': '在 tgmux 目錄執行 npm install telegram',
+  'automation.group.doctor.gramjsHint': '在 tgmux 目錄執行 npm install teleproto（或舊的 telegram）',
   'automation.group.doctor.account': '/g 真群組帳號',
   'automation.group.doctor.loggedIn': '已登入（後端 {backend}）',
   'automation.group.doctor.notLoggedIn': '未登入',
@@ -405,8 +405,14 @@ Telegram bot 不能自己建群組。登入你自己的 Telegram 帳號後，/g 
   --no-agents       不帶預設的 bot
   --dir <路徑>      綁定工作目錄
   --branch <分支>   從 --dir（或目前目錄）的倉庫建 git worktree 並綁定
-  --topic / --real  這次用話題／真群組（需 tgmux group login）
+  --space topic|group|real  這次用話題／自己建的群組（Telegram 選群選單，不用登入）／真群組（需 tgmux group login）
+  --topic / --real  同 --space topic／--space real
   --color <顏色>    話題圖示顏色：blue yellow purple green pink red
+  --tag <標籤>      顏色名稱或 emoji：話題圖示；其他文字：名稱前綴 [標籤]
+  --no-tag          不用預設標籤
+  --avatar name|<圖片路徑>|<emoji>|off  群組頭像（名稱縮寫或圖片）；話題只支援 emoji 圖示
+  --card / --no-card  在新空間釘選一張專案進度卡
+  --role-profile <名稱>  新群組的 bot 套用這組 /role profile
   --                之後的內容都算名稱／任務`,
   'automation.group.usage.t': `用法：/t [標題]（換行後寫任務就直接開工）
   /tw [標題] 同上，但先從目前目錄的倉庫建一個 git worktree（--branch 指定分支）
@@ -474,6 +480,60 @@ Telegram bot 不能自己建群組。登入你自己的 Telegram 帳號後，/g 
   'automation.group.start.message': '訊息：{id}',
   'automation.group.start.topic': '話題：{id}',
   'automation.group.start.quoted': '引用：{id}（已轉發到這裡）',
+  // ---- round 2: request_chat backend, --tag / --avatar / --card / --role-profile, /dismiss, /invite all, dashboard form
+  'automation.group.args.badSpace': '--space 只能是 topic、group 或 real',
+  'automation.group.args.tagLong': '--tag 最多 60 個字',
+  'automation.group.args.badProfile': '--role-profile 名稱只能用英數和 . _ -（最多 64 個字）',
+  'automation.group.cfg.string': 'groupCreation.{field} 必須是非空字串',
+  'automation.group.cfg.card': 'groupCreation.card 必須是 true 或 false',
+  'automation.group.avatar.badFile': '--avatar 圖片必須是 10 MB 以內的 .jpg 或 .png 檔：{path}',
+  'automation.group.avatar.noFile': '找不到 --avatar 圖片：{path}',
+  'automation.group.avatar.noIcon': '話題圖示裡沒有 {emoji}，用預設圖示（Telegram 只開放一組固定的話題圖示）',
+  'automation.group.avatar.topicEmojiOnly': '話題不能設圖片頭像，只能用 emoji 圖示（--avatar 🔥）',
+  'automation.group.avatar.chatNeedsImage': '群組頭像要用 --avatar name 或一個圖片路徑',
+  'automation.group.avatar.noCanvas': '主機沒有安裝 @napi-rs/canvas，無法產生名稱頭像（改用圖片路徑，或安裝它）',
+  'automation.group.avatar.failed': '設定頭像失敗：{error}',
+  'automation.group.card.unavailable': '這個 daemon 沒有專案卡功能，--card 略過',
+  'automation.group.card.failed': '專案卡建立失敗：{error}',
+  'automation.group.g.noProfile': '找不到角色配置集「{name}」（/role profile list 可查）',
+  'automation.group.g.profileTopic': '--role-profile 只用在真群組：角色是整個聊天室共用的，套在話題會影響整個工作區',
+  'automation.group.g.profileUnavailable': '這個 daemon 沒有角色功能，--role-profile 略過',
+  'automation.group.g.profileNoEntry': '角色配置集「{name}」沒有 {bot} 的條目，它沿用預設角色',
+  'automation.group.rc.button': '➕ 建立或選擇群組',
+  'automation.group.rc.cancel': '✖️ 取消建群',
+  'automation.group.rc.placeholder': '點下方按鈕建立新群組',
+  'automation.group.rc.prompt': '🧵 <b>{name}</b>\n點下方「➕ 建立或選擇群組」：在 Telegram 的選單裡選「建立新群組」（或選一個你自己的群組），我會以管理員身分加入，整個群組就是一個獨立的 CLI 會話。',
+  'automation.group.rc.unnamed': '新的專屬群組',
+  'automation.group.rc.checkDm': '📩 請到和 {bot} 的私聊，用下方按鈕建立群組（Telegram 的選群選單只能在私聊裡用）。',
+  'automation.group.rc.dmFailed': '無法私訊你：請先私聊 {bot} 按「開始」，再傳一次 /g（{error}）',
+  'automation.group.rc.cancelled': '已取消建群。',
+  'automation.group.rc.expired': '這個建群按鈕已失效（已用過、已取消或超過一天）。再傳一次 /g。',
+  'automation.group.rc.done': '✅ 群組已綁定，回執發在你下 /g 的地方。',
+  'automation.group.rc.noAccess': '我看不到這個群組，請確認我已經被加進去：{error}',
+  'automation.group.rc.notGroup': '請選一個群組（不是頻道）。',
+  'automation.group.rc.notAdmin': '我在這個群組不是管理員：請在選單裡保留管理員權限，或到群組設定把我設為管理員後再傳一次 /g。',
+  'automation.group.rc.alreadyBound': '群組「{title}」已經是一個 /g 空間了。',
+  'automation.group.rc.renameFailed': '群組改名失敗：{error}',
+  'automation.group.rc.linkFailed': '無法產生邀請連結：{error}',
+  'automation.group.rc.addBots': '🤖 Bot 不能自己拉其他 bot 入群，點這些連結把它們加進來：{links}',
+  'automation.group.dismiss.notCreator': '只有建立這個空間的人或管理者可以這樣做。',
+  'automation.group.dismiss.cannotDelete': '只有用真群組模式（tgmux group login）建的群組能用 /dismiss delete 刪除；其他群組請在群組設定裡刪除。',
+  'automation.group.dismiss.needLogin': '刪除群組需要主機上的 tgmux group login（建群的帳號）。',
+  'automation.group.dismiss.topicDone': '🧹 已解散這個話題：關閉 {n} 個會話，話題已關閉（訊息保留）。',
+  'automation.group.dismiss.chatDone': '🧹 已解散：關閉 {n} 個會話，這個 daemon 的 bot 會退出群組。{hint}',
+  'automation.group.dismiss.hintDelete': '\n想連群組一起刪掉，下次用 /dismiss delete（用建群的帳號刪除）。',
+  'automation.group.dismiss.hintManual': '\nTelegram 不讓 bot 刪除群組：要刪除請在群組設定裡操作。',
+  'automation.group.dismiss.deleting': '🧹 已關閉 {n} 個會話，正在用建群的帳號刪除群組…',
+  'automation.group.dismiss.deleteFailed': '刪除群組失敗：{error}。改為讓 bot 退出群組。',
+  'automation.group.invite.notSpace': '/invite all 只用在 /g 建立的話題或群組裡。',
+  'automation.group.invite.noLink': '這個空間沒有可分享的連結（私聊話題無法邀請別人）。',
+  'automation.group.invite.noOrigin': '這個空間是從私聊建立的，沒有原群組成員可以邀請。連結：{link}',
+  'automation.group.invite.dm': '👋 邀請你加入 /g 空間「<b>{title}</b>」：{link}',
+  'automation.group.invite.dmJoin': '先加入工作區群組：{link}',
+  'automation.group.invite.done': '📨 已私訊 {sent} 人邀請連結；{failed} 人沒收到（還沒私聊過這個 bot）。連結：{link}',
+  'automation.group.form.bad': '欄位不正確：{field}',
+  'automation.group.form.noBot': '沒有可用的 bot',
+  'automation.group.form.noUser': '找不到要接收回執的 Telegram 使用者：請用 Mini App 登入，或在設定裡加一位管理者。',
 } satisfies Record<string, string>;
 
 export const en: Record<keyof typeof zhTW, string> = {
@@ -764,7 +824,7 @@ tgmux schedule done <id|self> [--note "result"]        (mark an --until-done tas
   'automation.group.cfg.agents': 'groupCreation.agents must be an array of bot names',
   'automation.group.cfg.autoStart': 'groupCreation.autoStart must be true or false',
   'automation.group.cfg.dir': 'groupCreation.dir must be a path',
-  'automation.group.cfg.backend': 'groupCreation.backend must be topic, mtproto or auto',
+  'automation.group.cfg.backend': 'groupCreation.backend must be topic, request_chat, mtproto or auto',
   'automation.group.cfg.replyMode': 'groupCreation.privateReplyMode must be chat, topic or group',
   // ---- src/group/backends.ts
   'automation.group.noWorkspaceHelp': `Topics can't be opened here, and no /g workspace is set up yet. Telegram bots can't create groups, so by default tgmux uses "a topic in a forum supergroup" as the dedicated space for one request:
@@ -815,7 +875,7 @@ Risk: this session has full access to your account; Telegram rate-limits group c
   'automation.group.cli.inputClosed': 'input closed',
   'automation.group.cli.gramjs': 'gramjs: {status}',
   // ---- src/group/mtproto.ts
-  'automation.group.mt.noGramjs': 'gramjs (npm package telegram) not found: run npm install telegram in the tgmux directory ({error})',
+  'automation.group.mt.noGramjs': 'No MTProto library found: run npm install teleproto in the tgmux directory (the maintained gramjs fork; the older telegram package also works) ({error})',
   'automation.group.mt.floodSecs': 'Telegram rate limit (flood wait): try again in {n, plural, one {# second} other {# seconds}}',
   'automation.group.mt.flood': 'Telegram rate limit (flood wait): try again later',
   'automation.group.mt.sessionGone': 'The account login is no longer valid: run tgmux group login on the host to log in again',
@@ -857,7 +917,7 @@ This is optional: you can send /g directly in a forum group, or use topics in a 
   'automation.group.doctor.wsOk': '"{title}" (Topics on, bot can manage topics)',
   'automation.group.doctor.gramjs': '/g real groups (gramjs)',
   'automation.group.cli.notInstalledShort': 'not installed',
-  'automation.group.doctor.gramjsHint': 'Run npm install telegram in the tgmux directory',
+  'automation.group.doctor.gramjsHint': 'Run npm install teleproto (or the older telegram) in the tgmux directory',
   'automation.group.doctor.account': '/g real-group account',
   'automation.group.doctor.loggedIn': 'logged in (backend {backend})',
   'automation.group.doctor.notLoggedIn': 'not logged in',
@@ -880,8 +940,14 @@ This is optional: you can send /g directly in a forum group, or use topics in a 
   --no-agents       don't bring the default bots
   --dir <path>      bind a working directory
   --branch <branch> create a git worktree from the repo in --dir (or the current directory) and bind it
-  --topic / --real  use a topic / a real group this time (real groups need tgmux group login)
+  --space topic|group|real  use a topic / a group you create (Telegram's chat picker, no login) / a real group (needs tgmux group login) this time
+  --topic / --real  same as --space topic / --space real
   --color <color>   topic icon color: blue yellow purple green pink red
+  --tag <tag>       a color name or emoji: the topic icon; other text: a name prefix [tag]
+  --no-tag          drop the default tag
+  --avatar name|<image path>|<emoji>|off  group photo (initials of the name, or an image); topics take an emoji icon only
+  --card / --no-card  pin a project progress card in the new space
+  --role-profile <name>  the bots of the new group apply this /role profile
   --                everything after this is the name / task`,
   'automation.group.usage.t': `Usage: /t [title] (write the task on the next lines to start right away)
   /tw [title] same, but first create a git worktree from the repo in the current directory (--branch picks the branch)
@@ -949,4 +1015,58 @@ This is optional: you can send /g directly in a forum group, or use topics in a 
   'automation.group.start.message': 'Message: {id}',
   'automation.group.start.topic': 'Topic: {id}',
   'automation.group.start.quoted': 'Quoted: {id} (forwarded here)',
+  // ---- round 2: request_chat backend, --tag / --avatar / --card / --role-profile, /dismiss, /invite all, dashboard form
+  'automation.group.args.badSpace': '--space must be topic, group or real',
+  'automation.group.args.tagLong': '--tag is at most 60 characters',
+  'automation.group.args.badProfile': '--role-profile names use letters, digits and . _ - only (at most 64)',
+  'automation.group.cfg.string': 'groupCreation.{field} must be a non-empty string',
+  'automation.group.cfg.card': 'groupCreation.card must be true or false',
+  'automation.group.avatar.badFile': '--avatar must be a .jpg or .png file of at most 10 MB: {path}',
+  'automation.group.avatar.noFile': '--avatar image not found: {path}',
+  'automation.group.avatar.noIcon': 'No topic icon for {emoji}; using the default icon (Telegram offers a fixed set of topic icons)',
+  'automation.group.avatar.topicEmojiOnly': 'Topics cannot have a picture, only an emoji icon (--avatar 🔥)',
+  'automation.group.avatar.chatNeedsImage': 'A group photo takes --avatar name or an image path',
+  'automation.group.avatar.noCanvas': '@napi-rs/canvas is not installed on the host, so no name avatar (use an image path, or install it)',
+  'automation.group.avatar.failed': 'Setting the photo failed: {error}',
+  'automation.group.card.unavailable': 'This daemon has no project cards; --card skipped',
+  'automation.group.card.failed': 'Project card failed: {error}',
+  'automation.group.g.noProfile': 'Role profile "{name}" not found (see /role profile list)',
+  'automation.group.g.profileTopic': '--role-profile only applies to real groups: roles are per chat, so in a topic it would change the whole workspace',
+  'automation.group.g.profileUnavailable': 'This daemon has no roles; --role-profile skipped',
+  'automation.group.g.profileNoEntry': 'Role profile "{name}" has no entry for {bot}; it keeps its default role',
+  'automation.group.rc.button': '➕ Create or pick a group',
+  'automation.group.rc.cancel': '✖️ Cancel',
+  'automation.group.rc.placeholder': 'Tap the button below to create a group',
+  'automation.group.rc.prompt': '🧵 <b>{name}</b>\nTap "➕ Create or pick a group" below: choose "Create a new group" in Telegram\'s picker (or one of your own groups). I join as an admin and the whole group becomes one CLI session.',
+  'automation.group.rc.unnamed': 'New dedicated group',
+  'automation.group.rc.checkDm': '📩 Open your private chat with {bot} and use the button there to create the group (Telegram\'s group picker works in private chats only).',
+  'automation.group.rc.dmFailed': 'I cannot message you privately: open a private chat with {bot}, tap Start, then send /g again ({error})',
+  'automation.group.rc.cancelled': 'Group creation cancelled.',
+  'automation.group.rc.expired': 'This group button is no longer valid (used, cancelled or older than a day). Send /g again.',
+  'automation.group.rc.done': '✅ Group bound; the receipt is where you sent /g.',
+  'automation.group.rc.noAccess': 'I cannot see that group; make sure I was added: {error}',
+  'automation.group.rc.notGroup': 'Please pick a group (not a channel).',
+  'automation.group.rc.notAdmin': 'I am not an admin in that group: keep the admin rights in the picker, or make me an admin in the group settings and send /g again.',
+  'automation.group.rc.alreadyBound': 'Group "{title}" is already a /g space.',
+  'automation.group.rc.renameFailed': 'Renaming the group failed: {error}',
+  'automation.group.rc.linkFailed': 'Could not make an invite link: {error}',
+  'automation.group.rc.addBots': '🤖 A bot cannot add other bots; tap these links to add them: {links}',
+  'automation.group.dismiss.notCreator': 'Only the person who created this space, or an admin, can do that.',
+  'automation.group.dismiss.cannotDelete': 'Only groups made by the real-group backend (tgmux group login) can be deleted with /dismiss delete; delete other groups in the group settings.',
+  'automation.group.dismiss.needLogin': 'Deleting the group needs tgmux group login on the host (the account that created it).',
+  'automation.group.dismiss.topicDone': '🧹 Topic dismissed: {n} sessions closed, the topic is closed (messages kept).',
+  'automation.group.dismiss.chatDone': '🧹 Dismissed: {n} sessions closed; this daemon\'s bots leave the group.{hint}',
+  'automation.group.dismiss.hintDelete': '\nTo delete the group as well, use /dismiss delete next time (deleted with the account that created it).',
+  'automation.group.dismiss.hintManual': '\nTelegram does not let bots delete groups: delete it in the group settings.',
+  'automation.group.dismiss.deleting': '🧹 {n} sessions closed; deleting the group with the account that created it…',
+  'automation.group.dismiss.deleteFailed': 'Deleting the group failed: {error}. The bots leave instead.',
+  'automation.group.invite.notSpace': '/invite all works in topics and groups made by /g.',
+  'automation.group.invite.noLink': 'This space has no link to share (private-chat topics cannot take other people).',
+  'automation.group.invite.noOrigin': 'This space was made from a private chat; there is no original group to invite from. Link: {link}',
+  'automation.group.invite.dm': '👋 You are invited to the /g space "<b>{title}</b>": {link}',
+  'automation.group.invite.dmJoin': 'Join the workspace group first: {link}',
+  'automation.group.invite.done': '📨 Sent the invite link to {sent} people; {failed} did not get it (they never started this bot). Link: {link}',
+  'automation.group.form.bad': 'Invalid field: {field}',
+  'automation.group.form.noBot': 'No bot available',
+  'automation.group.form.noUser': 'No Telegram user to receive the receipt: log in with the Mini App, or add an admin in the settings.',
 };

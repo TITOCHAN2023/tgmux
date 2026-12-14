@@ -25,9 +25,15 @@
 - ✅ 真群組後端（選用）：`tgmux group login|logout|status`（gramjs，session 加密存放），建超級群、加 bot 並設管理員、邀請連結；整個群一個會話（不用 @）
 - ✅ `--start`（來源標註、轉發引用訊息）、`--agents`（含 @ 提及、選出負責建立的 bot）、`--dir`、`--branch`（git worktree，安全檢查）、`groupCreation` 預設值、自動標題（一次性 CLI，haiku，清理環境變數、逾時、重試、退回前 20 字、沙箱時關閉、手動改名優先）
 - ✅ `/t`、`/tw`、私聊 `/reply-mode chat|topic|group`
-- ⬜ botmux 的 `--tag`／`--avatar`／`--card`／`--role-profile`、`/dismiss`、Dashboard 建群頁、`/invite all`
-- ⬜ 真群組模式：改用 Bot API 10.x 的 `request_chat`（KeyboardButtonRequestChat，使用者在選單裡自己建群、bot 自動成為管理員）當作不需要帳號登入的第三種方式
-- ⬜ 真群組模式未在真帳號上驗證（測試全用假 client）；gramjs（`telegram`）已封存，之後可換成維護中的分支 `teleproto`（程式已會自動嘗試載入）
+- ✅ 第三種後端 `request_chat`（不用登入）：私聊送 KeyboardButtonRequestChat 鍵盤（`chat_is_created`、bot／使用者管理員權限、要群名和 username），收 `chat_shared` 後綁成整群會話；名稱、`--start`、`--dir`／`--branch`、`--agents`（附 `startgroup` 一鍵加 bot 連結）；基本群升級成超級群組時跟著 `migrate_to_chat_id`；`✖️ 取消建群`、一天過期；`group.backend: request_chat`、`/g --space topic|group|real`
+- ✅ `--tag`（話題顏色／圖示，或名稱前綴 `[標籤]`，自動標題保留前綴）、`--avatar`（真群組 setChatPhoto：名稱縮寫或圖片；話題用 emoji 圖示）、`--card`（新空間釘選專案卡）、`--role-profile`（真群組裡每個 bot 套用）；`groupCreation` 可設預設值
+- ✅ `/dismiss`：話題→關會話＋closeForumTopic（不退出工作區）；群組→關會話＋所有 bot 退群；MTProto 建的群可 `/dismiss delete` 用帳號刪除；`/invite all`：邀請連結私訊給來源聊天的發言者
+- ✅ Dashboard「建立群組」頁（`/api/group-create`，和 `/g` 同一條建立流程）
+- ✅ MTProto 函式庫改為先載 `teleproto`（gramjs 維護分支，API 相容、session 字串通用，`useWSS` 換成它的 WebSocketTransport），再退回 `telegram`
+- ⬜ `request_chat` 未在真 Telegram 客戶端驗證：選單裡「建立新群組」的出現條件、bot 是否以要求的權限加入、新群是否為基本群（升級後 chat id 會變）
+- ⬜ 真群組模式未在真帳號上驗證（測試全用假 client），`/dismiss delete`（channels.DeleteChannel）同樣只測過假 client
+- ⬜ `--role-profile` 在話題後端不套用（角色以整個聊天室為單位）；`--avatar name` 需要主機有 `@napi-rs/canvas` 和 CJK 字型
+- ⬜ botmux `--tag` 是飛書側邊欄分組、`--card` 是互動建群卡片（選目錄／分支），Telegram 沒有對應物；tgmux 改成話題圖示／名稱前綴和專案卡
 
 ## 回覆方式（對齊 botmux 的 `botmux send`）
 - ✅ `replyMode: "send"`（預設）：agent 用 `tgmux send --response-kind progress|final|auxiliary` 回覆；每輪一次 final、final 後拒絕 progress、排隊訊息自動切到下一輪；`--mention`／`--mention-back`／`--no-mention`（群組三選一）、`--images|--files|--videos`、`--buttons`、`--content-file`／heredoc；JSON 輸出與 stderr 下一步提示

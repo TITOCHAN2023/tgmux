@@ -205,6 +205,15 @@ Registered by `src/plugins/wiring.ts`. Admin; install and remove need owner.
 
 - `GET ''` (admin) → `{ port, running, requests, errors, fallbacks, upstreams[{ name, protocol, baseUrl, key: boolean }], routes[], recent[{ at, session, protocol, path, model?, upstream?, tried[], status, ms, tokens?, error? }] }`
 
+### Create group (建立群組) `/api/group-create`
+
+Registered by `src/group/dashboard.ts`. Admin. Runs the same code as `/g` sent in the private chat of
+the Telegram user behind the request (Mini App user; token login: the bot's first admin), so
+receipts, request_chat keyboards and private topics land there.
+
+- `GET ''` → `{ bots: [{ name, username?, online }], backend: 'topic'|'request_chat'|'mtproto' (default), loggedIn, workspaceChatId?, backends[], colors[], profiles[] }`
+- `POST ''` `{ bot?, name?, task?, start?, agents?: string[], dir?, branch?, backend?, tag?, avatar?, card?, roleProfile? }` → `{ receipt (Telegram HTML), pending (request_chat: waiting for the user to pick the group), userId }`; errors `400 { error }`
+
 ### Hub `/api/hub`
 
 Registered by `src/hub/dashboard.ts` when `hub.url` is set. The daemon asks its hub for

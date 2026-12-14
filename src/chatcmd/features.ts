@@ -88,6 +88,9 @@ interface Picker<T> {
   extra?: string;
 }
 
+/** /g hooks for /dismiss and /invite (src/group/service.ts chatHooks): undefined = not a /g space. */
+type GroupHook = (t: Target, arg: string, userId: number) => Promise<string | undefined>;
+
 /** Command names this module answers (for guards and the menu). */
 const COMMANDS = [
   'grant', 'revoke', 'mention_mode', 'oncall', 'role', 'model', 'effort', 'modelpin', 'models', 'repo', 'keys', 'card',
@@ -475,10 +478,17 @@ export class ChatFeatures {
         return this.assistantCommand(t, arg, c);
       case 'project':
         return this.projectChatCommand(t, arg);
-      case 'dismiss':
+      case 'dismiss': {
+        // ---- /g (src/group/): a /g space tears itself down (topic closed, group left / deleted)
+        const g = await (this.d.groupCommands?.dismiss as GroupHook | undefined)?.(t, arg, c.userId);
+        if (g !== undefined) return g;
         return this.dismiss(t, c);
-      case 'invite':
-        return tr('chat.f.invite');
+      }
+      case 'invite': {
+        // ---- /g (src/group/): `/invite all` in a /g space
+        const g = await (this.d.groupCommands?.invite as GroupHook | undefined)?.(t, arg, c.userId);
+        return g ?? tr('chat.f.invite');
+      }
       case 'th': {
         const g = this.d.groupCommands?.t;
         if (!g) return tr('chat.f.noG');

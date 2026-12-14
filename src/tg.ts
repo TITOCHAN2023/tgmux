@@ -692,7 +692,10 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     // /g: private reply modes, auto-titles, rename notices (src/group/).
     if (!cmd && hooks.route) {
       const serviceTitle = msg.forum_topic_edited?.name ?? msg.new_chat_title;
-      const consumed = hooks.route({ target, text, rawText: raw, messageId: msg.message_id, fromId: msg.from.id, chatType: msg.chat.type, attachments, hasMedia: fileRefs(msg).length > 0, ...(serviceTitle !== undefined ? { serviceTitle } : {}) });
+      // /g request_chat backend: the group the user picked / created in Telegram's chat picker.
+      const cs = (msg as { chat_shared?: { request_id: number; chat_id: number; title?: string; username?: string } }).chat_shared;
+      const chatShared = cs ? { requestId: cs.request_id, chatId: cs.chat_id, ...(cs.title ? { title: cs.title } : {}), ...(cs.username ? { username: cs.username } : {}) } : undefined;
+      const consumed = hooks.route({ target, text, rawText: raw, messageId: msg.message_id, fromId: msg.from.id, chatType: msg.chat.type, attachments, hasMedia: fileRefs(msg).length > 0, ...(serviceTitle !== undefined ? { serviceTitle } : {}), ...(chatShared ? { chatShared } : {}) });
       if (consumed) {
         if (serviceTitle === undefined) record(attachments.length ? attachments : undefined);
         return;

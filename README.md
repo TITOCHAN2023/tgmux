@@ -563,14 +563,16 @@ tgmux schedule update <id> --no-on-message
 
 `/g <name>` (also spelled `/group`) creates a dedicated space for one task, and **the whole space is one CLI session**; it answers inside without needing an @ to the bot. This mirrors botmux's "one-click new session group".
 
-A Telegram bot cannot create groups by itself (Bot API 10.5 has no method for creating groups), so `/g` has two backends, used the same way:
+A Telegram bot cannot create groups by itself (Bot API 10.5 has no method for creating groups), so `/g` has three backends, used the same way (`group.backend`, or `/g --space topic|group|real` per call):
 
-| | Topic mode (default) | Real group mode (optional) |
-|---|---|---|
-| What gets created | A new topic in a Forum supergroup | A new supergroup |
-| Requires | A topic-enabled "workspace" group where the bot is an admin who can manage topics | `tgmux group login`: creates the group with **your own Telegram account** |
-| Other bots (`--agents`) | Bots already in the workspace | Automatically added to the new group and made admins |
-| Receipt | The topic's t.me link | A group invite link |
+| | Topic (`topic`, default) | Group you create (`request_chat`) | Real group (`mtproto`, optional) |
+|---|---|---|---|
+| What gets created | A new topic in a Forum supergroup | A group you create (or pick) in Telegram's own chat picker | A new supergroup |
+| Requires | A topic-enabled "workspace" group where the bot is an admin who can manage topics | Nothing: the bot sends you a button in your private chat | `tgmux group login`: creates the group with **your own Telegram account** |
+| Other bots (`--agents`) | Bots already in the workspace | One-tap "add to group" links in the receipt (bots cannot add bots) | Automatically added to the new group and made admins |
+| Receipt | The topic's t.me link | A group invite link | A group invite link |
+
+**Group you create (`request_chat`)**: `/g --space group <name>` (or `"group": { "backend": "request_chat" }`) sends a reply-keyboard button (Bot API `KeyboardButtonRequestChat`) to your private chat with the bot; Telegram only shows that button in private chats, so a `/g` sent in a group points you there. Tap it and choose "Create a new group" (or one of your own groups): Telegram adds the bot with the requested admin rights and tells tgmux which chat it was (`chat_shared`). From then on the whole group is one session, like a real group. A name given to `/g` renames the group; otherwise the name you typed in Telegram is kept. `✖️ Cancel` drops the request; a request is valid for a day.
 
 ### Topic mode: setting up the workspace
 
@@ -596,8 +598,12 @@ Where `/g` opens: if sent in a Forum group, it opens in that group; elsewhere it
 | `--agents a,b` / `--no-agents` | Bring along other bots of this daemon (name, @username or id); @-mentioning them in the command works the same way. Messages with no @ are answered by the bot that created the space; whoever is @-mentioned takes over |
 | `--dir <path>` | Bind a working directory: every bot in the space uses it when opening sessions |
 | `--branch <branch>` | Create a git worktree from the repository in `--dir` (or the current directory) and bind it. It checks that the repository exists, the branch name is valid, the branch is not in use by another worktree, and the target path does not exist (it never overwrites). By default it is placed in `<repo>-worktrees/<branch>`, changeable with `group.worktreeDir` |
-| `--topic` / `--real` | Use topic / real group mode this time |
+| `--space topic\|group\|real` | Use a topic / a group you create in the picker / a real group this time (`--topic` and `--real` are short forms) |
 | `--color <color>` | Topic icon color: blue, yellow, purple, green, pink, red (rotating by default) |
+| `--tag <tag>` / `--no-tag` | A color name (or an emoji from Telegram's topic icon set) sets the topic icon; any other text is a name prefix `[tag]`, kept when the title is generated automatically |
+| `--avatar name\|<image>\|<emoji>\|off` | Group photo: the initials of the name (needs `@napi-rs/canvas`) or a `.jpg`/`.png` file on the host. Topics cannot have photos, only an emoji icon |
+| `--card` / `--no-card` | Pin a project progress card in the new space (the same card as `/project`); the bot keeps it up to date with `tgmux project` |
+| `--role-profile <name>` | Every bot of the new group applies its entry of this `/role profile` (real groups only: roles are per chat) |
 | `--` | Everything after it counts as the name or the task |
 
 - Options are only recognized on the first line; from the second line on, the text is taken verbatim as the task; quote values that contain spaces. Missing values, duplicate options, bots that cannot be found and invalid branches are all reported as errors before creation.
@@ -622,8 +628,15 @@ Where `/g` opens: if sent in a Forum group, it opens in that group; elsewhere it
 **Per-bot defaults** (`bots[].groupCreation`; options in the command take precedence):
 
 ```json
-{ "name": "main", "groupCreation": { "agents": ["codex"], "autoStart": true, "dir": "~/projects/app", "backend": "auto", "privateReplyMode": "chat" } }
+{ "name": "main", "groupCreation": { "agents": ["codex"], "autoStart": true, "dir": "~/projects/app", "backend": "auto", "privateReplyMode": "chat", "tag": "ops", "avatar": "name", "card": false, "roleProfile": "collab-main" } }
 ```
+
+**Inside a `/g` space**:
+
+- `/invite all`: creates an invite link and sends it privately to the people who wrote in the chat `/g` came from (those who never started the bot cannot be messaged by it; the reply says how many). For a topic, the message also carries a link to join the workspace group.
+- `/dismiss`: in a topic, closes its sessions and closes the topic (messages are kept; the workspace is not left). In a group, closes every session of this daemon's bots and they leave. Bots cannot delete groups; for a group created with your account, `/dismiss delete` deletes it with that account. Only the creator of the space or an admin can use either.
+
+**Dashboard**: Collaboration → "Create group" is the same form (bot, space, name, task, other bots, directory, branch, tag, avatar, role profile, card). It acts as if you sent `/g` in your private chat with the bot: receipts, the group picker and private topics go there.
 
 ### `/t`, `/tw`: open a topic in the current Forum group
 
@@ -650,7 +663,7 @@ tgmux group status
 tgmux group logout    # revokes the session on the Telegram side and deletes the local copy
 ```
 
-After logging in, set `"group": { "backend": "mtproto" }` (or `"auto"`: use real groups if logged in), or use `/g --real` each time. `/g` then uses your account to create a supergroup (`channels.createChannel`, megagroup), adds the bot and makes it an admin (it sees all messages, unaffected by privacy mode; it can rename the group, manage topics and invite people, but cannot add admins), and exports an invite link back to you. tgmux records which groups were created this way, and each such group is one session. This mode uses [gramjs](https://github.com/gram-js/gramjs) (npm package `telegram`, an optional dependency loaded only when used). gramjs only supports SOCKS or MTProxy, not HTTP proxies: when needed, set `group.mtproto.proxy` (`{ "ip", "port", "socksType": 5 }`) or `group.mtproto.useWSS: true`.
+After logging in, set `"group": { "backend": "mtproto" }` (or `"auto"`: use real groups if logged in), or use `/g --real` each time. `/g` then uses your account to create a supergroup (`channels.createChannel`, megagroup), adds the bot and makes it an admin (it sees all messages, unaffected by privacy mode; it can rename the group, manage topics and invite people, but cannot add admins), and exports an invite link back to you. tgmux records which groups were created this way, and each such group is one session. This mode needs an MTProto library, installed by you and loaded only when used: [teleproto](https://www.npmjs.com/package/teleproto) (preferred: the maintained fork of gramjs) or [gramjs](https://github.com/gram-js/gramjs) (npm package `telegram`, archived upstream). tgmux tries `teleproto` first, then `telegram`; teleproto keeps the gramjs calls tgmux uses and reads gramjs session strings, so switching needs no new login (`npm uninstall telegram && npm install teleproto`). Only SOCKS or MTProxy proxies are supported, not HTTP proxies: when needed, set `group.mtproto.proxy` (`{ "ip", "port", "socksType": 5 }`) or `group.mtproto.useWSS: true` (with teleproto this becomes its WebSocket transport).
 
 **Risks; please read before enabling**:
 
