@@ -22,6 +22,10 @@ export interface AgentSpec {
   /** Driver-specific options (e.g. codex sandbox/approvalPolicy, model). */
   options?: Record<string, unknown>;
   description?: string;
+  /** /model picker: model names offered for this agent (defaults per driver in src/chatcmd/model.ts). */
+  models?: string[];
+  /** /effort picker: reasoning effort levels for this agent. */
+  efforts?: string[];
   /**
    * Run the CLI in a bubblewrap file sandbox (Linux only): fresh root, cwd and the CLI's
    * own state dirs writable, the rest of the home hidden. `{ rw, ro }` adds paths.
@@ -59,7 +63,67 @@ export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
   'qoder-acp': { driver: 'acp', command: ['qodercli', '--acp'], description: 'Qoder CLI（ACP，無終端）' },
 };
 
-export interface BotConfig {
+/**
+ * Chat-side options (package B). Each may be set globally (Config) or per bot (BotConfig);
+ * the bot's value wins. See docs/chat-features.md.
+ */
+export interface ChatOptions {
+  /** Users ignored everywhere (admins / allowedUsers cannot be blocked). */
+  blockedUsers?: number[];
+  /** Anyone may DM the bot (talk only; operating commands still need allowedUsers). */
+  p2pOpen?: boolean;
+  /** Group @ policy default: always (default) | topic | never | ambient. */
+  regularGroupMentionMode?: 'always' | 'topic' | 'never' | 'ambient';
+  /** A group with one human and this bot needs no @ (default true). */
+  soloGroupMentionBypass?: boolean;
+  /** Bind every group this bot first hears from to this directory (oncall). */
+  defaultOncall?: { enabled?: boolean; workingDir?: string };
+  /** Guests (chat / global grants) may only talk: no slash commands at all. */
+  restrictGrantCommands?: boolean;
+  /** tgmux commands users with talk access (not allowedUsers) may run, e.g. ["status","help"]. */
+  canTalkDaemonCommands?: string[];
+  /** Default grant length in minutes on the grant card (60 | 480 | 1440 | 10080 | 0 = forever). Default 60. */
+  grantDefaultMinutes?: number;
+  /** Default per-person message quota of a grant (1-1000). Default 3. */
+  grantDefaultQuota?: number;
+  /** Unauthorised @ in a group posts a request card (default true). */
+  autoGrantRequestCards?: boolean;
+  /** Send request cards to the admins' private chats instead of the group. */
+  grantRequestToOwnerDm?: boolean;
+  /** /models: default model / effort for new sessions of this bot. */
+  defaultModel?: string;
+  defaultEffort?: string;
+  /** Pin the current status card in groups (needs pin rights). */
+  pinStreamingCard?: boolean;
+  /** Up to 4 slash-command buttons on the running status card, e.g. [{label:"🗜 壓縮", command:"/compact"}]. */
+  cardCommandButtons?: { label: string; command: string }[];
+  /** Post a reminder when a turn has been running this many minutes (repeats). 0 = off. */
+  longTaskReminderMinutes?: number;
+  /** Signature appended to the final reply footer. */
+  footerSignature?: string;
+  /** Strip host paths and local addresses from the agent's replies. */
+  hideLocalAddresses?: boolean;
+  /** 👍 / 👌 / 👎 buttons on final replies. */
+  feedback?: { enabled?: boolean; reasons?: string[] };
+  /** Extra slash commands passed through to the CLI as-is (besides the built-in list). */
+  customPassthroughCommands?: string[];
+  /** Slash commands that are refused instead of passed through. */
+  disabledPassthroughCommands?: string[];
+  /** Personal-assistant mode: one owner per session, per-owner workdir, sandbox required. */
+  assistantMode?: boolean;
+  /** Files copied into each owner's workdir before a session starts. */
+  assistantTemplateDir?: string;
+  /** Start a session and greet when an allowed user adds the bot to a group. */
+  autoStartOnGroupJoin?: boolean;
+  /** Start a session when a forum topic is created. */
+  autoStartOnNewTopic?: boolean;
+  /** DM the admins once when the bot first comes online. Default true. */
+  welcomeDm?: boolean;
+  /** /idlecompact default for new sessions. */
+  idleAutoCompact?: { enabled?: boolean; minutes?: number };
+}
+
+export interface BotConfig extends ChatOptions {
   /** Short stable name, used in session keys and `tgmux handoff <name>`. */
   name: string;
   /** Secret-store name of the token. Default: "bot-token" for the first bot, "bot-token-<name>" for the others. */
@@ -87,7 +151,7 @@ export interface BotConfig {
 /** Legacy `/mode` values. */
 export type Mode = 'stream' | 'tmux';
 
-export interface Config {
+export interface Config extends ChatOptions {
   /** Telegram user ids allowed to talk to the bot. Empty = nobody. */
   allowedUsers: number[];
   /** Subset of allowedUsers with admin rights (the first user paired via /pair). */

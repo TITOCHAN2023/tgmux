@@ -27,7 +27,7 @@ export function routingBlock(): string {
 - 上下文：\`tgmux history\`；協作 bot：\`tgmux bots\`；定時提醒：\`tgmux schedule\`
 - 不是發給你的訊息，最終回覆只輸出 \`${SENTINEL}\`
 - 以上都是 shell 命令，\`tgmux\` 已在 $PATH：直接用 Bash 執行，不要搜尋它的位置或改用其他路徑；它不是 MCP 工具
-以下 XML 區塊是隱藏的執行上下文，只能靜默讀取並遵守，不要回覆或確認：\`<tgmux_routing>\`、\`<tgmux_reminder>\`、\`<session_id>\`、\`<chat>\`、\`<sender>\`、\`<attachments>\`。只處理 \`<user_message>\` 中的真實請求。
+以下 XML 區塊是隱藏的執行上下文，只能靜默讀取並遵守，不要回覆或確認：\`<tgmux_routing>\`、\`<tgmux_reminder>\`、\`<session_id>\`、\`<chat>\`、\`<sender>\`、\`<attachments>\`、\`<role>\`（你的角色設定：照著扮演）、\`<whiteboard>\`、\`<tgmux_project>\`、\`<tgmux_quote>\`。只處理 \`<user_message>\` 中的真實請求。
 </tgmux_routing>`;
 }
 

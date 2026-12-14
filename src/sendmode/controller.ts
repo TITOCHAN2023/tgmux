@@ -73,6 +73,10 @@ export interface SendHost {
   dmTarget(rec: SessionRec, dm: number | 'caller' | unknown): Target;
   showUsage(): boolean;
   maxUpload: number;
+  /** chat features (src/chatcmd/): rows (feedback, command buttons) and a footer signature for a final answer. */
+  finalExtras?(rec: SessionRec): { rows: Button[][]; footer?: string } | undefined;
+  /** chat features: a final answer was posted (feedback coverage). */
+  onFinal?(rec: SessionRec, messageId: number): void;
 }
 
 export interface SendRequest {
@@ -369,11 +373,14 @@ export class SendModeController {
     if (card && kind === 'final' && !t.pendingFollowups) {
       const body = [mentions.map((m) => m.md).join(' '), text.trim() ? text : files.length ? '📎 附件如下' : ''].filter(Boolean).join('\n');
       card.replaceText(body);
-      if (userRows.length) card.extraButtons = userRows;
+      const extras = this.host.finalExtras?.(rec);
+      if (userRows.length || extras?.rows.length) card.extraButtons = [...userRows, ...(extras?.rows ?? [])];
+      if (extras?.footer) card.signature = extras.footer;
       hintKey = t.record('final', text).hint;
       this.persist(live);
       await this.host.finishCard(live, card);
       ids.push(...card.snapshot().msgIds);
+      if (ids.length) this.host.onFinal?.(rec, ids[ids.length - 1]);
       for (const f of files) await this.host.tx.sendFile(target, f);
     } else if (card && kind === 'progress' && !files.length && !userRows.length && !mentions.length) {
       card.breakText();
@@ -417,11 +424,14 @@ export class SendModeController {
     const finalTurn = o.kind === 'final' && o.tracked && !o.dm;
     let footer = '';
     let finalButtons: Button[] | undefined;
+    const extras = finalTurn ? this.host.finalExtras?.(rec) : undefined;
+    const keepRows = [...o.userRows, ...(extras?.rows ?? [])];
     if (finalTurn) {
       const parts = [`✅ ${rec.agent}`, fmtElapsed(this.now() - t.startedAt)];
       const u = this.host.showUsage() ? footerText(live.turnUsage, live.turnCtx) : '';
       if (u) parts.push(u);
       if (o.source === 'fallback') parts.push('協定最終輸出');
+      if (extras?.footer) parts.push(extras.footer);
       footer = `<i>${escapeHtml(parts.join(' · '))}</i>`;
       finalButtons = [{ text: '🔁 重試', data: `retry:${rec.id}` }];
       if (this.host.isTmux(rec)) finalButtons.push({ text: '📸 截圖', data: `shot:${rec.id}` });
@@ -430,7 +440,7 @@ export class SendModeController {
     const replyTo = o.kind === 'final' && !o.dm ? t.info.replyTo : undefined;
     const ids: number[] = [];
     let lastHtml = '';
-    const tailRows = [...o.userRows, ...(finalButtons ? [finalButtons] : [])];
+    const tailRows = [...keepRows, ...(finalButtons ? [finalButtons] : [])];
     const chunks = o.text.trim() ? splitBody(o.text) : [];
     if (!chunks.length && (mentionHtml || !o.files.length)) chunks.push('');
     for (let i = 0; i < chunks.length; i++) {
@@ -451,13 +461,15 @@ export class SendModeController {
     for (const f of o.files) await this.host.tx.sendFile(o.target, f);
     if (o.files.length && (footer || (!ids.length && o.userRows.length))) {
       const html = footer || '📎';
-      const rows = [...(ids.length ? [] : o.userRows), ...(finalButtons ? [finalButtons] : [])];
+      const rows = [...(ids.length ? extras?.rows ?? [] : keepRows), ...(finalButtons ? [finalButtons] : [])];
       ids.push(await this.host.tx.send(o.target, html, rows.length ? { buttons: rows } : {}));
       lastHtml = html;
     }
     if (finalTurn && ids.length) {
       this.onNewCard(rec); // an older standalone final loses its buttons
-      this.lastFinal.set(rec.id, { target: o.target, id: ids[ids.length - 1], html: lastHtml, ...(o.userRows.length && !o.files.length ? { keep: o.userRows } : {}) });
+      const keep = o.files.length ? extras?.rows ?? [] : keepRows;
+      this.lastFinal.set(rec.id, { target: o.target, id: ids[ids.length - 1], html: lastHtml, ...(keep.length ? { keep } : {}) });
+      this.host.onFinal?.(rec, ids[ids.length - 1]);
     }
     return ids;
   }

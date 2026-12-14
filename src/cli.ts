@@ -9,6 +9,8 @@ import { ConsoleTransport, readConsoleLines } from './console.js';
 import { startDashboard } from './dashboard/server.js';
 import { dashboardCommand } from './dashboard/cli.js';
 import { makeDashboardWiring } from './dashboard/wiring.js'; // dashboard2
+import { makeChatWiring } from './chatcmd/wiring.js'; // chat features (package B)
+import { dispatchCmd, projectCmd, reportCmd, whiteboardCmd } from './chatcmd/cli.js';
 import { callIpc, serveIpc } from './ipc.js';
 import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
@@ -96,6 +98,11 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux group login|logout|status   opt-in real groups for /g: log in your own Telegram account (MTProto)
   tgmux usage [--since 7d] [--until T] [--by day|agent|chat|session|model] [--json]
                              token usage from the ledger ($TGMUX_HOME/usage/usage-YYYY-MM-DD.jsonl)
+  tgmux whiteboard status|enable|disable|list|current|read|update|write|create|path
+                             shared project-status whiteboard of a chat (tgmux whiteboard --help)
+  tgmux project init|update|status|close|resume   (inside a session) pinned project progress card
+  tgmux dispatch <bot> --title T <task>   (inside a session) hand a sub-task to another bot in a new topic
+  tgmux report <summary> [--status completed|blocked|failed|in_progress]   (inside a session) report a sub-task
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -163,6 +170,15 @@ async function main(argv: string[]): Promise<number> {
       return usageCmd(rest);
     case 'group':
       return groupCmd(rest);
+    // ---- chat features (package B)
+    case 'whiteboard':
+      return whiteboardCmd(rest);
+    case 'project':
+      return projectCmd(rest);
+    case 'dispatch':
+      return dispatchCmd(rest);
+    case 'report':
+      return reportCmd(rest);
     default:
       process.stdout.write(USAGE);
       return cmd ? 1 : 0;
@@ -389,8 +405,12 @@ async function start(consoleMode: boolean): Promise<number> {
   });
   // ---- end dashboard2
 
+  // ---- chat features (package B, src/chatcmd/): grants, mention mode, oncall, roles, pickers, feedback, project, whiteboard
+  const chat = makeChatWiring({ cfg, specs, store, manager, router, history: history ? { query: (q) => history.query(q) } : undefined, historyBot: (name) => historyBot(name), groupCommands: groupSvc.commands() as any });
+
   const commands: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>> = {
     ...dash2.commands, // dashboard2: /dash
+    ...(consoleMode ? chat.consoleCommands() : {}), // chat features (tg.ts routes them through hooks.chat)
     // runners: daily budgets (src/usage/budget.ts)
     budget: async (target: Target, arg: string, userId: number) => manager.budgetCommand(target, arg, userId),
     ...groupSvc.commands(),
@@ -432,7 +452,7 @@ async function start(consoleMode: boolean): Promise<number> {
     // Console impersonates every configured bot; prefix a line with "@<bot> " to talk to another one.
     const shared = new ConsoleTransport();
     for (const sp of specs) {
-      router.add(sp.name, wrap(sp.name, specs.length > 1 ? new LabeledTransport(sp.name, shared) : shared));
+      router.add(sp.name, wrap(sp.name, chat.wrap(sp.name, specs.length > 1 ? new LabeledTransport(sp.name, shared) : shared)));
       botHub.register({ spec: sp });
     }
     readConsoleLines(async (input) => {
@@ -476,7 +496,7 @@ async function start(consoleMode: boolean): Promise<number> {
       try {
         stops.push(
           await runTelegram(cfg, token, (tx) => (router.add(sp.name, tx), manager), {
-            wrapTransport: (tx) => wrap(sp.name, tx),
+            wrapTransport: (tx) => wrap(sp.name, chat.wrap(sp.name, tx)),
             onInbound: (m) => recordInbound(sp.name, m),
             bot: { name: sp.name, allowedUsers: sp.allowedUsers, allowedBots: sp.allowedBots, ownIds: () => botHub.ownIds() },
             commands,
@@ -490,7 +510,8 @@ async function start(consoleMode: boolean): Promise<number> {
                 return `已認領 ${v.id}`;
               },
             },
-            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info)),
+            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), chat.onBotReady(sp.name, info)),
+            chat: chat.tgHooks(sp.name),
             addressed: (t, raw) => groupSvc.addressed(t, raw),
             route: (m) => groupSvc.route(m),
             lifecycle: false,
@@ -531,6 +552,8 @@ async function start(consoleMode: boolean): Promise<number> {
       return handleWorkflowIpc(req, workflows, wfDir, { rec, userId: rec ? manager.callerOf(rec.id) : undefined }, specs[0].name);
     }
     if (req.op === 'handoff') return botHub.handoff(manager.authIpc(req, 'chat'), String(req.bot ?? ''), String(req.text ?? ''));
+    const chatOp = chat.ipc(req); // chat features: project / dispatch / report / whiteboard
+    if (chatOp) return chatOp;
     return manager.onIpc(req);
   });
   log(`ipc listening on ${paths.sock}`);
@@ -556,6 +579,7 @@ async function start(consoleMode: boolean): Promise<number> {
     ipc.close();
     await dashboard?.close().catch(() => {});
     dash2.stop(); // dashboard2
+    chat.stop();
     scheduler.stop();
     triggers?.stop();
     workflows.stop();

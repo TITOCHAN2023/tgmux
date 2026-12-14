@@ -1,0 +1,34 @@
+/** Dashboard API for whiteboards: GET /api/whiteboards, GET /api/whiteboards/:id, POST /api/whiteboards/:id/delete. */
+import { audit } from '../audit.js';
+import { ApiError, registerRoutes } from '../dashboard/routes.js';
+import type { WhiteboardStore } from './store.js';
+
+export function registerWhiteboardRoutes(store: WhiteboardStore): void {
+  registerRoutes('/api/whiteboards', [
+    { method: 'GET', path: '', handler: () => ({ enabled: store.enabled(), boards: store.list() }) },
+    {
+      method: 'GET',
+      path: '/:id',
+      handler: (c) => {
+        try {
+          return { ...store.meta(c.params.id), ...store.read(c.params.id) };
+        } catch (e: any) {
+          throw new ApiError(404, e?.message || '找不到白板');
+        }
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:id/delete',
+      handler: (c) => {
+        let ok = false;
+        try {
+          ok = store.remove(c.params.id);
+        } catch {}
+        if (!ok) throw new ApiError(404, '找不到白板');
+        audit('whiteboard.delete', { id: c.params.id, by: c.who.userId ? `tg:${c.who.userId}` : 'dashboard' });
+        return { ok: true };
+      },
+    },
+  ]);
+}
