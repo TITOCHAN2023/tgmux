@@ -13,6 +13,7 @@
   <span class="brand">tgmux</span>
   <nav id="nav" hidden>
     <a href="#sessions" data-tab="sessions">會話</a>
+    <a href="#schedules" data-tab="schedules">定時任務</a>
     <a href="#agents" data-tab="agents">Agents</a>
     <a href="#config" data-tab="config">設定</a>
     <a href="#logs" data-tab="logs">日誌</a>
@@ -35,6 +36,17 @@
       </table>
     </div>
     <p id="sessions-empty" class="muted" hidden>目前沒有進行中的會話。</p>
+  </section>
+
+  <section id="tab-schedules" class="tab" hidden>
+    <div class="head"><h1>定時任務</h1><span id="schedules-meta" class="muted"></span></div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>ID</th><th>時間</th><th>內容</th><th>Bot · 聊天 / 話題</th><th>狀態</th><th>下次執行</th><th>帳本</th><th>操作</th></tr></thead>
+        <tbody id="schedules"></tbody>
+      </table>
+    </div>
+    <p id="schedules-empty" class="muted" hidden>目前沒有定時任務。在 Telegram 用 <code>/schedule 每天9:00 內容</code> 新增。</p>
   </section>
 
   <section id="tab-agents" class="tab" hidden>

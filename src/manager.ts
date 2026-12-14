@@ -15,7 +15,7 @@ import { StreamRunner } from './runners/stream.js';
 import { tmux, TmuxRunner, tmuxHasSession } from './runners/tmux.js';
 import { agyProfile, genericProfile, TuiRunner } from './runners/tui.js';
 import type { Runner, RunnerEvents } from './runners/types.js';
-import { keyOf, type SessionRec, type Store, type Target } from './store.js';
+import { botOf, botOfKey, keyOf, type SessionRec, type Store, type Target } from './store.js';
 import type { Transport } from './transport.js';
 
 interface Live {
@@ -46,6 +46,8 @@ export interface InboundMessage {
   text: string;
   messageId?: number;
   attachments?: string[];
+  /** Automation (schedules / hand-offs): post this notice first; suppress the streamed reply when silent; throw on failure. */
+  auto?: { notice?: string; silent?: boolean };
 }
 
 const SYSTEM_PROMPT = `You are talking to the user through Telegram via Tgmux.
@@ -56,9 +58,20 @@ To push an extra message or a file to the same chat, run:
 Files the user uploads are saved locally and their absolute paths are given in the message.
 To read earlier messages of this chat (Telegram bots cannot fetch history themselves), run:
   tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query text] [--json]
+Scheduled / recurring prompts for this chat: tgmux schedule add "<cron | every 2h | 30m | 每天9:00>" "<prompt>" [--until-done] (see tgmux schedule --help).
+Other bots of this daemon: tgmux bots lists them; tgmux handoff <bot> 'message' hands the next step to one in this chat/topic.
 Keep replies concise; long outputs are split into several Telegram messages.`;
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
+
+/** Sink for silent automated turns: the reply is computed but never posted. */
+const NULL_TX: Transport = {
+  send: async () => 0,
+  edit: async () => {},
+  sendFile: async () => {},
+  typing: async () => {},
+  react: async () => {},
+};
 
 export { scrubEnv } from './env.js';
 import { scrubEnv } from './env.js';
@@ -91,7 +104,11 @@ export class Manager {
     }
     if (!prompt) return;
 
-    if (live.busy) {
+    if (m.auto?.notice) await this.tx.send(m.target, m.auto.notice).catch((e) => warn('auto notice', e?.message));
+    if (m.auto?.silent && !live.busy) {
+      live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs });
+      live.busy = true;
+    } else if (live.busy) {
       // Claude queues it; the answer lands in the running reply or a new one.
       if (m.messageId) await this.tx.react(m.target, m.messageId, '👀').catch(() => {});
     } else {
@@ -106,6 +123,7 @@ export class Manager {
     } catch (e: any) {
       warn('send to cli failed', e?.message);
       await this.endTurn(live, 'error', e?.message || String(e));
+      if (m.auto) throw e;
     }
   }
 
@@ -317,7 +335,7 @@ export class Manager {
         attach: isTmuxAgent(this.cfg.agents[r.agent]) ? tmuxAttach(r) : undefined,
       }));
     }
-    const rec = this.store.get(req.session);
+    const rec = this.store.get(req.session as string);
     if (!rec || typeof req.secret !== 'string' || !timingSafeEqualStr(rec.secret, req.secret)) {
       audit('ipc.auth_failed', { op: req.op, session: String(req.session).slice(0, 64) });
       throw new Error('unknown session or bad secret');
@@ -384,12 +402,21 @@ export class Manager {
   }
 
   private prefCwd(key: string): string {
-    return this.store.prefs(key).cwd ?? this.cfg.defaultCwd;
+    return this.store.prefs(key).cwd ?? this.botDefaults(botOfKey(key)).defaultCwd ?? this.cfg.defaultCwd;
   }
 
   private prefAgent(key: string): string {
     const a = this.store.prefs(key).agent;
-    return a && this.cfg.agents[a] ? a : this.cfg.defaultAgent;
+    if (a && this.cfg.agents[a]) return a;
+    const b = this.botDefaults(botOfKey(key)).defaultAgent;
+    return b && this.cfg.agents[b] ? b : this.cfg.defaultAgent;
+  }
+
+  // ---- multi-bot: per-bot defaults (src/bots.ts)
+  private botDefaults: (bot: string) => { defaultAgent?: string; defaultCwd?: string } = () => ({});
+
+  setBotDefaults(fn: (bot: string) => { defaultAgent?: string; defaultCwd?: string }): void {
+    this.botDefaults = fn;
   }
 
   private spec(rec: SessionRec): AgentSpec {
@@ -469,6 +496,7 @@ export class Manager {
     env.TGMUX_SESSION = rec.id;
     env.TGMUX_SECRET = rec.secret;
     env.TGMUX_SOCK = paths.sock;
+    env.TGMUX_BOT = botOf(rec.target);
     if (process.env.TGMUX_HOME) env.TGMUX_HOME = process.env.TGMUX_HOME;
     env.PATH = `${this.binDir}${path.delimiter}${env.PATH ?? ''}`;
     return {

@@ -6,6 +6,8 @@ export interface Target {
   chatId: number;
   /** Forum topic / private-chat topic id. Undefined for plain chats and the forum "General" topic. */
   threadId?: number;
+  /** Bot name (config `bots[].name`) that owns this conversation. Undefined = the primary bot. */
+  bot?: string;
 }
 
 export interface SessionRec {
@@ -37,8 +39,57 @@ interface State {
   prefs: Record<string, ChatPrefs>;
 }
 
+// ---- multi-bot: conversation keys are `<bot>/<chatId>:<threadId>` (see src/bots.ts)
+
+let primaryBot = 'main';
+
+/** Name of the primary bot; targets without `bot` belong to it. Set once at startup. */
+export function setPrimaryBot(name: string): void {
+  primaryBot = name;
+}
+
+export function getPrimaryBot(): string {
+  return primaryBot;
+}
+
+export function botOf(t: Target): string {
+  return t.bot || primaryBot;
+}
+
 export function keyOf(t: Target): string {
-  return `${t.chatId}:${t.threadId ?? 0}`;
+  return `${botOf(t)}/${t.chatId}:${t.threadId ?? 0}`;
+}
+
+/** Bot name of a conversation key. */
+export function botOfKey(key: string): string {
+  const i = key.indexOf('/');
+  return i > 0 ? key.slice(0, i) : primaryBot;
+}
+
+/** Pre-multi-bot state used `<chatId>:<threadId>` keys: move them to the primary bot. */
+function migrateKeys(s: State): boolean {
+  let changed = false;
+  const legacy = (k: string) => !k.includes('/');
+  const move = (k: string) => `${primaryBot}/${k}`;
+  for (const r of Object.values(s.sessions)) {
+    if (!r.target.bot) {
+      r.target = { ...r.target, bot: primaryBot };
+      changed = true;
+    }
+    if (legacy(r.key)) {
+      r.key = move(r.key);
+      changed = true;
+    }
+  }
+  for (const m of [s.active, s.prefs] as Record<string, unknown>[]) {
+    for (const k of Object.keys(m)) {
+      if (!legacy(k)) continue;
+      m[move(k)] ??= m[k];
+      delete m[k];
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 export class Store {
@@ -53,6 +104,8 @@ export class Store {
       const legacy = (m: unknown) => (m === 'tmux' ? 'claude' : 'claude-headless');
       for (const r of Object.values(this.s.sessions) as any[]) if (!r.agent) r.agent = legacy(r.mode);
       for (const p of Object.values(this.s.prefs) as any[]) if (p.mode && !p.agent) p.agent = legacy(p.mode);
+      // In memory only; the daemon persists it with its next write (read-only CLI uses must not write).
+      migrateKeys(this.s);
     }
   }
 
@@ -76,6 +129,7 @@ export class Store {
 
   create(target: Target, cwd: string, agent: string): SessionRec {
     const now = Date.now();
+    target = { ...target, bot: botOf(target) };
     const rec: SessionRec = {
       id: crypto.randomUUID(),
       key: keyOf(target),

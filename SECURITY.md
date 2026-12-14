@@ -18,6 +18,7 @@ What tgmux defends against:
 | Symlink / partial-write tricks on credential files | Atomic writes via a unique `O_EXCL|O_NOFOLLOW` temp file + `rename`; reads use `O_NOFOLLOW` |
 | The AI CLI reading the bot token | Child processes get a scrubbed environment (`TGMUX_*`, `BOTMUX_*`, `CLAUDECODE*` removed); only the per-session id/secret is passed back in |
 | One session reading another chat's history or posting into another chat | Every `tgmux send` / `tgmux history` / hook call carries a per-session secret; the daemon derives the chat/topic from the session record, never from the caller |
+| A session managing another chat's schedules, or handing off outside its chat | `tgmux schedule` / `tgmux bots` / `tgmux handoff` are authenticated like `tgmux send`; a session only sees and changes schedules of its own bot + chat, and hand-offs always stay in the session's own chat/topic (rate-limited). Host-side `tgmux schedule` without a session (over the `0600` socket) can manage all schedules — the socket, not the session secret, is the boundary against your own OS user |
 | Untrusted hub clients | Bearer tokens (stored as SHA-256 hashes) with per-token bot/chat scope and read/write flags; revocation takes effect immediately |
 
 What it does **not** defend against (be honest about these):
@@ -36,6 +37,7 @@ What it does **not** defend against (be honest about these):
 | `secrets.key` | 32-byte master key (not created when `TGMUX_MASTER_KEY` is set) | `0600`, refused if readable by others or a symlink |
 | `token` | Legacy plain-text bot token | Migrated into `secrets.json` and deleted on first start |
 | `state.json` | Sessions incl. per-session IPC secrets | `0600` |
+| `schedules.json` | Scheduled prompts, next/last run, ledger | `0600`, atomic writes |
 | `history/<bot>/<chat>.jsonl` | Message history | `0600`, plain text |
 | `history/.spool/hub.jsonl` | Events not yet accepted by the hub | `0600` |
 | `audit/YYYY-MM.jsonl` | Audit log | `0600`, append-only, credential-like fields redacted |
@@ -43,10 +45,10 @@ What it does **not** defend against (be honest about these):
 
 ## Audit events
 
-`user.refused`, `ipc.auth_failed`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
+`user.refused`, `ipc.auth_failed`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, `schedule.add|update|remove|pause|resume|done`, `dashboard.schedule`, `bot.handoff`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
 
 ## Rotating credentials
 
-- Bot token: revoke it in @BotFather, then `tgmux secret set bot-token` (reads stdin) and restart.
+- Bot token: revoke it in @BotFather, then `tgmux secret set bot-token` (reads stdin) and restart. Additional bots (`bots` in config) use `bot-token-<name>`.
 - Master key: there is no in-place re-key yet; delete `secrets.json` and `secrets.key`, then set the secrets again.
 - Hub tokens: `tgmux hub token revoke <id>` then `tgmux hub token create`.

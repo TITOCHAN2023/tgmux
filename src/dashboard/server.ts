@@ -29,6 +29,7 @@ import {
   type TermScope,
 } from './auth.js';
 import { baseUrl, dashboardSettings, isLoopbackHost, type DashboardSettings } from './settings.js';
+import type { ScheduleBackend } from '../schedule/index.js';
 import { captureScreen, pasteText, sendKeys, sendText, MAX_PASTE } from './terminal.js';
 
 const WEB_DIR = fileURLToPath(new URL('../../web/dashboard/', import.meta.url));
@@ -40,6 +41,8 @@ export interface DashboardBackend {
   interruptById(id: string): Promise<boolean>;
   terminalOf(id: string): string | undefined;
   isActiveSession(id: string): boolean;
+  /** Schedules tab (src/schedule/); absent = no schedules API. */
+  schedules?: ScheduleBackend;
 }
 
 /** Terminal I/O; swapped out in tests. */
@@ -195,6 +198,10 @@ export class Dashboard {
 
     if (method === 'GET') {
       if (p === '/api/sessions') return this.json(res, 200, { sessions: this.backend.listSessions() });
+      if (p === '/api/schedules') {
+        const sb = this.backend.schedules;
+        return sb ? this.json(res, 200, { schedules: sb.list(), tz: sb.tz }) : this.json(res, 404, { error: 'schedules unavailable' });
+      }
       if (p === '/api/agents') return this.json(res, 200, { agents: this.agents() });
       if (p === '/api/config') return this.json(res, 200, { config: redact(this.cfg), dashboard: this.publicSettings() });
       if (p === '/api/logs') {
@@ -214,6 +221,19 @@ export class Dashboard {
 
     if (p === '/api/logout') {
       res.setHeader('Set-Cookie', buildClearCookie(this.secure()));
+      return this.json(res, 200, { ok: true });
+    }
+    const sm = /^\/api\/schedules\/([0-9a-f]{8})\/(pause|resume|remove|run)$/.exec(p);
+    if (sm) {
+      const sb = this.backend.schedules;
+      if (!sb || !sb.has(sm[1])) return this.json(res, 404, { error: '找不到這個定時任務' });
+      try {
+        await sb.action(sm[1], sm[2] as 'pause' | 'resume' | 'remove' | 'run');
+      } catch (e: any) {
+        return this.json(res, 409, { error: String(e?.message || e) });
+      }
+      log(`dashboard: schedule ${sm[2]} ${sm[1]} from ${this.remote(req)}`);
+      audit('dashboard.schedule', { id: sm[1], action: sm[2], remote: this.remote(req) });
       return this.json(res, 200, { ok: true });
     }
     const m = /^\/api\/sessions\/([0-9a-f-]{36})\/(close|interrupt|term-link)$/.exec(p);

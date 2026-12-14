@@ -1,0 +1,270 @@
+import { audit } from './audit.js';
+import type { BotConfig, Config } from './config.js';
+import { expandHome, loadToken, secrets } from './config.js';
+import { escapeHtml, mdToHtml } from './render.js';
+import { botOf, type SessionRec, type Target } from './store.js';
+import type { SendOpts, Transport } from './transport.js';
+
+/**
+ * Several Telegram bots in one daemon.
+ *
+ * Every conversation key carries the bot name (`<bot>/<chat>:<thread>`), so each bot has
+ * its own sessions, prefs and history in the same chat. One Manager serves all bots and
+ * talks to them through a BotRouter that picks the transport by `target.bot`.
+ *
+ * Collaboration: `tgmux bots` lists the bots, `tgmux handoff <bot> <msg>` posts a visible
+ * hand-off message (from the current bot, mentioning the other one) and delivers the
+ * message in-process to the other bot's session in the same chat/topic. Telegram bots do
+ * not see each other's messages unless bot-to-bot communication is enabled in BotFather
+ * (Bot API 10.0); in-process delivery does not depend on that.
+ */
+
+export const DEFAULT_BOT = 'main';
+const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export interface BotSpec extends BotConfig {
+  tokenSecret: string;
+  primary: boolean;
+}
+
+/** Bots from config; without `bots` a single primary bot named "main" (today's single-bot setup). */
+export function resolveBots(cfg: Pick<Config, 'bots'>): BotSpec[] {
+  const list = cfg.bots?.length ? cfg.bots : [{ name: DEFAULT_BOT }];
+  const seen = new Set<string>();
+  return list.map((b, i) => {
+    const name = String(b.name ?? '').toLowerCase();
+    if (!NAME_RE.test(name)) throw new Error(`bots[${i}].name "${b.name}" must be 1-32 chars of a-z 0-9 _ -`);
+    if (seen.has(name)) throw new Error(`duplicate bot name "${name}"`);
+    seen.add(name);
+    return {
+      ...b,
+      name,
+      tokenSecret: b.tokenSecret || (i === 0 ? 'bot-token' : `bot-token-${name}`),
+      defaultCwd: b.defaultCwd ? expandHome(b.defaultCwd) : undefined,
+      allowedUsers: b.allowedUsers?.map(Number).filter(Number.isFinite),
+      allowedBots: b.allowedBots?.map(Number).filter(Number.isFinite),
+      primary: i === 0,
+    };
+  });
+}
+
+/** Token of a bot: the primary keeps today's lookup (env, legacy file, `bot-token`); others use their secret or TGMUX_BOT_TOKEN_<NAME>. */
+export function loadBotToken(spec: BotSpec): string {
+  if (spec.primary && spec.tokenSecret === 'bot-token') return loadToken();
+  const env = process.env[`TGMUX_BOT_TOKEN_${spec.name.toUpperCase().replace(/-/g, '_')}`]?.trim();
+  if (env) return env;
+  const t = secrets().get(spec.tokenSecret);
+  if (!t) throw new Error(`no token for bot "${spec.name}": run \`tgmux secret set ${spec.tokenSecret}\``);
+  return t;
+}
+
+/** Routes transport calls to the bot named in the target. */
+export class BotRouter implements Transport {
+  private tx = new Map<string, Transport>();
+
+  add(bot: string, tx: Transport): void {
+    this.tx.set(bot, tx);
+  }
+
+  has(bot: string): boolean {
+    return this.tx.has(bot);
+  }
+
+  of(t: Target): Transport {
+    const tx = this.tx.get(botOf(t));
+    if (!tx) throw new Error(`bot "${botOf(t)}" is not running`);
+    return tx;
+  }
+
+  send(t: Target, html: string, opts?: SendOpts) {
+    return this.of(t).send(t, html, opts);
+  }
+  edit(t: Target, id: number, html: string, opts?: SendOpts) {
+    return this.of(t).edit(t, id, html, opts);
+  }
+  sendFile(t: Target, file: string, caption?: string) {
+    return this.of(t).sendFile(t, file, caption);
+  }
+  typing(t: Target) {
+    return this.of(t).typing(t);
+  }
+  react(t: Target, id: number, emoji: string) {
+    return this.of(t).react(t, id, emoji);
+  }
+}
+
+/** Runtime facts about a running bot. */
+export interface BotRuntime {
+  spec: BotSpec;
+  /** Telegram user id of the bot (undefined in console mode). */
+  id?: number;
+  username?: string;
+  /** Can this bot post in the chat? undefined = unknown. */
+  canPost?: (chatId: number) => Promise<boolean | undefined>;
+}
+
+export interface BotRow {
+  name: string;
+  username?: string;
+  id?: number;
+  primary: boolean;
+  self: boolean;
+  defaultAgent?: string;
+  /** Present in this chat (true / false / unknown). */
+  inChat?: boolean;
+}
+
+export interface HandoffDeps {
+  /** Deliver a message into a bot's session for the target (creates it if needed). */
+  deliver: (target: Target, text: string) => Promise<void>;
+  tx: Transport;
+  now?: () => number;
+}
+
+/** Bot registry plus `tgmux bots` / `tgmux handoff`. */
+export class BotHub {
+  private bots = new Map<string, BotRuntime>();
+  private memberCache = new Map<string, { v: boolean | undefined; at: number }>();
+  private recent = new Map<string, number[]>();
+
+  constructor(
+    readonly specs: BotSpec[],
+    private deps: HandoffDeps,
+  ) {}
+
+  register(rt: BotRuntime): void {
+    this.bots.set(rt.spec.name, rt);
+  }
+
+  get primary(): string {
+    return this.specs[0].name;
+  }
+
+  runtime(name: string): BotRuntime | undefined {
+    return this.bots.get(name);
+  }
+
+  /** Telegram ids of all bots of this daemon (their messages are handled in-process, not via updates). */
+  ownIds(): Set<number> {
+    return new Set([...this.bots.values()].map((b) => b.id).filter((x): x is number => x !== undefined));
+  }
+
+  /** Telegram bot id as used in history records (`console` without a token). */
+  historyId(name: string | undefined): string | undefined {
+    const rt = this.bots.get(name || this.primary);
+    return rt?.id !== undefined ? String(rt.id) : rt ? 'console' : undefined;
+  }
+
+  /** Find a bot by name, @username or numeric id. */
+  find(ref: string): BotRuntime | undefined {
+    const r = ref.trim().replace(/^@/, '').toLowerCase();
+    for (const b of this.bots.values()) {
+      if (b.spec.name === r || b.username?.toLowerCase() === r || (b.id !== undefined && String(b.id) === r)) return b;
+    }
+    return undefined;
+  }
+
+  private async inChat(b: BotRuntime, chatId: number): Promise<boolean | undefined> {
+    if (!b.canPost) return undefined;
+    const k = `${b.spec.name}:${chatId}`;
+    const c = this.memberCache.get(k);
+    const now = (this.deps.now ?? Date.now)();
+    if (c && now - c.at < 5 * 60e3) return c.v;
+    const v = await b.canPost(chatId).catch(() => undefined);
+    this.memberCache.set(k, { v, at: now });
+    return v;
+  }
+
+  /** Bots of this daemon; with a target, also whether each one is in that chat. */
+  async list(where?: Target): Promise<BotRow[]> {
+    const self = where ? botOf(where) : undefined;
+    const rows: BotRow[] = [];
+    for (const s of this.specs) {
+      const b = this.bots.get(s.name);
+      rows.push({
+        name: s.name,
+        username: b?.username,
+        id: b?.id,
+        primary: s.primary,
+        self: s.name === self,
+        defaultAgent: s.defaultAgent,
+        inChat: where && b ? (s.name === self ? true : await this.inChat(b, where.chatId)) : undefined,
+      });
+    }
+    return rows;
+  }
+
+  /** `tgmux handoff <bot> <message>` from inside a session. */
+  async handoff(rec: SessionRec, ref: string, message: string): Promise<{ bot: string; username?: string }> {
+    const text = message.trim();
+    if (!text) throw new Error('交接內容是空的');
+    if (text.length > 8000) throw new Error('交接內容太長（上限 8000 字）');
+    if (rec.status !== 'active') throw new Error('session is closed');
+    const fromName = botOf(rec.target);
+    const to = this.find(ref);
+    if (!to) throw new Error(`找不到 bot「${ref}」。用 tgmux bots 查看這個 daemon 的 bot。`);
+    if (to.spec.name === fromName) throw new Error('不能交接給自己');
+    if ((await this.inChat(to, rec.target.chatId)) === false) {
+      throw new Error(`bot「${to.spec.name}」不在這個聊天室（或使用者還沒私訊過它），請先把它加進來。`);
+    }
+    this.rateLimit(rec.target);
+    const from = this.bots.get(fromName);
+    const fromLabel = from?.username ? `@${from.username}` : fromName;
+    const toLabel = to.username ? `@${to.username}` : to.spec.name;
+    // Visible message from the current bot, addressed to the other one.
+    await this.deps.tx.send(rec.target, `🤝 交接給 ${escapeHtml(toLabel)}\n${mdToHtml(text)}`, { plain: `🤝 交接給 ${toLabel}\n${text}` });
+    const target: Target = { ...rec.target, bot: to.spec.name };
+    await this.deps.deliver(target, `[來自 ${fromLabel}（bot）的交接]\n${text}`);
+    audit('bot.handoff', { from: fromName, to: to.spec.name, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0, session: rec.id });
+    return { bot: to.spec.name, username: to.username };
+  }
+
+  /** At most 12 hand-offs per chat/topic per 10 minutes: stops two bots from ping-ponging forever. */
+  private rateLimit(t: Target): void {
+    const now = (this.deps.now ?? Date.now)();
+    const k = `${t.chatId}:${t.threadId ?? 0}`;
+    const hits = (this.recent.get(k) ?? []).filter((x) => now - x < 10 * 60e3);
+    if (hits.length >= 12) throw new Error('這個聊天室 10 分鐘內交接太多次，已暫停交接（避免 bot 互相無限交接）。');
+    hits.push(now);
+    this.recent.set(k, hits);
+  }
+}
+
+/** Prefixes console output with the bot name (console mode with several bots). */
+export class LabeledTransport implements Transport {
+  constructor(
+    private label: string,
+    private inner: Transport,
+  ) {}
+  private tag() {
+    process.stdout.write(`\n[${this.label}]`);
+  }
+  send(t: Target, html: string, opts?: SendOpts) {
+    this.tag();
+    return this.inner.send(t, html, opts);
+  }
+  edit(t: Target, id: number, html: string, opts?: SendOpts) {
+    return this.inner.edit(t, id, html, opts);
+  }
+  sendFile(t: Target, file: string, caption?: string) {
+    this.tag();
+    return this.inner.sendFile(t, file, caption);
+  }
+  typing(t: Target) {
+    return this.inner.typing(t);
+  }
+  react(t: Target, id: number, emoji: string) {
+    this.tag();
+    return this.inner.react(t, id, emoji);
+  }
+}
+
+export function formatBots(rows: BotRow[]): string {
+  if (!rows.length) return '沒有 bot';
+  return rows
+    .map((r) => {
+      const tags = [r.self ? '你自己' : '', r.primary ? '主 bot' : '', r.inChat === true ? '在此聊天室' : r.inChat === false ? '不在此聊天室' : ''].filter(Boolean).join('、');
+      return `${r.name}${r.username ? `  @${r.username}` : ''}${r.defaultAgent ? `  agent=${r.defaultAgent}` : ''}${tags ? `  （${tags}）` : ''}`;
+    })
+    .join('\n');
+}

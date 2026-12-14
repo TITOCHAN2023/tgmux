@@ -1,12 +1,17 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import { warn } from './log.js';
+import type { ScheduleIpcReq } from './schedule/commands.js';
 
 export type IpcRequest =
   | { op: 'send'; session: string; secret: string; text?: string; files?: string[] }
   | { op: 'hook'; session: string; secret: string; event: string; payload: Record<string, unknown> }
   | { op: 'history'; session: string; secret: string; scope?: 'session' | 'topic' | 'chat'; limit?: number; since?: number; until?: number; query?: string }
-  | { op: 'status' };
+  | { op: 'status' }
+  // ---- automation / multi-bot
+  | ScheduleIpcReq
+  | { op: 'bots'; session: string; secret: string }
+  | { op: 'handoff'; session: string; secret: string; bot: string; text: string };
 
 export type IpcHandler = (req: IpcRequest) => Promise<unknown>;
 
