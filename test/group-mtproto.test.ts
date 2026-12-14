@@ -269,3 +269,25 @@ test('telegram: command meta (raw text, quote), addressed hook for bound chats, 
     await stop();
   }
 });
+
+test('real-group client: channel kept for /dismiss delete; teleproto-style WebSocketTransport replaces useWSS', async () => {
+  const log: any[] = [];
+  class WebSocketTransport {
+    kind = 'wss';
+  }
+  const mod = () => ({ ...fakeGram(log), WebSocketTransport: WebSocketTransport as any, name: 'teleproto' });
+  const c = new GramUserClient({ apiId: 1, apiHash: 'x', session: SESSION, savedAt: 't' }, { useWSS: true }, async () => mod());
+  const r = await c.createGroup('t', 'a', []);
+  assert.deepEqual(r.channel, { id: '5550001', accessHash: 'h' });
+  assert.equal(log[0].opts.useWSS, undefined);
+  assert.equal(log[0].opts.transport?.kind, 'wss');
+  if (Api.channels.DeleteChannel) {
+    log.length = 0;
+    await c.deleteGroup({ id: '5550001', accessHash: '77' });
+    const del = log.find((l) => l.name === 'channels.DeleteChannel');
+    assert.ok(del, JSON.stringify(log.map((l) => l.op)));
+    assert.equal(String(del.req.channel.channelId), '5550001');
+    assert.equal(String(del.req.channel.accessHash), '77');
+    assert.equal(log.at(-1).op, 'disconnect');
+  }
+});

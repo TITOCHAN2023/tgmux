@@ -163,7 +163,7 @@ export interface BotConfig extends ChatOptions {
   capabilities?: string[];
   description?: string;
   // ---- /g group creation (src/group/)
-  /** Defaults for /g from this bot: agents, autoStart, dir, backend, privateReplyMode. */
+  /** Defaults for /g from this bot: agents, autoStart, dir, backend, privateReplyMode, tag, avatar, card, roleProfile. */
   groupCreation?: GroupCreationDefaults;
 }
 

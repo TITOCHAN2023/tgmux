@@ -66,7 +66,7 @@ import { usageCmd } from './usage/cli.js';
 import { parseSendArgs, sendUsage, type SendArgs } from './sendmode/send-args.js';
 import { skillByName, skillMarkdown, SKILLS } from './sendmode/skills.js';
 // ---- /g group creation (src/group/)
-import { groupCmd, makeGroupService } from './group/index.js';
+import { groupCmd, groupExtras, makeGroupService } from './group/index.js';
 import type { CommandMeta } from './group/types.js';
 import { adminsFor, allowedFor as liveAllowedFor } from './admin.js';
 // ---- extensions: plugins, model proxy, decision board (src/plugins/, src/proxy/, src/decide/)
@@ -465,7 +465,9 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   // ---- end dashboard2
 
   // ---- chat features (package B, src/chatcmd/): grants, mention mode, oncall, roles, pickers, feedback, project, whiteboard
-  const chat = makeChatWiring({ cfg, specs, store, manager, router, history: history ? { query: (q) => history.query(q) } : undefined, historyBot: (name) => historyBot(name), groupCommands: groupSvc.commands() as any });
+  const chat = makeChatWiring({ cfg, specs, store, manager, router, history: history ? { query: (q) => history.query(q) } : undefined, historyBot: (name) => historyBot(name), groupCommands: { ...groupSvc.commands(), ...groupSvc.chatHooks() } as any });
+  // ---- /g extras: --role-profile, --card, /invite all, /dismiss (src/group/service.ts GroupExtras)
+  groupSvc.attach(groupExtras({ chat: chat.features, store, manager, history: history ? (q) => history.query(q) : undefined }));
 
   const commands: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>> = {
     ...dash2.commands, // dashboard2: /dash

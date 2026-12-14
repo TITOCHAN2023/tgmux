@@ -7,7 +7,10 @@ import { test } from 'node:test';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-group-'));
 process.env.TGMUX_HOME = home;
-const { parseGroupArgs, parseGroupCreationDefaults, topicColor, TOPIC_COLORS } = await import('../src/group/args.ts');
+const { parseGroupArgs, parseGroupCreationDefaults, topicColor, TOPIC_COLORS, tagColor, tagPrefix, isEmoji } = await import('../src/group/args.ts');
+const { requestChatKeyboard, isCancelLabel, resolveSharedChat, addBotLink, newRequestId } = await import('../src/group/request-chat.ts');
+const { avatarText, isAvatarPath, readAvatarFile } = await import('../src/group/avatar.ts');
+const { parseGroupForm } = await import('../src/group/dashboard.ts');
 const { placeholderTitle, truncateTitle, sanitizeTitleOutput, planTitler, generateTitle, buildTitlePrompt } = await import('../src/group/title.ts');
 const { createWorktree, validBranchName, autoBranchName } = await import('../src/group/worktree.ts');
 const { GroupService, startPrompt } = await import('../src/group/service.ts');
@@ -44,12 +47,104 @@ test('/g args: options on the first line only, defaults, opt-outs, --, unknown f
   assert.throws(() => parseGroupArgs('--agents a,,b'), /逗號/);
   assert.throws(() => parseGroupArgs('--dir "/a'), /格式|引號/);
   assert.deepEqual(parseGroupCreationDefaults({ agents: [' a ', 'a'], autoStart: true, backend: 'auto', privateReplyMode: 'group' }), { agents: ['a'], autoStart: true, backend: 'auto', privateReplyMode: 'group' });
-  assert.throws(() => parseGroupCreationDefaults({ tag: 'x' }), /不認得/);
+  assert.throws(() => parseGroupCreationDefaults({ foo: 'x' }), /不認得/);
   assert.throws(() => parseGroupCreationDefaults({ autoStart: 'yes' }), /true 或 false/);
   assert.equal(topicColor('green', 0), TOPIC_COLORS.green);
   assert.equal(topicColor(0x6fb9f0, 0), 0x6fb9f0);
   assert.ok(Object.values(TOPIC_COLORS).includes(topicColor(undefined, 12345)));
   assert.throws(() => topicColor('black', 0), /顏色/);
+});
+
+test('/g round 2 args: --space, --tag, --avatar, --card, --role-profile, defaults', () => {
+  assert.equal(parseGroupArgs('x --space group').backend, 'request_chat');
+  assert.equal(parseGroupArgs('x --space real').backend, 'mtproto');
+  assert.equal(parseGroupArgs('x --space=topic').backend, 'topic');
+  assert.throws(() => parseGroupArgs('x --space moon'), /--space/);
+  assert.throws(() => parseGroupArgs('x --space group --real'), /重複/);
+  const a = parseGroupArgs('需求 --tag "項目 A" --avatar name --card --role-profile collab-main');
+  assert.equal(a.name, '需求');
+  assert.equal(a.tag, '項目 A');
+  assert.equal(a.avatar, 'name');
+  assert.equal(a.card, true);
+  assert.equal(a.roleProfile, 'collab-main');
+  assert.throws(() => parseGroupArgs('x --role-profile "a b"'), /role-profile/);
+  assert.throws(() => parseGroupArgs(`x --tag ${'t'.repeat(61)}`), /60/);
+  const d = { tag: 'ops', avatar: 'name', card: true, roleProfile: 'p' };
+  const b = parseGroupArgs('x --no-tag --avatar off --no-card', d);
+  assert.equal(b.tag, undefined);
+  assert.equal(b.avatar, undefined);
+  assert.equal(b.card, undefined);
+  assert.equal(b.roleProfile, 'p');
+  assert.deepEqual(parseGroupCreationDefaults({ backend: 'request_chat', tag: ' ops ', card: false, roleProfile: 'p' }), { backend: 'request_chat', tag: 'ops', card: false, roleProfile: 'p' });
+  assert.throws(() => parseGroupCreationDefaults({ card: 'yes' }), /card/);
+  assert.throws(() => parseGroupCreationDefaults({ roleProfile: 'a b' }), /role-profile/);
+  assert.equal(tagColor('green'), TOPIC_COLORS.green);
+  assert.equal(tagColor('#6fb9f0'), TOPIC_COLORS.blue);
+  assert.equal(tagColor('ops'), undefined);
+  assert.equal(tagPrefix('ops'), '[ops] ');
+  assert.equal(tagPrefix('green'), '');
+  assert.equal(tagPrefix('🔥'), '🔥 ');
+  assert.ok(isEmoji('🔥') && !isEmoji('ops') && !isEmoji('🔥 long text here'));
+});
+
+test('request_chat: keyboard fields, cancel label in both locales, shared chat resolution (migration, rights)', async () => {
+  const id = newRequestId();
+  assert.ok(Number.isInteger(id) && id > 0 && id <= 0x7fffffff);
+  const kb: any = requestChatKeyboard(42);
+  const rc = kb.keyboard[0][0].request_chat;
+  assert.equal(rc.request_id, 42);
+  assert.equal(rc.chat_is_channel, false);
+  assert.equal(rc.chat_is_created, true);
+  assert.equal(rc.request_title, true);
+  assert.equal(rc.request_username, true);
+  // ChatAdministratorRights: every required field present; the user's rights cover the bot's.
+  for (const k of ['is_anonymous', 'can_manage_chat', 'can_delete_messages', 'can_manage_video_chats', 'can_restrict_members', 'can_promote_members', 'can_change_info', 'can_invite_users', 'can_post_stories', 'can_edit_stories', 'can_delete_stories']) {
+    assert.equal(typeof rc.bot_administrator_rights[k], 'boolean', k);
+    assert.ok(!rc.bot_administrator_rights[k] || rc.user_administrator_rights[k], k);
+  }
+  assert.equal(kb.one_time_keyboard, true);
+  assert.ok(isCancelLabel(kb.keyboard[1][0].text));
+  assert.ok(isCancelLabel('✖️ Cancel'));
+  assert.ok(!isCancelLabel('cancel the build'));
+  assert.match(addBotLink('helper_bot'), /^https:\/\/t\.me\/helper_bot\?startgroup=tgmux&admin=/);
+
+  const calls: string[] = [];
+  const api: any = {
+    async getChat(chatId: number) {
+      calls.push(`getChat ${chatId}`);
+      if (chatId === -5) throw Object.assign(new Error('migrated'), { description: 'Bad Request: group chat was upgraded to a supergroup chat', parameters: { migrate_to_chat_id: -1005 } });
+      return { id: chatId, type: chatId === -7 ? 'channel' : 'supergroup', title: 'T' };
+    },
+    async getChatMember(chatId: number) {
+      return { status: chatId === -1005 ? 'administrator' : 'member' };
+    },
+  };
+  const r = await resolveSharedChat(api, -5, 1);
+  assert.equal(r.chatId, -1005);
+  assert.deepEqual(calls, ['getChat -5', 'getChat -1005']);
+  await assert.rejects(resolveSharedChat(api, -6, 1), /不是管理員/);
+  await assert.rejects(resolveSharedChat(api, -7, 1), /頻道/);
+});
+
+test('avatar helpers and the dashboard form parser', () => {
+  assert.equal(avatarText('[ops] 支付重構'), '支');
+  assert.equal(avatarText('card race bug'), 'CR');
+  assert.equal(avatarText('demo'), 'DE');
+  assert.equal(avatarText('🔥!'), '#');
+  assert.ok(isAvatarPath('~/a.png') && isAvatarPath('./x.JPG') && !isAvatarPath('name') && !isAvatarPath('🔥'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-avatar-'));
+  fs.writeFileSync(path.join(dir, 'a.png'), 'png');
+  assert.equal(readAvatarFile('a.png', dir).name, 'a.png');
+  assert.throws(() => readAvatarFile('b.png', dir), /找不到/);
+  assert.throws(() => readAvatarFile('a.gif', dir), /jpg/);
+
+  const f = parseGroupForm({ bot: 'main', name: 'n', agents: ['b'], backend: 'request_chat', card: true, start: 'yes' });
+  assert.equal(f.backend, 'request_chat');
+  assert.equal(f.start, false);
+  assert.equal(f.card, true);
+  assert.throws(() => parseGroupForm({ backend: 'x' }), /backend/);
+  assert.throws(() => parseGroupForm({ agents: 'b' }), /agents/);
+  assert.throws(() => parseGroupForm({ name: 'x'.repeat(200) }), /name/);
 });
 
 // ---------------------------------------------------------------- titles
@@ -460,4 +555,48 @@ test('English: /g usage and errors, /reply-mode, start prompt, placeholder title
     assert.match(out, /^Switched to <b>group<\/b>: /);
     assert.ok(!cjk.test(out), out);
   });
+});
+
+test('/g real group: --role-profile / --card / --avatar name via extras; /dismiss and /dismiss delete; /invite all', async () => {
+  const deleted: any[] = [];
+  const client = {
+    createGroup: async () => ({ chatId: -1005550002, inviteLink: 'https://t.me/+r', failures: [], channel: { id: '5550002', accessHash: '9' } }),
+    deleteGroup: async (c: any) => void deleted.push(c),
+  };
+  const h = harness({ userClient: () => client });
+  const applied: any[] = [];
+  const cards: any[] = [];
+  const closed: any[] = [];
+  h.svc.attach({
+    roleProfileExists: (n) => n === 'p1',
+    applyRoleProfile: (bot, chatId, name) => (applied.push({ bot, chatId, name }), 'applied'),
+    projectCard: async (dest, o) => void cards.push({ dest, o }),
+    participants: async () => [7, 55, 111],
+    closeSessions: async (chatId, threadId, bots) => (closed.push({ chatId, threadId, bots }), 2),
+  });
+  const g = h.svc.commands().g;
+  await g({ chatId: 7, bot: 'main' }, '--real --role-profile nope x', 7, { messageId: 3, chatType: 'private', rawText: '/g' } as any);
+  await h.svc.idle();
+  assert.match(h.sent.at(-1)!.html, /找不到角色配置集「nope」/);
+  await g({ chatId: -1009, bot: 'main' }, '--real --role-profile p1 --card --tag ops 支付', 7, { messageId: 3, chatType: 'supergroup', rawText: '/g' } as any);
+  await h.svc.idle();
+  const rec = h.groups.get('main/-1005550002:0')!;
+  assert.equal(rec.title, '[ops] 支付');
+  assert.deepEqual(rec.channel, { id: '5550002', accessHash: '9' });
+  assert.deepEqual(applied, [{ bot: 'main', chatId: -1005550002, name: 'p1' }]);
+  assert.equal(cards[0].dest.chatId, -1005550002);
+  assert.equal(cards[0].o.goal, '支付');
+
+  const hooks = h.svc.chatHooks();
+  assert.equal(await hooks.dismiss({ chatId: -1001234, bot: 'main' }, '', 7), undefined, 'not a /g space: default /dismiss');
+  assert.equal(await hooks.invite({ chatId: -1005550002, bot: 'main' }, '@x', 7), undefined, 'not "all": default /invite');
+  assert.match((await hooks.invite({ chatId: -1005550002, bot: 'main' }, 'all', 8))!, /只有建立這個空間的人/);
+  // /invite all: participants of the origin group, minus the sender and own bots (the fake api has no sendMessage → console note).
+  assert.match((await hooks.invite({ chatId: -1005550002, bot: 'main' }, 'all', 7))!, /console/);
+  assert.match((await hooks.dismiss({ chatId: -1005550002, bot: 'main' }, '', 8))!, /只有建立這個空間的人/);
+  assert.equal(await hooks.dismiss({ chatId: -1005550002, bot: 'main' }, 'delete', 7), '');
+  assert.deepEqual(closed[0], { chatId: -1005550002, threadId: undefined, bots: ['main'] });
+  assert.deepEqual(deleted, [{ id: '5550002', accessHash: '9' }]);
+  assert.equal(h.groups.get('main/-1005550002:0'), undefined);
+  assert.match(h.sent.at(-1)!.html, /正在用建群的帳號刪除群組/);
 });

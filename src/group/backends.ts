@@ -4,12 +4,20 @@ import { MtprotoError, type UserClient } from './mtproto.js';
 
 /** The Bot API calls /g uses (grammY's `bot.api` satisfies it). */
 export interface GroupBotApi {
-  createForumTopic(chatId: number, name: string, other?: { icon_color?: any }): Promise<{ message_thread_id: number; name?: string }>;
-  editForumTopic(chatId: number, threadId: number, other?: { name?: string }): Promise<unknown>;
+  createForumTopic(chatId: number, name: string, other?: { icon_color?: any; icon_custom_emoji_id?: string }): Promise<{ message_thread_id: number; name?: string }>;
+  editForumTopic(chatId: number, threadId: number, other?: { name?: string; icon_custom_emoji_id?: string }): Promise<unknown>;
   setChatTitle(chatId: number, title: string): Promise<unknown>;
   getChat(chatId: number): Promise<{ id: number; type: string; is_forum?: boolean; title?: string; username?: string }>;
   getChatMember(chatId: number, userId: number): Promise<{ status: string; can_manage_topics?: boolean; [k: string]: unknown }>;
   forwardMessage(chatId: number, fromChatId: number, messageId: number, other?: { message_thread_id?: number }): Promise<{ message_id: number }>;
+  // ---- round 2: request_chat backend, --avatar, /dismiss, /invite all (optional: older fakes lack them)
+  sendMessage?(chatId: number, text: string, other?: Record<string, unknown>): Promise<{ message_id: number }>;
+  createChatInviteLink?(chatId: number, other?: { name?: string; expire_date?: number; member_limit?: number }): Promise<{ invite_link: string }>;
+  exportChatInviteLink?(chatId: number): Promise<string>;
+  setChatPhoto?(chatId: number, photo: unknown): Promise<unknown>;
+  getForumTopicIconStickers?(): Promise<{ emoji?: string; custom_emoji_id?: string }[]>;
+  closeForumTopic?(chatId: number, threadId: number): Promise<unknown>;
+  leaveChat?(chatId: number): Promise<unknown>;
 }
 
 /** A running bot as /g sees it. */
@@ -70,6 +78,19 @@ export function topicCreateError(e: any, place: TopicPlace): GroupUserError {
   if (/not enough rights|CHAT_ADMIN_REQUIRED|rights/i.test(d)) return new GroupUserError(t('automation.group.topic.noRights', { error: d }));
   if (/not a forum|TOPICS_DISABLED|forum/i.test(d)) return new GroupUserError(t('automation.group.topic.notForum', { error: d }));
   return new GroupUserError(t('automation.group.topic.failed', { error: d }));
+}
+
+/** An invite link for a chat the bot administers (named link first, then the primary link). */
+export async function inviteLinkFor(api: GroupBotApi, chatId: number, username?: string): Promise<string | undefined> {
+  if (username) return `https://t.me/${username}`;
+  if (api.createChatInviteLink) {
+    try {
+      return (await api.createChatInviteLink(chatId, { name: 'tgmux /g' })).invite_link;
+    } catch {
+      // fall through to the primary link
+    }
+  }
+  return api.exportChatInviteLink ? await api.exportChatInviteLink(chatId) : undefined;
 }
 
 /** Wrap the user client so its failures become user errors. */

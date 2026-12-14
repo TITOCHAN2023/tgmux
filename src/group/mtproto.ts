@@ -47,6 +47,10 @@ export interface GramModule {
   StringSession: new (s: string) => unknown;
   Api: any;
   Logger?: new (level: string) => unknown;
+  /** teleproto: `useWSS` became `transport: new WebSocketTransport()`. */
+  WebSocketTransport?: new () => unknown;
+  /** Which package was loaded (teleproto / telegram). */
+  name?: string;
 }
 
 export interface GramClient {
@@ -63,17 +67,22 @@ export interface GramClient {
 
 let gramCache: Promise<GramModule> | undefined;
 
-/** Lazily import gramjs (`telegram`, or its maintained fork `teleproto`). */
+/**
+ * Lazily import the MTProto library: `teleproto` (the maintained gramjs fork) first, then gramjs
+ * (`telegram`, archived upstream). teleproto keeps the gramjs API we use (TelegramClient, Api,
+ * StringSession, Logger, invoke of channels.* / messages.*) and reads gramjs session strings, so an
+ * existing `tgmux group login` keeps working after switching. Neither is a dependency: install one.
+ */
 export function loadGram(): Promise<GramModule> {
   return (gramCache ??= (async () => {
     let lastErr: unknown;
-    for (const name of ['telegram', 'teleproto']) {
+    for (const name of ['teleproto', 'telegram']) {
       try {
         const mod: any = await import(name);
         const m = mod.default?.TelegramClient ? mod.default : mod;
         const StringSession = m.sessions?.StringSession ?? (await import(`${name}/sessions/index.js`)).StringSession;
         if (!m.TelegramClient || !m.Api || !StringSession) throw new Error(`${name}: unexpected module shape`);
-        return { TelegramClient: m.TelegramClient, Api: m.Api, Logger: m.Logger, StringSession };
+        return { TelegramClient: m.TelegramClient, Api: m.Api, Logger: m.Logger, StringSession, WebSocketTransport: m.WebSocketTransport, name };
       } catch (e) {
         lastErr = e;
       }
@@ -91,7 +100,7 @@ function clientOptions(mod: GramModule, cfg?: GroupConfig['mtproto']): Record<st
     connectionRetries: 3,
     // Longer flood waits surface as errors instead of silently stalling /g.
     floodSleepThreshold: 10,
-    ...(cfg?.useWSS ? { useWSS: true } : {}),
+    ...(cfg?.useWSS ? (mod.WebSocketTransport ? { transport: new mod.WebSocketTransport() } : { useWSS: true }) : {}),
     ...(cfg?.proxy ? { proxy: cfg.proxy } : {}),
     ...(mod.Logger ? { baseLogger: new mod.Logger('error') } : {}),
     deviceModel: 'tgmux',
@@ -116,6 +125,8 @@ export interface CreatedChat {
   inviteLink?: string;
   /** Bots that could not be added or promoted, with the reason. */
   failures: { bot: string; error: string }[];
+  /** The channel and its access hash, for `/dismiss delete`. */
+  channel?: { id: string; accessHash: string };
 }
 
 /** Admin rights given to the bots (enough to read every message, rename the chat, manage topics, invite). */
@@ -134,6 +145,8 @@ export const BOT_ADMIN_RIGHTS = {
 
 export interface UserClient {
   createGroup(title: string, about: string, botUsernames: string[]): Promise<CreatedChat>;
+  /** Delete a megagroup this account owns (`/dismiss delete`). */
+  deleteGroup?(channel: { id: string; accessHash: string }): Promise<void>;
 }
 
 /** gramjs-backed user client: one connection per operation, operations serialized. */
@@ -150,6 +163,30 @@ export class GramUserClient implements UserClient {
     const run = this.chain.then(() => this.doCreate(title, about, botUsernames));
     this.chain = run.catch(() => {});
     return run;
+  }
+
+  deleteGroup(channel: { id: string; accessHash: string }): Promise<void> {
+    const run = this.chain.then(() => this.doDelete(channel));
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  private async doDelete(channel: { id: string; accessHash: string }): Promise<void> {
+    const mod = await this.load();
+    const { Api } = mod;
+    const client = new mod.TelegramClient(new mod.StringSession(this.session.session), this.session.apiId, this.session.apiHash, clientOptions(mod, this.cfg));
+    try {
+      await client.connect();
+      if (!(await client.checkAuthorization())) throw new MtprotoError(t('automation.group.mt.sessionGone'));
+      // Native bigint: gramjs (big-integer) and teleproto both convert it for `long` fields.
+      await client.invoke(new Api.channels.DeleteChannel({ channel: new Api.InputChannel({ channelId: BigInt(channel.id), accessHash: BigInt(channel.accessHash) }) }));
+    } catch (e) {
+      if (e instanceof MtprotoError) throw e;
+      throw new MtprotoError(describeMtprotoError(e));
+    } finally {
+      await client.disconnect().catch(() => {});
+      await client.destroy?.().catch(() => {});
+    }
   }
 
   private async doCreate(title: string, about: string, botUsernames: string[]): Promise<CreatedChat> {
@@ -181,7 +218,7 @@ export class GramUserClient implements UserClient {
       } catch (e) {
         failures.push({ bot: '(invite link)', error: describeMtprotoError(e) });
       }
-      return { chatId, inviteLink, failures };
+      return { chatId, inviteLink, failures, channel: { id: String(ch.id), accessHash: String(ch.accessHash) } };
     } catch (e) {
       if (e instanceof MtprotoError) throw e;
       throw new MtprotoError(describeMtprotoError(e));

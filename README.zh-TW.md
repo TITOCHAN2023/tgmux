@@ -558,14 +558,16 @@ tgmux schedule update <id> --no-on-message
 
 `/g <名稱>`（也可以寫 `/group`）幫一個需求開一個專屬空間，**整個空間就是一個 CLI 會話**，裡面不用 @ bot 就會回答。對齊 botmux 的「一鍵新建會話群」。
 
-Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法），所以 `/g` 有兩種後端，用法一樣：
+Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法），所以 `/g` 有三種後端，用法一樣（`group.backend`，或每次用 `/g --space topic|group|real`）：
 
-| | 話題模式（預設） | 真群組模式（選用） |
-|---|---|---|
-| 建出來的是 | Forum 超級群組裡的一個新話題 | 一個新的超級群組 |
-| 需要 | 一個開啟話題的「工作區」群組，bot 是可管理話題的管理員 | `tgmux group login`：用**你自己的 Telegram 帳號**建群 |
-| 其他 bot（`--agents`） | 已經在工作區裡的 bot | 自動加進新群並設為管理員 |
-| 回執 | 話題的 t.me 連結 | 加群邀請連結 |
+| | 話題（`topic`，預設） | 自己建的群組（`request_chat`） | 真群組（`mtproto`，選用） |
+|---|---|---|---|
+| 建出來的是 | Forum 超級群組裡的一個新話題 | 你在 Telegram 自己的選群選單裡建立（或選擇）的群組 | 一個新的超級群組 |
+| 需要 | 一個開啟話題的「工作區」群組，bot 是可管理話題的管理員 | 不需要：bot 在私聊給你一個按鈕 | `tgmux group login`：用**你自己的 Telegram 帳號**建群 |
+| 其他 bot（`--agents`） | 已經在工作區裡的 bot | 回執裡附一鍵「加入群組」連結（bot 不能拉 bot） | 自動加進新群並設為管理員 |
+| 回執 | 話題的 t.me 連結 | 加群邀請連結 | 加群邀請連結 |
+
+**自己建的群組（`request_chat`）**：`/g --space group <名稱>`（或 `"group": { "backend": "request_chat" }`）會在你和 bot 的私聊送出一個鍵盤按鈕（Bot API `KeyboardButtonRequestChat`）；Telegram 只在私聊顯示這種按鈕，所以在群組裡下 `/g` 會請你到私聊。點按鈕選「建立新群組」（或你自己的群組），Telegram 會以要求的管理員權限把 bot 加進去，並告訴 tgmux 是哪個群（`chat_shared`）。之後整個群組就是一個會話，和真群組一樣。`/g` 有給名稱就改成那個名稱，否則保留你在 Telegram 裡取的群名。按 `✖️ 取消建群` 會取消；按鈕一天內有效。
 
 ### 話題模式：設定工作區
 
@@ -591,8 +593,12 @@ Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法）
 | `--agents a,b` / `--no-agents` | 一起帶上這個 daemon 的其他 bot（名稱、@username 或 id）；在指令裡 @ 它們也一樣。沒 @ 誰的訊息由建立的 bot 回答，@ 誰就是誰接手 |
 | `--dir <路徑>` | 綁定工作目錄：空間裡每個 bot 開會話都用它 |
 | `--branch <分支>` | 從 `--dir`（或目前目錄）的倉庫建 git worktree 並綁定。會檢查：倉庫存在、分支名稱合法、分支沒有在別的 worktree 使用、目標路徑不存在（絕不覆蓋）。預設放在 `<倉庫>-worktrees/<分支>`，可用 `group.worktreeDir` 改 |
-| `--topic` / `--real` | 這次用話題／真群組 |
+| `--space topic\|group\|real` | 這次用話題／選單裡自己建的群組／真群組（`--topic`、`--real` 是簡寫） |
 | `--color <顏色>` | 話題圖示顏色：blue、yellow、purple、green、pink、red（預設輪流） |
+| `--tag <標籤>` / `--no-tag` | 顏色名稱（或 Telegram 話題圖示裡有的 emoji）設定話題圖示；其他文字當名稱前綴 `[標籤]`，自動起標題時也會保留 |
+| `--avatar name\|<圖片>\|<emoji>\|off` | 群組頭像：名稱縮寫（需要 `@napi-rs/canvas`）或主機上的 `.jpg`／`.png`。話題不能設圖片，只能用 emoji 圖示 |
+| `--card` / `--no-card` | 在新空間釘選一張專案進度卡（和 `/project` 同一張），bot 用 `tgmux project` 更新 |
+| `--role-profile <名稱>` | 新群組裡每個 bot 套用這組 `/role profile` 裡自己的條目（只用在真群組：角色是整個聊天室共用的） |
 | `--` | 之後的內容都算名稱或任務 |
 
 - 選項只認第一行，第二行起原樣當任務；值有空白就加引號。缺值、重複的選項、找不到的 bot、不合法的分支都會在建立前報錯。
@@ -617,8 +623,15 @@ Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法）
 **每個 bot 的預設值**（`bots[].groupCreation`，指令裡的選項優先）：
 
 ```json
-{ "name": "main", "groupCreation": { "agents": ["codex"], "autoStart": true, "dir": "~/projects/app", "backend": "auto", "privateReplyMode": "chat" } }
+{ "name": "main", "groupCreation": { "agents": ["codex"], "autoStart": true, "dir": "~/projects/app", "backend": "auto", "privateReplyMode": "chat", "tag": "ops", "avatar": "name", "card": false, "roleProfile": "collab-main" } }
 ```
+
+**在 `/g` 空間裡**：
+
+- `/invite all`：產生邀請連結，私訊給 `/g` 來源聊天裡發過言的人（沒按過 bot「開始」的人 bot 無法私訊，回覆會告訴你幾人沒收到）。話題的話，私訊裡另附加入工作區群組的連結。
+- `/dismiss`：在話題裡會關閉它的會話並關閉話題（訊息保留、不會退出工作區）；在群組裡會關閉這個 daemon 所有 bot 的會話並退出。bot 不能刪除群組；用你帳號建的群組可用 `/dismiss delete` 以那個帳號刪除。兩者都只有空間的建立者或管理者能用。
+
+**Dashboard**：協作 →「建立群組」是同一張表單（bot、空間、名稱、任務、其他 bot、目錄、分支、標籤、頭像、角色配置集、專案卡），效果和在你和 bot 的私聊下 `/g` 一樣：回執、選群按鈕、私聊話題都在那裡。
 
 ### `/t`、`/tw`：在目前的 Forum 群組開話題
 
@@ -645,7 +658,7 @@ tgmux group status
 tgmux group logout    # 撤銷 Telegram 端的 session 並刪除本機副本
 ```
 
-登入後設定 `"group": { "backend": "mtproto" }`（或 `"auto"`：有登入就用真群組），或每次用 `/g --real`。`/g` 會用你的帳號建一個超級群組（`channels.createChannel`，megagroup）、把 bot 加進去並設為管理員（看得到所有訊息，不受隱私模式影響；可改群名、管理話題、邀請人，不能加管理員）、匯出邀請連結回給你。tgmux 記錄哪些群是這樣建的，整個群就是一個會話。這個模式用 [gramjs](https://github.com/gram-js/gramjs)（npm 套件 `telegram`，選用相依，用到時才載入）。gramjs 只支援 SOCKS 或 MTProxy，不支援 HTTP proxy：需要時設 `group.mtproto.proxy`（`{ "ip", "port", "socksType": 5 }`）或 `group.mtproto.useWSS: true`。
+登入後設定 `"group": { "backend": "mtproto" }`（或 `"auto"`：有登入就用真群組），或每次用 `/g --real`。`/g` 會用你的帳號建一個超級群組（`channels.createChannel`，megagroup）、把 bot 加進去並設為管理員（看得到所有訊息，不受隱私模式影響；可改群名、管理話題、邀請人，不能加管理員）、匯出邀請連結回給你。tgmux 記錄哪些群是這樣建的，整個群就是一個會話。這個模式需要一個 MTProto 函式庫，自行安裝、用到時才載入：[teleproto](https://www.npmjs.com/package/teleproto)（建議：gramjs 維護中的分支）或 [gramjs](https://github.com/gram-js/gramjs)（npm 套件 `telegram`，上游已封存）。tgmux 先試 `teleproto` 再試 `telegram`；teleproto 保留 tgmux 用到的 gramjs 呼叫、讀得懂 gramjs 的 session 字串，換過去不用重新登入（`npm uninstall telegram && npm install teleproto`）。只支援 SOCKS 或 MTProxy，不支援 HTTP proxy：需要時設 `group.mtproto.proxy`（`{ "ip", "port", "socksType": 5 }`）或 `group.mtproto.useWSS: true`（teleproto 會改用它的 WebSocket transport）。
 
 **風險，請先看完再開**：
 
