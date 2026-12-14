@@ -6,6 +6,8 @@ import path from 'node:path';
 import { loadConfig, loadToken, paths, type Config } from './config.js';
 import { activePairing, pairingFile } from './pairing.js';
 import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, versionOf } from './probe.js';
+import { agyHookInstalled, agyHooksPath } from './runners/agy-hooks.js';
+import { sandboxAvailable } from './runners/sandbox.js';
 import { cronInstalled, daemonPid, systemdUserAvailable, unitName, unitPath } from './service.js';
 
 export type Status = 'ok' | 'warn' | 'fail' | 'info';
@@ -96,6 +98,22 @@ function agentChecks(cfg: Config): Check[] {
     if (!seen.has(bin)) seen.set(bin, versionOf(bin));
     const v = seen.get(bin);
     out.push({ status: v || !isDefault ? 'ok' : 'warn', title, detail: `${bin}${v ? `  ${v}` : '（--version 失敗）'}`, hint: `手動執行 ${cmd} --version 看看錯誤` });
+  }
+  const sandboxed = Object.entries(cfg.agents).filter(([, s]) => s.sandbox).map(([n]) => n);
+  if (sandboxed.length) {
+    const sb = sandboxAvailable();
+    out.push(
+      sb.ok
+        ? { status: 'ok', title: '檔案沙箱（bwrap）', detail: `可用；啟用的 agent：${sandboxed.join('、')}` }
+        : { status: 'fail', title: '檔案沙箱（bwrap）', detail: sb.error, hint: `${sandboxed.join('、')} 設了 "sandbox": true；裝好 bubblewrap 或關掉這個設定` },
+    );
+  }
+  if (Object.values(cfg.agents).some((s) => s.command[0] === 'agy') && findExecutable('agy')) {
+    out.push(
+      agyHookInstalled()
+        ? { status: 'ok', title: 'Antigravity 提問轉發', detail: `已安裝（${agyHooksPath()}）` }
+        : { status: 'info', title: 'Antigravity 提問轉發', detail: '未安裝；執行 tgmux agy-hook install 讓 ask_question 轉到 Telegram' },
+    );
   }
   return out;
 }

@@ -17,13 +17,14 @@ What tgmux defends against:
 | Other local users | All state, secrets, history, audit logs and the IPC socket are created `0600`/`0700`; credential files that are group/world-accessible, owned by someone else, or symlinks are refused |
 | Symlink / partial-write tricks on credential files | Atomic writes via a unique `O_EXCL|O_NOFOLLOW` temp file + `rename`; reads use `O_NOFOLLOW` |
 | The AI CLI reading the bot token | Child processes get a scrubbed environment (`TGMUX_*`, `BOTMUX_*`, `CLAUDECODE*` removed); only the per-session id/secret is passed back in |
+| A hook posting fake questions | `ask` IPC calls need the per-session secret; questions are size-bounded and only shown in that session's chat |
 | One session reading another chat's history or posting into another chat | Every `tgmux send` / `tgmux history` / hook call carries a per-session secret; the daemon derives the chat/topic from the session record, never from the caller |
 | Untrusted hub clients | Bearer tokens (stored as SHA-256 hashes) with per-token bot/chat scope and read/write flags; revocation takes effect immediately |
 
 What it does **not** defend against (be honest about these):
 
 - **Anyone running as your OS user.** The encryption key lives in `~/.tgmux/secrets.key` next to the data, so the same user (or root, or malware running as you) can decrypt everything. Encryption at rest only protects copies of the data that do not include the key. For stronger separation set `TGMUX_MASTER_KEY` from an external secret manager instead of using the key file.
-- **The AI CLI itself.** It runs as your user with whatever permissions its own permission mode grants. A prompt-injected agent can read files, including `~/.tgmux`. Use `permissionMode` conservatively and run tgmux in a dedicated account or container for untrusted workloads.
+- **The AI CLI itself.** It runs as your user with whatever permissions its own permission mode grants. A prompt-injected agent can read files, including `~/.tgmux`. Use `permissionMode` conservatively and run tgmux in a dedicated account or container for untrusted workloads. The optional per-agent `"sandbox": true` (bubblewrap, Linux) narrows this to the working directory, the CLI's own state dirs and read-only tools; it hides `~/.tgmux`, `~/.ssh` and the rest of the home, but `/tmp` is shared, the network is open, and the CLI's own credentials stay readable to it.
 - **Telegram.** Messages pass through Telegram's servers (bot chats are not end-to-end encrypted).
 - **Message history is stored in plain text** (local JSONL files, `0600`) so it can be searched. Set `history.enabled: false` or shorten `history.retentionDays` if that is not acceptable.
 - **Plain HTTP hub.** `tgmux hub serve` speaks plain HTTP and binds to `127.0.0.1` by default. For remote daemons, put a TLS reverse proxy (Caddy, nginx) in front, or use an SSH tunnel / WireGuard. Never expose the plain port to a network.

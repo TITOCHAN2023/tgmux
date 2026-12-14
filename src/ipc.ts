@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import { warn } from './log.js';
+import type { AskRequest } from './runners/types.js';
 
 export type IpcRequest =
   | { op: 'send'; session: string; secret: string; text?: string; files?: string[] }
   | { op: 'hook'; session: string; secret: string; event: string; payload: Record<string, unknown> }
   | { op: 'history'; session: string; secret: string; scope?: 'session' | 'topic' | 'chat'; limit?: number; since?: number; until?: number; query?: string }
+  | { op: 'ask'; session: string; secret: string; agent?: string; questions: AskRequest['questions']; timeoutMs?: number }
   | { op: 'status' };
 
 export type IpcHandler = (req: IpcRequest) => Promise<unknown>;

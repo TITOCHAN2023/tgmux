@@ -9,7 +9,7 @@ import { readPrivateFile } from './secure-fs.js';
 export type Driver =
   | 'claude-tmux' // interactive Claude Code in tmux (hooks + transcript)
   | 'codex-tmux' // codex app-server + `codex --remote` TUI in tmux
-  | 'tui' // any TUI in tmux (profile: agy | generic)
+  | 'tui' // any TUI in tmux (profile: agy | opencode | cursor | kimi | copilot | gemini | generic)
   | 'claude-stream' // headless: claude -p stream-json
   | 'codex-app' // headless: codex app-server over stdio
   | 'acp'; // headless: Agent Client Protocol over stdio
@@ -21,6 +21,11 @@ export interface AgentSpec {
   /** Driver-specific options (e.g. codex sandbox/approvalPolicy, model). */
   options?: Record<string, unknown>;
   description?: string;
+  /**
+   * Run the CLI in a bubblewrap file sandbox (Linux only): fresh root, cwd and the CLI's
+   * own state dirs writable, the rest of the home hidden. `{ rw, ro }` adds paths.
+   */
+  sandbox?: boolean | { rw?: string[]; ro?: string[] };
 }
 
 export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
@@ -28,7 +33,11 @@ export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
   claude: { driver: 'claude-tmux', command: ['claude'], description: 'Claude Code（tmux TUI）' },
   codex: { driver: 'codex-tmux', command: ['codex'], description: 'OpenAI Codex（app-server + tmux TUI）' },
   agy: { driver: 'tui', command: ['agy'], options: { profile: 'agy' }, description: 'Antigravity（tmux TUI）' },
-  opencode: { driver: 'tui', command: ['opencode'], options: { profile: 'generic', readyPattern: 'ctrl\\+p commands' }, description: 'OpenCode（tmux TUI，畫面擷取）' },
+  opencode: { driver: 'tui', command: ['opencode'], options: { profile: 'opencode' }, description: 'OpenCode（tmux TUI，從 SQLite 讀輸出；無 sqlite3／python3 時改用畫面擷取）' },
+  cursor: { driver: 'tui', command: ['cursor-agent'], options: { profile: 'cursor' }, description: 'Cursor Agent（tmux TUI，畫面擷取；未實測）' },
+  kimi: { driver: 'tui', command: ['kimi'], options: { profile: 'kimi' }, description: 'Kimi Code（tmux TUI，OSC 7501；未實測）' },
+  copilot: { driver: 'tui', command: ['copilot'], options: { profile: 'copilot' }, description: 'GitHub Copilot CLI（tmux TUI，畫面擷取；未實測）' },
+  gemini: { driver: 'tui', command: ['gemini'], options: { profile: 'gemini' }, description: 'Gemini CLI（tmux TUI，畫面擷取；未實測）' },
   // headless: structured protocols, no terminal.
   'claude-headless': { driver: 'claude-stream', command: ['claude'], description: 'Claude Code（stream-json，無終端）' },
   'codex-headless': { driver: 'codex-app', command: ['codex'], description: 'Codex（app-server，無終端）' },

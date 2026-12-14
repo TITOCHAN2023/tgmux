@@ -1,7 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { warn } from '../log.js';
 import { RpcPeer, stdioTransport } from './jsonrpc.js';
+import { sandboxArgv } from './sandbox.js';
 import type { Runner, RunnerEvents, RunnerOptions } from './types.js';
+import { AcpUsage } from './usage.js';
 
 const KIND_LABEL: Record<string, string> = {
   allow_once: '✅ 允許',
@@ -27,11 +29,12 @@ export class AcpRunner implements Runner {
   private permits = new Map<string, (optionId: string | null) => void>();
   private nextPermit = 1;
   private stderrTail: string[] = [];
+  private usage = new AcpUsage();
 
   constructor(private o: RunnerOptions, private ev: RunnerEvents) {}
 
   async start(): Promise<void> {
-    const [bin, ...args] = this.o.command;
+    const [bin, ...args] = sandboxArgv(this.o.command, this.o);
     const proc = spawn(bin, args, { cwd: this.o.cwd, env: this.o.env, stdio: 'pipe' });
     this.proc = proc;
     proc.on('error', (e) => warn('acp spawn error', e.message));
@@ -90,6 +93,9 @@ export class AcpRunner implements Runner {
           this.ev.textBreak();
         }
         break;
+      case 'usage_update':
+        this.usage.onUpdate(u);
+        break;
     }
   }
 
@@ -133,6 +139,8 @@ export class AcpRunner implements Runner {
     this.rpc!.call('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text: body }] }).then(
       (res: any) => {
         this.inTurn = false;
+        const u = this.usage.flush(res);
+        if (u) this.ev.usage?.(u);
         const reason = res?.stopReason;
         this.ev.turnEnd({ ok: reason === 'end_turn', error: reason === 'end_turn' ? undefined : reason });
         const next = this.queue.shift();

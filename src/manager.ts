@@ -13,10 +13,12 @@ import { AcpRunner } from './runners/acp.js';
 import { CodexAppRunner, CodexTmuxRunner } from './runners/codex.js';
 import { StreamRunner } from './runners/stream.js';
 import { tmux, TmuxRunner, tmuxHasSession } from './runners/tmux.js';
-import { agyProfile, genericProfile, TuiRunner } from './runners/tui.js';
-import type { Runner, RunnerEvents } from './runners/types.js';
+import { tuiProfile, TuiRunner } from './runners/tui.js';
+import type { AskRequest, Runner, RunnerEvents } from './runners/types.js';
+import { describeAnswers } from './runners/ask.js';
+import { ASK_WAIT_MS } from './ask-hook.js';
 import { keyOf, type SessionRec, type Store, type Target } from './store.js';
-import type { Transport } from './transport.js';
+import type { Button, Transport } from './transport.js';
 
 interface Live {
   rec: SessionRec;
@@ -80,6 +82,7 @@ export class Manager {
   // ---------------------------------------------------------------- inbound
 
   async onMessage(m: InboundMessage): Promise<void> {
+    if (await this.answerByText(m)) return;
     const key = keyOf(m.target);
     const rec = this.store.activeFor(key) ?? this.createSession(m.target);
     const live = this.liveOf(rec);
@@ -180,6 +183,7 @@ export class Manager {
   /** Inline-button callback. Returns the toast text. */
   async onButton(data: string): Promise<string> {
     const [kind, id, key] = data.split(':');
+    if (kind === 'aq') return this.onAskButton(id, key);
     if (kind === 'stop') {
       const live = this.live.get(id);
       if (!live?.busy) return '已經結束了';
@@ -237,6 +241,159 @@ export class Manager {
 
   private async expireAsks(sessionId: string): Promise<void> {
     for (const [tok, a] of this.asks) if (a.sessionId === sessionId) await this.closeAsk(tok, '已失效');
+    this.expireQuestions(sessionId);
+  }
+
+  // ---------------------------------------------------------------- agent questions (ask forwarding)
+  // An agent's question (AskUserQuestion, Codex request_user_input, agy ask_question) is shown
+  // one question at a time with buttons: single choice answers on tap; multi choice toggles ✅
+  // and needs 送出; "其他" (or a free-text question) takes the user's next text message.
+
+  private questions = new Map<string, Questionnaire>();
+
+  /** Show questions in the session's chat and wait for the answers (undefined: dismissed or timed out). */
+  askUser(rec: SessionRec, questions: AskRequest['questions'], timeoutMs = ASK_WAIT_MS): Promise<{ answers?: string[][]; timedOut?: boolean }> {
+    if (!questions.length) return Promise.resolve({});
+    return new Promise((resolve) => {
+      const tok = crypto.randomBytes(5).toString('hex');
+      const q: Questionnaire = {
+        tok,
+        sessionId: rec.id,
+        target: rec.target,
+        agent: rec.agent,
+        questions,
+        idx: 0,
+        answers: [],
+        selected: new Set(),
+        typing: !questions[0].options.length,
+        resolve,
+        timer: setTimeout(() => void this.closeQuestions(q, undefined, `⏰ ${Math.round(timeoutMs / 60_000)} 分鐘內沒有回答，已撤回`, true), timeoutMs),
+      };
+      q.timer.unref?.();
+      this.questions.set(tok, q);
+      void this.renderQuestion(q).catch((e) => {
+        warn('ask: cannot show question', e?.message);
+        void this.closeQuestions(q, undefined, '無法顯示問題');
+      });
+    });
+  }
+
+  private async ipcAsk(rec: SessionRec, req: Extract<IpcRequest, { op: 'ask' }>): Promise<{ answers: string[][] | null; reason?: string }> {
+    const questions = sanitizeQuestions(req.questions);
+    if (!questions.length) throw new Error('no questions');
+    const timeoutMs = Math.min(Math.max(Number(req.timeoutMs) || ASK_WAIT_MS, 10_000), ASK_WAIT_MS);
+    audit('ask.forward', { session: rec.id, agent: rec.agent, questions: questions.length });
+    const { answers, timedOut } = await this.askUser(rec, questions, timeoutMs);
+    if (answers) return { answers };
+    return {
+      answers: null,
+      reason: timedOut
+        ? `tgmux showed these questions to the user in Telegram, but nobody answered within ${Math.round(timeoutMs / 60_000)} minutes, so they were withdrawn. Do not assume an answer; continue without it or ask again in your reply.`
+        : undefined,
+    };
+  }
+
+  private async renderQuestion(q: Questionnaire): Promise<void> {
+    const cur = q.questions[q.idx];
+    const n = q.questions.length;
+    const lines = [`❓ <b>${escapeHtml(q.agent)} 提問</b>${n > 1 ? `（${q.idx + 1}/${n}）` : ''}`];
+    if (cur.header && cur.header !== cur.question) lines.push(`<b>${escapeHtml(cur.header)}</b>`);
+    lines.push(escapeHtml(cur.question.slice(0, 2500)));
+    const described = cur.options.some((o) => o.description && o.description !== o.label);
+    if (described) {
+      lines.push('', ...cur.options.map((o, i) => `${i + 1}. <b>${escapeHtml(o.label)}</b>${o.description && o.description !== o.label ? ` — ${escapeHtml(o.description.slice(0, 300))}` : ''}`));
+    }
+    const rows: Button[][] = [];
+    if (q.typing) {
+      lines.push('', '<i>✏️ 請直接傳送文字作為回答。</i>');
+      if (cur.options.length) rows.push([{ text: '↩️ 返回選項', data: `aq:${q.tok}:b` }]);
+    } else {
+      cur.options.forEach((o, i) => {
+        const mark = cur.multiSelect ? (q.selected.has(i) ? '✅ ' : '⬜ ') : '';
+        rows.push([{ text: `${mark}${i + 1}. ${o.label}`.slice(0, 60), data: `aq:${q.tok}:o${i}` }]);
+      });
+      const extra: Button[] = [];
+      if (cur.multiSelect) extra.push({ text: `送出（${q.selected.size}）`, data: `aq:${q.tok}:s` });
+      if (cur.allowOther) extra.push({ text: '✏️ 其他', data: `aq:${q.tok}:x` });
+      if (extra.length) rows.push(extra);
+    }
+    rows.push([{ text: '略過', data: `aq:${q.tok}:c` }]);
+    const html = lines.join('\n');
+    if (q.messageId) await this.tx.edit(q.target, q.messageId, html, { buttons: rows });
+    else q.messageId = await this.tx.send(q.target, html, { buttons: rows });
+  }
+
+  private async onAskButton(tok: string, key: string | undefined): Promise<string> {
+    const q = this.questions.get(tok);
+    if (!q) return '這個問題已失效';
+    const cur = q.questions[q.idx];
+    const k = key ?? '';
+    if (k.startsWith('o')) {
+      const i = Number(k.slice(1));
+      const opt = cur.options[i];
+      if (!opt) return '';
+      if (!cur.multiSelect) {
+        await this.nextQuestion(q, [opt.label]);
+        return opt.label.slice(0, 60);
+      }
+      if (q.selected.has(i)) q.selected.delete(i);
+      else q.selected.add(i);
+      await this.renderQuestion(q);
+      return '';
+    }
+    if (k === 's') {
+      if (!q.selected.size) return '請至少選一項';
+      await this.nextQuestion(q, [...q.selected].sort((a, b) => a - b).map((i) => cur.options[i].label));
+      return '已送出';
+    }
+    if (k === 'x' || k === 'b') {
+      q.typing = k === 'x';
+      await this.renderQuestion(q);
+      return k === 'x' ? '請傳送文字' : '';
+    }
+    if (k === 'c') {
+      await this.closeQuestions(q, undefined, '已略過');
+      return '已略過';
+    }
+    return '';
+  }
+
+  /** A text message answers the pending question of this chat when it takes free text. */
+  private async answerByText(m: InboundMessage): Promise<boolean> {
+    const text = m.text.trim();
+    if (!text) return false;
+    const key = keyOf(m.target);
+    for (const q of this.questions.values()) {
+      if (keyOf(q.target) !== key) continue;
+      const cur = q.questions[q.idx];
+      if (!q.typing && !cur.allowOther) continue;
+      if (m.messageId) void this.tx.react(m.target, m.messageId, '✍').catch(() => {});
+      await this.nextQuestion(q, [text]);
+      return true;
+    }
+    return false;
+  }
+
+  private async nextQuestion(q: Questionnaire, answer: string[]): Promise<void> {
+    q.answers.push(answer);
+    q.idx++;
+    q.selected.clear();
+    if (q.idx >= q.questions.length) return this.closeQuestions(q, q.answers);
+    q.typing = !q.questions[q.idx].options.length;
+    await this.renderQuestion(q);
+  }
+
+  private async closeQuestions(q: Questionnaire, answers: string[][] | undefined, note?: string, timedOut = false): Promise<void> {
+    if (!this.questions.delete(q.tok)) return;
+    clearTimeout(q.timer);
+    q.resolve({ answers, timedOut });
+    const req = { id: q.tok, questions: q.questions };
+    const html = `❓ <b>${escapeHtml(q.agent)} 提問</b>\n${escapeHtml(describeAnswers(req, answers).slice(0, 3000))}${note ? `\n<i>${escapeHtml(note)}</i>` : ''}`;
+    if (q.messageId) await this.tx.edit(q.target, q.messageId, html).catch(() => {});
+  }
+
+  private expireQuestions(sessionId: string): void {
+    for (const q of this.questions.values()) if (q.sessionId === sessionId) void this.closeQuestions(q, undefined, '已失效（回合結束）');
   }
 
   // ---------------------------------------------------------------- dashboard / web terminal
@@ -321,6 +478,10 @@ export class Manager {
     if (!rec || typeof req.secret !== 'string' || !timingSafeEqualStr(rec.secret, req.secret)) {
       audit('ipc.auth_failed', { op: req.op, session: String(req.session).slice(0, 64) });
       throw new Error('unknown session or bad secret');
+    }
+    if (req.op === 'ask') {
+      if (rec.status !== 'active') throw new Error('session is closed');
+      return this.ipcAsk(rec, req);
     }
     if (req.op === 'hook') {
       const live = this.live.get(rec.id);
@@ -483,6 +644,7 @@ export class Manager {
       sessionName: tmuxName(rec),
       hookCommand: `${shq(process.execPath)} ${shq(path.join(this.binDir, '..', 'dist', 'cli.js'))} hook`,
       transcriptPath: rec.transcriptPath,
+      sandbox: this.cfg.agents[rec.agent]?.sandbox,
     };
   }
 
@@ -527,6 +689,9 @@ export class Manager {
           req.options.map((o, i) => ({ text: o.label, data: (t: string) => `pp:${t}:${i}` })),
           { requestId: req.id, options: req.options.map((o) => o.id), labels: req.options.map((o) => o.label) },
         );
+      },
+      ask: (req) => {
+        void this.askUser(live.rec, req.questions).then(({ answers }) => live.runner?.answerAsk?.(req.id, answers));
       },
       prompt: (message) => {
         void (async () => {
@@ -581,6 +746,36 @@ export class Manager {
 
 export class UserError extends Error {}
 
+interface Questionnaire {
+  tok: string;
+  sessionId: string;
+  target: Target;
+  agent: string;
+  questions: AskRequest['questions'];
+  idx: number;
+  answers: string[][];
+  /** Multi-select: option indexes ticked so far. */
+  selected: Set<number>;
+  /** Waiting for a free-text message. */
+  typing: boolean;
+  messageId?: number;
+  timer: NodeJS.Timeout;
+  resolve: (r: { answers?: string[][]; timedOut?: boolean }) => void;
+}
+
+/** Questions from a hook are untrusted input: keep the shape and bound the sizes. */
+function sanitizeQuestions(raw: unknown): AskRequest['questions'] {
+  if (!Array.isArray(raw)) return [];
+  const s = (v: unknown, max: number) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, max);
+  return raw.slice(0, 10).map((q: any) => ({
+    question: s(q?.question, 4000),
+    header: q?.header ? s(q.header, 200) : undefined,
+    multiSelect: !!q?.multiSelect,
+    allowOther: !!q?.allowOther,
+    options: (Array.isArray(q?.options) ? q.options : []).slice(0, 20).map((o: any) => ({ label: s(o?.label, 200), description: o?.description ? s(o.description, 1000) : undefined })),
+  }));
+}
+
 export interface SessionView {
   id: string;
   agent: string;
@@ -606,7 +801,7 @@ function makeRunner(spec: AgentSpec, opts: ReturnType<Manager['runnerOptsPublic'
     case 'codex-tmux':
       return new CodexTmuxRunner(opts, ev);
     case 'tui': {
-      const profile = spec.options?.profile === 'agy' ? agyProfile() : genericProfile();
+      const profile = tuiProfile(typeof spec.options?.profile === 'string' ? spec.options.profile : undefined);
       if (typeof spec.options?.readyPattern === 'string') profile.readyPattern = new RegExp(spec.options.readyPattern, 'm');
       return new TuiRunner(opts, profile, ev);
     }

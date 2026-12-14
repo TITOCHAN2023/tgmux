@@ -18,8 +18,11 @@
 - ✅ Antigravity：tmux TUI，OSC 7501 判斷狀態、transcript 取得輸出
 - ✅ 通用 TUI：閒置偵測加畫面差異（OpenCode 等）
 - ✅ headless：Claude stream-json、Codex app-server stdio、ACP（agy、opencode、gemini、qoder）
-- ⬜ Cursor、Kimi、Copilot 等更多 profile；OpenCode 改用 SQLite bridge 讀輸出
-- ⬜ Ask 轉發（AskUserQuestion、Codex request_user_input、agy ask_question）
+- ✅ OpenCode 改用 SQLite bridge 讀輸出和用量（經 `sqlite3` 或 `python3`，都沒有時退回畫面差異）
+- 🚧 Cursor、Kimi、Copilot、Gemini 的 TUI profile 已加，未實測（本機沒有可用的 CLI）
+- ✅ Ask 轉發：Claude tmux（PreToolUse hook）、Claude stream-json（can_use_tool）、Codex（item/tool/requestUserInput）、agy（全域 hooks.json，需 `tgmux agy-hook install`）
+- ⬜ Ask 轉發：OpenCode（plugin）、Kimi／Cursor 的提問；Claude 的 PermissionRequest hook 轉成按鈕（目前靠 Notification + 畫面選項）
+- ✅ 每回合用量事件（Claude、Codex、ACP、agy、OpenCode）
 
 ## Onboarding（subagent A）
 - ✅ `tgmux setup` 互動式引導：驗證 token、配對白名單、選預設 agent 和工作目錄；`--non-interactive` 腳本模式
@@ -50,4 +53,5 @@
 - ⬜ 多 bot 同群協作（Bot API 10.0 起支援 bot-to-bot）、handoff
 - ⬜ Workflow、用量帳本（usage ledger）
 - ⬜ 原生串流 sendMessageDraft、Rich Messages
-- ⬜ 沙箱（bwrap）
+- ✅ 選用檔案沙箱（bwrap，`"sandbox": true`）：tmpfs 根目錄、私有家目錄、工作目錄與 CLI 狀態目錄可寫
+- ⬜ 沙箱：macOS（sandbox-exec）、網路限制、Codex 內建沙箱與 bwrap 巢狀時的相容性（未測 shell 指令）

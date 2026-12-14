@@ -2,7 +2,10 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { warn } from '../log.js';
-import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
+import { claudeAnswerMap, claudeAskFromInput } from './ask.js';
+import { sandboxArgv } from './sandbox.js';
+import { summarizeTool, type AskRequest, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
+import { ClaudeStreamUsage } from './usage.js';
 
 /**
  * Runs `claude -p` with stream-json in and out, kept alive across turns.
@@ -14,6 +17,8 @@ export class StreamRunner implements Runner {
   private stderrTail: string[] = [];
   private inTurn = false;
   private pendingInputs = new Map<string, unknown>();
+  private pendingAsks = new Map<string, { requestId: string; input: any; req: AskRequest }>();
+  private usage = new ClaudeStreamUsage();
 
   constructor(private o: RunnerOptions, private ev: RunnerEvents) {}
 
@@ -32,8 +37,8 @@ export class StreamRunner implements Runner {
       ...(this.o.resumeId ? ['--resume', this.o.resumeId] : []),
       ...this.o.extraArgs,
     ];
-    const [bin, ...lead] = this.o.command;
-    const proc = spawn(bin, [...lead, ...args], { cwd: this.o.cwd, env: this.o.env, stdio: 'pipe' });
+    const [bin, ...rest] = sandboxArgv([...this.o.command, ...args], this.o);
+    const proc = spawn(bin, rest, { cwd: this.o.cwd, env: this.o.env, stdio: 'pipe' });
     this.proc = proc;
     proc.on('error', (e) => warn('claude spawn error', e.message));
     proc.stdin.on('error', () => {}); // EPIPE when claude exits mid-write; 'exit' reports it
@@ -74,13 +79,16 @@ export class StreamRunner implements Runner {
         break;
       }
       case 'assistant':
+        this.usage.onAssistant(e.message);
         for (const b of e.message?.content || []) {
           if (b.type === 'tool_use') this.ev.tool(summarizeTool(b.name, b.input));
         }
         break;
       case 'control_request': {
         const r = e.request || {};
-        if (r.subtype === 'can_use_tool') {
+        if (r.subtype === 'can_use_tool' && r.tool_name === 'AskUserQuestion') {
+          this.onAskUserQuestion(e.request_id, r.input);
+        } else if (r.subtype === 'can_use_tool') {
           this.pendingInputs.set(e.request_id, r.input);
           if (this.ev.permission) {
             this.ev.permission({
@@ -99,15 +107,40 @@ export class StreamRunner implements Runner {
         }
         break;
       }
-      case 'result':
+      case 'result': {
         this.inTurn = false;
+        const u = this.usage.onResult(e);
+        if (u) this.ev.usage?.(u);
         this.ev.turnEnd({
           ok: e.subtype === 'success' && !e.is_error,
           error: e.is_error || e.subtype !== 'success' ? String(e.result || e.subtype || 'error').slice(0, 300) : undefined,
           costUsd: typeof e.total_cost_usd === 'number' ? e.total_cost_usd : undefined,
         });
         break;
+      }
     }
+  }
+
+  /** AskUserQuestion arrives as a can_use_tool request; the answer goes back as updatedInput.answers. */
+  private onAskUserQuestion(requestId: string, input: any): void {
+    const req = claudeAskFromInput(input, `sq-${requestId}`);
+    if (!req || !this.ev.ask) {
+      this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: { behavior: 'deny', message: 'Questions cannot be shown to the user right now; ask in plain text instead.' } } });
+      return;
+    }
+    this.pendingAsks.set(req.id, { requestId, input, req });
+    this.ev.ask(req);
+  }
+
+  answerAsk(id: string, answers: string[][] | undefined): void {
+    const p = this.pendingAsks.get(id);
+    if (!p) return;
+    this.pendingAsks.delete(id);
+    if (!this.proc) return;
+    const response = answers
+      ? { behavior: 'allow', updatedInput: { ...p.input, answers: claudeAnswerMap(p.req, answers) } }
+      : { behavior: 'deny', message: 'The user dismissed these questions in Telegram without answering. Do not assume an answer.' };
+    this.write({ type: 'control_response', response: { subtype: 'success', request_id: p.requestId, response } });
   }
 
   private write(obj: unknown): void {
@@ -131,6 +164,7 @@ export class StreamRunner implements Runner {
 
   async interrupt(): Promise<boolean> {
     if (!this.proc) return false;
+    for (const id of [...this.pendingAsks.keys()]) this.answerAsk(id, undefined);
     this.write({ type: 'control_request', request_id: crypto.randomUUID(), request: { subtype: 'interrupt' } });
     // If claude does not wrap up the turn on its own, kill it; the session is resumed on the next message.
     setTimeout(() => {
