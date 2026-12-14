@@ -201,6 +201,11 @@ export class ReplyStream {
     };
   }
 
+  /** Plain text of the reply so far (workflows pass it to the next step). */
+  outputText(): string {
+    return this.raw();
+  }
+
   private raw(): string {
     return this.texts
       .map((t) => t.replace(/^\n+/, '').replace(/\s+$/, ''))

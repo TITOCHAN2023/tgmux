@@ -74,6 +74,7 @@ export class HistoryService implements HistoryBackend {
 
   async close(): Promise<void> {
     if (this.pruneTimer) clearInterval(this.pruneTimer);
+    await this.local.close();
     await this.hub?.close();
   }
 }

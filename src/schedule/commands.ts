@@ -12,15 +12,20 @@ export const SCHEDULE_USAGE = `tgmux schedule add "<時間>" "<prompt>" [--name 
                    [--new-topic]                         每次開新話題（Forum 群組；不支援時退回原位置）
                    [--agent ID] [--model M]              這個任務新開會話時用的 agent / 模型
                    [--notify-failures N]                 連續失敗 N 次通知建立者（預設 3，0 = 不通知）
-                   [--chat ID [--thread ID] [--bot NAME] [--creator USER_ID]]   (會話外使用時必填 --chat)
+                   [--task-topic]                        任務專屬話題：第一次執行時建立，之後都在同一個話題
+                   [--dm]                                結果私訊給執行身分（不發到群組）
+                   [--reasoning-effort low|medium|high|xhigh|max|minimal]   思考強度（Claude --effort、Codex）
+                   [--chat ID [--thread ID] [--bot NAME] [--creator USER_ID] [--run-as USER_ID]]   (會話外使用時必填 --chat)
+                   [--chats ID[/THREAD],...]             (主機)再綁最多 4 個聊天室，每個各自執行；正數 = 私訊
 tgmux schedule add --on-message '<正規表示式>' "<prompt>" [--from-bot NAME] [--max-per-hour 6] [--debounce 30s]
+                   [--trigger-include 詞,詞] [--trigger-exclude 詞,詞] [--max-per-day N]
                    訊息觸發：聊天室／話題裡符合的訊息觸發任務（也可以和時間一起用）
 tgmux schedule list [--all] [--json]
 tgmux schedule update <id> [--schedule "<時間>"] [--prompt "…" | --prompt-file F] [--name N] [--silent|--no-silent]
                    [--deadline T|--no-deadline] [--workdays|--calendar NAME|--no-workdays] [--if '…'|--no-if] [--if-timeout T]
                    [--new-topic|--no-new-topic] [--agent ID|--no-agent] [--model M|--no-model] [--notify-failures N]
                    [--on-message RE [--from-bot NAME] [--max-per-hour N] [--debounce T] | --no-on-message]
-tgmux schedule pause|resume|remove|run <id>
+tgmux schedule pause|resume|remove|run|claim <id>       claim：認領，之後以你的身分執行（Telegram：/schedule claim <id>）
 tgmux schedule runs <id> [--limit N] [--json]           最近的執行紀錄（每個任務保留 50 筆）
 tgmux schedule preview "<時間>" [--workdays|--calendar NAME]   預覽接下來 5 次執行時間
 tgmux schedule calendars                                工作日曆檔的位置、格式和目前的日曆
@@ -33,7 +38,7 @@ export interface ScheduleIpcReq {
   op: 'schedule';
   session?: string;
   secret?: string;
-  action: 'add' | 'list' | 'update' | 'remove' | 'pause' | 'resume' | 'run' | 'done' | 'runs' | 'preview' | 'calendars';
+  action: 'add' | 'list' | 'update' | 'remove' | 'pause' | 'resume' | 'run' | 'done' | 'runs' | 'preview' | 'calendars' | 'claim';
   id?: string;
   spec?: string;
   prompt?: string;
@@ -64,6 +69,15 @@ export interface ScheduleIpcReq {
   debounce?: string;
   /** Host mode only: Telegram user id recorded as the creator. */
   creatorId?: number;
+  // ---- data
+  runAs?: number | null;
+  dm?: boolean;
+  taskTopic?: boolean;
+  chats?: string | null;
+  effort?: string | null;
+  include?: string;
+  exclude?: string;
+  maxPerDay?: number | null;
 }
 
 type Req = Partial<Omit<ScheduleIpcReq, 'op' | 'session' | 'secret'>> & { json?: boolean };
@@ -111,6 +125,21 @@ const FLAGS: Record<string, { key: keyof Req; v?: 'str' | 'int'; set?: unknown }
   '--max-per-hour': { key: 'maxPerHour', v: 'int' },
   '--debounce': { key: 'debounce', v: 'str' },
   '--creator': { key: 'creatorId', v: 'int' },
+  // ---- data
+  '--run-as': { key: 'runAs', v: 'int' },
+  '--no-run-as': { key: 'runAs', set: null },
+  '--dm': { key: 'dm', set: true },
+  '--no-dm': { key: 'dm', set: false },
+  '--task-topic': { key: 'taskTopic', set: true },
+  '--no-task-topic': { key: 'taskTopic', set: false },
+  '--chats': { key: 'chats', v: 'str' },
+  '--no-chats': { key: 'chats', set: null },
+  '--reasoning-effort': { key: 'effort', v: 'str' },
+  '--effort': { key: 'effort', v: 'str' },
+  '--no-reasoning-effort': { key: 'effort', set: null },
+  '--trigger-include': { key: 'include', v: 'str' },
+  '--trigger-exclude': { key: 'exclude', v: 'str' },
+  '--max-per-day': { key: 'maxPerDay', v: 'int' },
 };
 
 function setFlag(r: any, flag: string, next: () => string | undefined): void {
@@ -129,7 +158,7 @@ function setFlag(r: any, flag: string, next: () => string | undefined): void {
   } else r[f.key] = v;
 }
 
-const ACTIONS = ['add', 'list', 'ls', 'update', 'remove', 'rm', 'delete', 'pause', 'resume', 'run', 'done', 'runs', 'log', 'logs', 'preview', 'calendars'];
+const ACTIONS = ['add', 'list', 'ls', 'update', 'remove', 'rm', 'delete', 'pause', 'resume', 'run', 'done', 'runs', 'log', 'logs', 'preview', 'calendars', 'claim'];
 
 /** Parse CLI argv (after `schedule`) into an IPC request. */
 export function parseScheduleArgv(argv: string[], readFile: (f: string) => string): Req & Pick<ScheduleIpcReq, 'action'> {
@@ -174,6 +203,72 @@ export interface ScheduleCaller {
   userId?: number;
   /** The caller's agent runs in a sandbox: it may not add host-side preconditions. */
   sandboxed?: boolean;
+  /** Permission tiers (absent = everyone allowed may do everything, the old behaviour). */
+  policy?: SchedulePolicy;
+}
+
+// ---------------------------------------------------------------- data: permission tiers
+
+/**
+ * Who may do what with schedules (config `schedule.permissions`). Host-side calls and the
+ * dashboard are not limited by this (the 0600 socket / dashboard login are the boundary).
+ * - create: `allowed` (any allowed user, default) or `admins`
+ * - manage (update, remove, pause, resume, run, done): `creator` (the task's creator or claimer,
+ *   plus admins; default), `allowed`, or `admins`
+ * - claim (take over the run identity): `allowed` (default) or `admins`; claiming a task whose
+ *   identity is still valid additionally needs manage rights
+ * With no `admins` configured every allowed user counts as an admin.
+ */
+export interface SchedulePolicy {
+  create: 'allowed' | 'admins';
+  manage: 'allowed' | 'creator' | 'admins';
+  claim: 'allowed' | 'admins';
+  isAdmin: (userId: number) => boolean;
+}
+
+export function schedulePolicy(p: { create?: string; manage?: string; claim?: string } | undefined, admins: number[]): SchedulePolicy {
+  const pick = <T extends string>(v: string | undefined, ok: readonly T[], def: T): T => (ok.includes(v as T) ? (v as T) : def);
+  return {
+    create: pick(p?.create, ['allowed', 'admins'] as const, 'allowed'),
+    manage: pick(p?.manage, ['allowed', 'creator', 'admins'] as const, 'creator'),
+    claim: pick(p?.claim, ['allowed', 'admins'] as const, 'allowed'),
+    isAdmin: (uid) => !admins.length || admins.includes(uid),
+  };
+}
+
+const TIER_LABEL = { allowed: '允許的使用者', creator: '建立者／認領者或管理者', admins: '管理者' };
+
+function mayCreate(p: SchedulePolicy | undefined, uid: number | undefined): void {
+  if (!p || p.create === 'allowed') return;
+  if (!uid || !p.isAdmin(uid)) throw new ScheduleError(`只有${TIER_LABEL[p.create]}可以建立定時任務`);
+}
+
+function mayManage(p: SchedulePolicy | undefined, uid: number | undefined, s: { createdBy?: { userId?: number }; claimedBy?: { userId: number }; runAs?: number }): void {
+  if (!p || p.manage === 'allowed') return;
+  if (uid && p.isAdmin(uid)) return;
+  if (p.manage === 'creator' && uid && (uid === s.createdBy?.userId || uid === s.claimedBy?.userId || uid === s.runAs)) return;
+  throw new ScheduleError(`只有${TIER_LABEL[p.manage]}可以修改這個任務`);
+}
+
+/** Claim checks: tier, plus manage rights when the current identity is still valid. */
+export function claimSchedule(sch: Scheduler, ref: string, uid: number, p: SchedulePolicy | undefined): ScheduleView {
+  const s = sch.resolve(ref);
+  if (p?.claim === 'admins' && !p.isAdmin(uid)) throw new ScheduleError('只有管理者可以認領定時任務');
+  const id = sch.validIdentity(s);
+  if (id.userId && id.userId !== uid) mayManage(p, uid, s);
+  return sch.view(sch.claim(s.id, uid));
+}
+
+/** `--chats -100123,-100456/7,42` → targets (thread after "/"). */
+export function parseChats(v: string): Target[] {
+  return v
+    .split(/[,\s]+/)
+    .filter(Boolean)
+    .map((part) => {
+      const m = part.match(/^(-?\d+)(?:\/(\d+))?$/);
+      if (!m) throw new ScheduleError(`看不懂的聊天室：${part}（格式：聊天ID 或 聊天ID/話題ID，用逗號分隔）`);
+      return { chatId: Number(m[1]), ...(m[2] ? { threadId: Number(m[2]) } : {}) };
+    });
 }
 
 function sameChat(t: Target, rec: SessionRec): boolean {
@@ -191,17 +286,26 @@ function extrasOf(req: Partial<ScheduleIpcReq>, existing?: ScheduleView): ExtraI
   if (req.model !== undefined) x.model = req.model;
   if (req.notifyAfter !== undefined) x.notifyAfter = req.notifyAfter;
   if (req.creatorId !== undefined) x.creatorId = req.creatorId;
-  const tuning = req.fromBot !== undefined || req.maxPerHour !== undefined || req.debounce !== undefined;
+  // ---- data
+  if (req.runAs !== undefined) x.runAs = req.runAs;
+  if (req.dm !== undefined) x.dm = req.dm;
+  if (req.taskTopic !== undefined) x.taskTopic = req.taskTopic;
+  if (req.chats !== undefined) x.alsoTo = req.chats === null ? null : parseChats(req.chats);
+  if (req.effort !== undefined) x.effort = req.effort;
+  const tuning = req.fromBot !== undefined || req.maxPerHour !== undefined || req.debounce !== undefined || req.include !== undefined || req.exclude !== undefined || req.maxPerDay !== undefined;
   if (req.onMessage === null) x.onMessage = null;
   else if (req.onMessage !== undefined || tuning) {
     const prev = existing?.onMessage;
     const pattern = req.onMessage ?? prev?.pattern;
-    if (!pattern) throw new ScheduleError('--from-bot / --max-per-hour / --debounce 要和 --on-message 一起用');
+    if (!pattern) throw new ScheduleError('--from-bot / --max-per-hour / --debounce / --trigger-include / --trigger-exclude / --max-per-day 要和 --on-message 一起用');
     x.onMessage = {
       pattern,
       fromBot: req.fromBot ?? (req.onMessage === undefined ? prev?.fromBot : undefined),
       maxPerHour: req.maxPerHour ?? (req.onMessage === undefined ? prev?.maxPerHour : undefined),
       debounce: req.debounce ?? (req.onMessage === undefined && prev?.debounceMs !== undefined ? `${Math.round(prev.debounceMs / 1000)}s` : undefined),
+      include: req.include ?? (req.onMessage === undefined ? prev?.include : undefined),
+      exclude: req.exclude ?? (req.onMessage === undefined ? prev?.exclude : undefined),
+      maxPerDay: req.maxPerDay !== undefined ? req.maxPerDay : req.onMessage === undefined ? prev?.maxPerDay : undefined,
     };
     if (x.onMessage.debounce === '0s') x.onMessage.debounce = '0';
   }
@@ -218,10 +322,17 @@ export async function handleScheduleIpc(req: ScheduleIpcReq, sch: Scheduler, cal
   const own = (ref: string) => {
     const s = sch.resolve(ref, rec?.id);
     if (rec && !sameChat(s.target, rec)) throw new ScheduleError(`找不到任務：${ref}`);
+    if (rec && req.action !== 'runs') {
+      // A session acts for the human who started its turn; without one (a scheduled run with
+      // no identity) it may only stop / finish the task that fired into it (`self`).
+      if (caller.userId) mayManage(caller.policy, caller.userId, s);
+      else if (caller.policy && !(ref === 'self' && ['pause', 'remove', 'done'].includes(req.action))) throw new ScheduleError('這個回合沒有發起人身分：只能對 self 執行 pause / remove / done');
+    }
     return s.id;
   };
   if (rec) {
     if (req.creatorId !== undefined) throw new ScheduleError('--creator 只能在主機上（會話外）使用；在會話裡建立時，建立者就是發訊息的人');
+    if (req.runAs !== undefined || req.chats !== undefined) throw new ScheduleError('--run-as / --chats 只能在主機上（會話外）使用');
     if (caller.sandboxed && typeof req.precondition === 'string') throw new ScheduleError('這個會話的 agent 跑在沙箱裡，不能設定在主機上執行的 --if 前置條件');
   }
   const view = (s: Parameters<Scheduler['view']>[0]) => sch.view(s);
@@ -232,6 +343,7 @@ export async function handleScheduleIpc(req: ScheduleIpcReq, sch: Scheduler, cal
       return { schedules: shown.map(view), tz: sch.tz };
     }
     case 'add': {
+      if (rec) mayCreate(caller.policy, caller.userId);
       let target: Target;
       if (rec) target = req.topLevel ? { chatId: rec.target.chatId, bot: rec.target.bot } : { ...rec.target };
       else {
@@ -275,6 +387,13 @@ export async function handleScheduleIpc(req: ScheduleIpcReq, sch: Scheduler, cal
       return { ...sch.preview(String(req.spec ?? ''), { workdays: req.workdays }), tz: sch.tz };
     case 'calendars':
       return { ...sch.calendars.list(), example: CALENDAR_EXAMPLE };
+    case 'claim': {
+      if (!rec) throw new ScheduleError('在主機上請用 tgmux schedule update <id> --run-as <Telegram user id>');
+      if (!caller.userId) throw new ScheduleError('這個回合沒有發起人身分，無法認領');
+      const s = sch.resolve(req.id!, rec.id);
+      if (!sameChat(s.target, rec)) throw new ScheduleError(`找不到任務：${req.id}`);
+      return { schedule: claimSchedule(sch, s.id, caller.userId, caller.policy), tz: sch.tz };
+    }
     default:
       throw new ScheduleError('unknown schedule action');
   }
@@ -337,6 +456,8 @@ export function formatResult(action: string, res: any): string {
       return `已觸發 ${v.id}${v.lastResult === 'error' ? `，但送出失敗：${v.lastError}` : ''}`;
     case 'done':
       return `已標記完成 ${v.id}`;
+    case 'claim':
+      return `已認領 ${v.id}，之後以 ${v.runAs} 的身分執行`;
   }
   return 'ok';
 }
@@ -351,6 +472,7 @@ const TG_ALIASES: Record<string, ScheduleIpcReq['action']> = {
   update: 'update', edit: 'update', 修改: 'update', 編輯: 'update',
   runs: 'runs', log: 'runs', 紀錄: 'runs', 記錄: 'runs', 日誌: 'runs',
   calendars: 'calendars', 日曆: 'calendars',
+  claim: 'claim', 認領: 'claim', 认领: 'claim',
 };
 
 /** Shell-like words: quotes ("…", '…', 「…」) group, backslash-free. */
@@ -383,6 +505,8 @@ export function takeFlags(text: string): { req: Req; rest: string } {
 export interface TelegramScheduleEnv {
   /** The agent of this chat runs sandboxed: refuse host-side preconditions. */
   sandboxed?: (t: Target) => boolean;
+  /** Permission tiers (src/schedule/commands.ts SchedulePolicy). */
+  policy?: SchedulePolicy;
 }
 
 /**
@@ -397,7 +521,8 @@ export async function telegramSchedule(target: Target, arg: string, sch: Schedul
   const inChat = () => sch.all().filter((s) => s.target.chatId === target.chatId && (s.target.bot ?? '') === (target.bot ?? ''));
   const action = text ? TG_ALIASES[first.toLowerCase()] : 'list';
   const guard = (r: Req) => {
-    if (r.creatorId !== undefined || r.chatId !== undefined || r.threadId !== undefined || r.bot !== undefined) throw new ScheduleError('--creator / --chat / --thread / --bot 只能在主機上用');
+    if (r.creatorId !== undefined || r.chatId !== undefined || r.threadId !== undefined || r.bot !== undefined || r.runAs !== undefined || r.chats !== undefined)
+      throw new ScheduleError('--creator / --chat / --thread / --bot / --run-as / --chats 只能在主機上用');
     if (typeof r.precondition === 'string' && env.sandboxed?.(target)) throw new ScheduleError('這個聊天的 agent 跑在沙箱裡，不能設定在主機上執行的 --if 前置條件');
   };
   try {
@@ -413,6 +538,12 @@ export async function telegramSchedule(target: Target, arg: string, sch: Schedul
       if (!inChat().includes(s)) return `找不到任務：${escapeHtml(second)}`;
       const res: any = { tz: sch.tz, schedule: sch.view(s) };
       if (action === 'runs') return `<pre>${escapeHtml(formatResult('runs', { ...res, runs: sch.runs.list(s.id, 15) }))}</pre>`;
+      if (action === 'claim') {
+        if (!userId) return '無法辨識你的身分';
+        res.schedule = claimSchedule(sch, s.id, userId, env.policy);
+        return escapeHtml(formatResult('claim', res));
+      }
+      mayManage(env.policy, userId, s);
       if (action === 'update') {
         const restText = text.slice(text.indexOf(second) + second.length);
         const { req, rest } = takeFlags(restText);
@@ -436,12 +567,16 @@ export async function telegramSchedule(target: Target, arg: string, sch: Schedul
     else ({ spec, prompt } = splitSpecPrompt(text, Date.now(), sch.tz));
     let silent = false;
     let newTopic = false;
+    let taskTopic = false;
+    let dm = false;
     let opts: Req = {};
     for (let changed = true; changed; ) {
       changed = false;
-      const kw = prompt.match(/^(靜默|静默|silent|新話題|新话题)\s+/i);
+      const kw = prompt.match(/^(靜默|静默|silent|新話題|新话题|專屬話題|专属话题|獨立話題|独立话题|私訊|私信|私聊)\s+/i);
       if (kw) {
-        if (/新/.test(kw[1])) newTopic = true;
+        if (/專屬|专属|獨立|独立/.test(kw[1])) taskTopic = true;
+        else if (/私/.test(kw[1])) dm = true;
+        else if (/新/.test(kw[1])) newTopic = true;
         else silent = true;
         prompt = prompt.slice(kw[0].length);
         changed = true;
@@ -456,6 +591,7 @@ export async function telegramSchedule(target: Target, arg: string, sch: Schedul
     if (!spec && !opts.onMessage) return escapeHtml(`缺少時間。例如 /schedule 每天9:00 整理 issue，或 /schedule --on-message '部署失敗' 查原因\n\n${SPEC_EXAMPLES}`);
     if (!prompt.trim()) return `缺少要執行的內容。例如 <code>/schedule ${escapeHtml(spec || '每天9:00')} 檢查服務狀態</code>`;
     guard(opts);
+    mayCreate(env.policy, userId);
     const s = sch.add({
       target: opts.topLevel ? { chatId: target.chatId, bot: target.bot } : target,
       spec,
@@ -466,7 +602,7 @@ export async function telegramSchedule(target: Target, arg: string, sch: Schedul
       deadline: opts.deadline ?? undefined,
       retryEvery: opts.retryEvery,
       createdBy: { via: 'telegram', userId },
-      ...extrasOf({ ...opts, ...(newTopic ? { newTopic: true } : {}) }),
+      ...extrasOf({ ...opts, ...(newTopic ? { newTopic: true } : {}), ...(taskTopic ? { taskTopic: true } : {}), ...(dm ? { dm: true } : {}) }),
     });
     return escapeHtml(formatResult('add', { schedule: sch.view(s), tz: sch.tz })) + `\n管理：/schedule list、/schedule runs ${s.id}、/schedule remove ${s.id}`;
   } catch (e: any) {

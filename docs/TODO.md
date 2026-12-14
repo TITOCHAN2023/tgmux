@@ -53,19 +53,23 @@
 
 ## 安全與上下文（subagent C）
 - ✅ 機敏資料加密存放：AES-256-GCM、0600 金鑰檔或 `TGMUX_MASTER_KEY`、拒絕不安全權限和 symlink、舊 token 自動遷移（`tgmux secret`）
-- ✅ 訊息紀錄（JSONL，依聊天室／話題）＋ `tgmux history`（session／topic／chat 範圍、時間與關鍵字篩選、保存期限）
+- ✅ 訊息紀錄（JSONL，依聊天室／話題）＋ `tgmux history`（session／topic／chat 範圍、時間與全文搜尋、`--reply-to`、保存期限）
 - ✅ 中心化 hub：`tgmux hub serve`、token 雜湊存放與 bot／chat 範圍、冪等寫入、本機 spool 重試
 - ✅ 稽核日誌（`~/.tgmux/audit/`），onboarding 和 dashboard 可直接呼叫 `audit()`
 - ✅ 主金鑰輪換 `tgmux secret rekey`（備份到成功為止、失敗還原、中斷可自動接續；`TGMUX_MASTER_KEY` 用 `TGMUX_NEW_MASTER_KEY` 輪換）
 - 🚧 系統 keychain 後端 `tgmux secret backend keychain|file`：Linux libsecret（`secret-tool`，以假 CLI 測試）✅；macOS `security` 已實作未實測
-- ⬜ 歷史改用 SQLite（介面已抽出 `HistoryBackend`）、全文索引
+- ✅ 全文索引：JSONL 旁的字元 bigram 倒排索引（`<chat>.fts`，增量、可丟棄重建），`tgmux history --query` 和 hub `/v1/search` 共用；多詞 AND、`"片語"`、中文兩字詞
+- ⬜ SQLite 後端：刻意不做（Node 20 沒有 `node:sqlite`，外部 `sqlite3`／`python3` 行程不適合同步寫入路徑，FTS5／trigram 依系統而異且找不到兩字中文詞）；`HistoryBackend` 介面保留，等 Node 22 `node:sqlite` 普及再加
 - ✅ 每回合輪換的 IPC 憑證（tmux：0600 token 檔；headless：每行程環境變數；對聊天室動作的指令只在回合中與寬限期有效；`/close`、`/restart` 作廢；`ipc.sessionSecret` 控制舊 secret）
 - ⬜ 每回合憑證：daemon 重啟後保留進行中回合的憑證；hook 也改用短期憑證後移除環境變數裡的長期 secret
-- ⬜ hub 速率限制、hub 端 TLS 直接支援、引用訊息（reply_to）存進紀錄
+- ✅ hub 速率限制（每 token 令牌桶、認證失敗每 IP 限制，429 + `Retry-After`，客戶端照著退避）、`hub serve --tls-cert --tls-key` 直接 HTTPS、引用訊息（`replyTo`）存進紀錄並可用 `reply_to` 查詢
+- ⬜ hub：多個 hub 行程間共用速率限制狀態、憑證熱更新、mTLS
 
 ## 之後
 - ✅ 用量帳本（usage ledger，`~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`）、回覆結尾的 token 與上下文用量、`/usage`、`tgmux usage`、後台「用量」頁（Claude、Codex、ACP、agy、OpenCode 的 runner 都已回報 `usage`）
-- ⬜ Workflow；用量依 provider／定價歸屬、預算上限
+- ✅ Workflow（精簡版）：`~/.tgmux/workflows/*.json`，依序的 prompt／send 步驟、跨 bot、等回合結束、輸出傳遞、`when`／`abortIf`／`onError`、逾時、取消、狀態訊息、執行紀錄；`/workflow`、`tgmux workflow`
+- ⬜ Workflow：平行分支／DAG、迴圈、人工核准節點、daemon 重啟後接續、botmux 那種多群目標編排與進度看板（刻意不做，見 README）
+- ⬜ 用量依 provider／定價歸屬、預算上限
 - ✅ 原生串流 sendMessageDraft（私聊，`"streamMode": "draft"`，失敗自動退回編輯）
 - ⬜ Rich Messages（sendRichMessage／sendRichMessageDraft）
 - ✅ 選用檔案沙箱（bwrap，`"sandbox": true`）：tmpfs 根目錄、私有家目錄、工作目錄與 CLI 狀態目錄可寫
@@ -80,6 +84,8 @@
 - ✅ 定時任務：訊息觸發（`--on-message <regex> [--from-bot]`，含同 daemon 其他 bot 的輸出；去抖動、不自我觸發、每任務／每聊天室限速、需要建立者）
 - ✅ 多 bot：群上下文共享（`groupContext`，被叫到時補看錯過的訊息，含其他 bot 的紀錄）、`/introduce`、隱私模式偵測（`getMe` `can_read_all_group_messages`，doctor 和 `/introduce` 提醒）
 - ✅ 管理後台：新增／編輯定時任務（欄位檢查、預覽接下來 5 次）、執行紀錄頁；`tgmux setup --add-bot` 引導新增 bot
-- ⬜ 定時任務：認領／指定執行身分（runAs）與權限分級（建立者目前只用於通知和訊息觸發）、任務專屬話題（同一個任務固定一個話題）、私訊投遞、多群綁定、前置條件輸出（FD 3）附加到 prompt、`--reasoning-effort`
-- ⬜ 訊息觸發：關鍵字包含／排除過濾、每日上限、引用訊息（reply_to）附件下載
-- ⬜ 多 bot：跨機器 bot 名冊、`/context-sharing` 聊天室層級開關（目前是全域設定）、撤回訊息從近況中移除
+- ✅ 定時任務：執行身分（認領者 → `--run-as` → 建立者，失去身分時每天提示並附認領按鈕）與權限分級（`schedule.permissions` 的 create／manage／claim）、任務專屬話題（`--task-topic`，被刪會重開）、私訊投遞（`--dm`）、多群綁定（`--chats`，最多再 4 個）、前置條件 FD 3 輸出附加到 prompt、`--reasoning-effort`（Claude `--effort`、Codex `model_reasoning_effort`）
+- ✅ 訊息觸發：關鍵字包含／排除（`--trigger-include`／`--trigger-exclude`）、每日上限（`--max-per-day`，重啟不歸零）、引用訊息附件在執行時下載並附上路徑
+- ✅ 多 bot：跨機器 bot 名冊（hub `/v1/bots`，`tgmux bots` 列出其他機器，自我回報）、`/context-sharing on|off|default` 聊天室層級開關、編輯過的訊息以新版本取代
+- ⬜ 撤回（刪除）訊息從近況與紀錄中移除：Telegram Bot API 不送刪除事件，做不到（已寫進 README／SECURITY.md）
+- ⬜ 引用訊息：quote 的部分引用只取文字；引用的是很舊或 bot 看不到的訊息時，Telegram 仍會附上內容，但附件可能已過期無法下載

@@ -64,6 +64,8 @@ abstract class CodexBase implements Runner {
       approvalPolicy: (ao.approvalPolicy as string) ?? 'on-request',
       sandbox: (ao.sandbox as string) ?? 'workspace-write',
       ...(ao.model ? { model: ao.model } : {}),
+      // Scheduled task --reasoning-effort (config override, like `codex -c model_reasoning_effort=…`).
+      ...(ao.reasoningEffort ? { config: { model_reasoning_effort: String(ao.reasoningEffort) } } : {}),
       developerInstructions: this.o.systemPrompt,
     };
     let res: any;

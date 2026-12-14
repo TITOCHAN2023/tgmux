@@ -1,6 +1,7 @@
 import type { Config } from '../config.js';
 import { hostTimeZone, validTimeZone } from './cron.js';
 import type { RunRecord } from './runs.js';
+import { parseChats } from './commands.js';
 import { ScheduleError, type ExtraInput, type Scheduler, type ScheduleView } from './scheduler.js';
 
 /** Time zone for schedules: env TGMUX_TIMEZONE, then config `timezone`, then the host zone. */
@@ -38,6 +39,16 @@ export interface ScheduleForm {
   maxPerHour?: number;
   debounce?: string;
   creatorId?: number;
+  // ---- data
+  runAs?: number | string;
+  dm?: boolean;
+  taskTopic?: boolean;
+  /** "-100123,-100456/7" */
+  chats?: string;
+  effort?: string;
+  triggerInclude?: string;
+  triggerExclude?: string;
+  maxPerDay?: number | string;
 }
 
 /** What the dashboard needs for its schedules tab. */
@@ -77,9 +88,18 @@ function formExtras(f: ScheduleForm, creating: boolean): ExtraInput {
         fromBot: str(f.fromBot)?.trim() || undefined,
         maxPerHour: f.maxPerHour !== undefined && String(f.maxPerHour) !== '' ? Number(f.maxPerHour) : undefined,
         debounce: str(f.debounce)?.trim() || undefined,
+        include: str(f.triggerInclude)?.trim() || undefined,
+        exclude: str(f.triggerExclude)?.trim() || undefined,
+        maxPerDay: f.maxPerDay !== undefined && String(f.maxPerDay) !== '' ? Number(f.maxPerDay) : undefined,
       };
     } else if (!creating) x.onMessage = null;
   }
+  // ---- data
+  if (f.runAs !== undefined) x.runAs = String(f.runAs).trim() ? Number(f.runAs) : creating ? undefined : null;
+  if (f.dm !== undefined) x.dm = !!f.dm;
+  if (f.taskTopic !== undefined) x.taskTopic = !!f.taskTopic;
+  if (f.chats !== undefined) x.alsoTo = str(f.chats)?.trim() ? parseChats(str(f.chats)!) : creating ? undefined : null;
+  if (f.effort !== undefined) x.effort = clear(str(f.effort));
   return x;
 }
 

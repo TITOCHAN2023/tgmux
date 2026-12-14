@@ -14,6 +14,11 @@ import { botOf, keyOf, type Target } from './store.js';
  * receives commands, @mentions and replies to it, so its own history lacks the rest. The
  * digest also reads what the daemon's other bots recorded, which helps when at least one of
  * them can read all messages (privacy mode off, or a group admin).
+ *
+ * Edits and deletions: an edited message is recorded again with a higher revision, so the
+ * digest shows the edited text. The Bot API sends no update when a message is deleted in a
+ * group or private chat (only for business connections), so a deleted message stays in the
+ * digest until it ages out; tgmux cannot detect deletions.
  */
 
 export interface GroupContextConfig {
@@ -39,6 +44,8 @@ export interface GroupContextDeps {
   bots: () => GroupContextBot[];
   tz: string;
   now?: () => number;
+  /** Chat-level override (`/context-sharing on|off`); undefined = config default. */
+  enabledFor?: (t: Target) => boolean | undefined;
 }
 
 const MAX_ONE = 600;
@@ -66,8 +73,8 @@ export class GroupContext {
 
   /** Digest of messages the bot of `m.target` missed, or undefined. Never throws on empty history. */
   async digest(m: { target: Target; messageId?: number }): Promise<string | undefined> {
-    if (!this.settings.enabled) return undefined;
     const t = m.target;
+    if (!(this.d.enabledFor?.(t) ?? this.settings.enabled)) return undefined;
     if (t.chatId >= 0) return undefined; // private chats have nothing to miss
     const self = botOf(t);
     const bots = this.d.bots();

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { audit } from '../audit.js';
 import { log, warn } from '../log.js';
 import { readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
-import type { Target } from '../store.js';
+import { botOf, type Target } from '../store.js';
 import { wallOf } from './cron.js';
 import { describeRule, formatDuration, nextAfter, parseDeadline, parseDuration, parseSpec, type Rule } from './spec.js';
 import { DEFAULT_CALENDAR, WorkCalendars } from './calendar.js';
@@ -71,6 +71,25 @@ export interface Schedule {
   notifiedStreak?: boolean;
   /** Fire when a message in the chat/topic matches (src/schedule/triggers.ts). */
   onMessage?: MessageTrigger;
+  // ---- data: identity, delivery, reasoning effort (see docs: 執行身分與權限)
+  /** Execution identity set on the host (`--run-as`); a claim wins over it. */
+  runAs?: number;
+  /** Someone took over the identity (`/schedule claim`, or the claim button). */
+  claimedBy?: { userId: number; at: number };
+  /** Last time a "please claim" notice was posted (at most once a day). */
+  claimNoticeAt?: number;
+  /** Deliver into the private chat of the run identity instead of the chat. */
+  dm?: boolean;
+  /** One fixed topic for this task, created on the first run and reused. */
+  taskTopic?: boolean;
+  /** Topic ids of `taskTopic`, per `<bot>/<chatId>`. */
+  topics?: Record<string, number>;
+  /** Further chats the task runs in, each in its own session (host / dashboard only). */
+  alsoTo?: Target[];
+  /** Reasoning effort for the session this task creates (Claude --effort, Codex model_reasoning_effort). */
+  effort?: string;
+  /** Message-trigger fires in the last 24 h (for maxPerDay; survives restarts). */
+  triggerDay?: number[];
 }
 
 export interface MessageTrigger {
@@ -82,7 +101,17 @@ export interface MessageTrigger {
   maxPerHour?: number;
   /** Matching messages within this window are coalesced into one run (default 30s). */
   debounceMs?: number;
+  /** The text must contain at least one of these (case-insensitive). */
+  include?: string[];
+  /** The text must contain none of these (case-insensitive). */
+  exclude?: string[];
+  /** Runs per rolling 24 h (unset = no daily cap; max 500). */
+  maxPerDay?: number;
 }
+
+export const MAX_TRIGGER_PER_DAY = 500;
+export const MAX_ALSO_TO = 4;
+export const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 export const DEFAULT_NOTIFY_AFTER = 3;
 export const DEFAULT_TRIGGER_PER_HOUR = 6;
@@ -102,6 +131,14 @@ export interface FireOpts {
   model?: string;
   /** Open a new forum topic with this name for the run (fall back to the target when impossible). */
   newTopic?: { name: string };
+  // ---- data
+  /** Where this delivery goes (multi-chat / DM); default the task's target. */
+  target?: Target;
+  /** Telegram user the run executes as (caller-scoped features: `send --dm caller`, usage attribution). */
+  runAs?: number;
+  effort?: string;
+  /** Fixed task topic: reuse `threadId`, or create one named `name` and `remember` it. */
+  taskTopic?: { name: string; threadId?: number; remember: (threadId: number | undefined) => void };
 }
 
 export type TurnEnd = 'done' | 'error' | 'interrupted';
@@ -138,11 +175,15 @@ export interface SchedulerOpts {
   precondition?: (s: Schedule) => Promise<PreconditionResult>;
   /** Tell the creator about repeated failures. */
   notify?: (s: Schedule, text: string) => Promise<void>;
+  /** The run identity is gone (left allowedUsers): post a claim prompt in the task's chat. */
+  claimNotice?: (s: Schedule, text: string) => Promise<void>;
   /** Extra validation (agent names, bot names, creator ids); return an error message to refuse. */
   checks?: {
     agent?: (name: string) => string | undefined;
     bot?: (ref: string) => string | undefined;
     creator?: (target: Target, userId: number) => string | undefined;
+    /** Does the task's agent (default agent when unset) support --reasoning-effort? */
+    effort?: (agent: string | undefined, effort: string) => string | undefined;
   };
   /** How long a run waits for the CLI turn to end before it is recorded as delivered. Default 30 min. */
   turnTimeoutMs?: number;
@@ -162,9 +203,17 @@ export interface ExtraInput {
   /** 0 = never. */
   notifyAfter?: number;
   /** --on-message; null removes the trigger. */
-  onMessage?: { pattern: string; fromBot?: string; maxPerHour?: number; debounce?: string } | null;
+  onMessage?: { pattern: string; fromBot?: string; maxPerHour?: number; debounce?: string; include?: string[] | string; exclude?: string[] | string; maxPerDay?: number | null } | null;
   /** Telegram user id of the creator (host / dashboard only; checked against allowedUsers). */
   creatorId?: number;
+  // ---- data
+  /** --run-as (host / dashboard only); null clears. */
+  runAs?: number | null;
+  dm?: boolean;
+  taskTopic?: boolean;
+  /** --chats (host / dashboard only); null / [] clears. */
+  alsoTo?: Target[] | null;
+  effort?: string | null;
 }
 
 export interface AddInput extends ExtraInput {
@@ -367,6 +416,7 @@ export class Scheduler {
     s.runningSince = now;
     this.save();
     const run = this.runs.start(s.id, { ...runBase, status: 'running' });
+    let preExtra: string | undefined;
 
     if (s.precondition) {
       let r: PreconditionResult;
@@ -390,15 +440,17 @@ export class Scheduler {
         }
         return this.save();
       }
-      this.runs.update(run, { precondition: pre });
+      this.runs.update(run, { precondition: { ...pre, ...(r.extra ? { fd3: r.extra.length } : {}) } });
+      // FD 3 of the precondition is appended to the prompt (once, shared by every target).
+      if (r.extra?.trim()) preExtra = `[前置條件補充資訊（FD 3）]\n${r.extra.trim()}`;
     }
 
     s.ledger.runs++;
     this.save();
-    const opts = this.fireOpts(s, o);
+    const opts = this.fireOpts(s, { ...o, extra: [o.extra, preExtra].filter(Boolean).join('\n\n') || undefined });
     log(`schedule ${s.id}: firing${o.manual ? ` (${trigger})` : ''}${o.late ? ' (late)' : ''}${o.final ? ' (final)' : ''}`);
     try {
-      const res = (await this.o.deliver(s, opts)) || {};
+      const res = await this.deliverAll(s, opts);
       this.succeeded(s);
       const where = res.target ?? s.target;
       this.runs.update(run, {
@@ -422,6 +474,112 @@ export class Scheduler {
       s.runningSince = undefined;
       this.save();
     }
+  }
+
+  // ---------------------------------------------------------------- data: identity and delivery targets
+
+  /** Who the task runs as: claimer, else --run-as, else creator. */
+  identityOf(s: Schedule): number | undefined {
+    return s.claimedBy?.userId ?? s.runAs ?? s.createdBy?.userId;
+  }
+
+  /** The identity if it may still use the task's bot, else undefined (with the reason). */
+  validIdentity(s: Schedule): { userId?: number; lost?: string } {
+    const uid = this.identityOf(s);
+    if (!uid) return {};
+    const err = this.o.checks?.creator?.(s.target, uid);
+    return err ? { lost: err } : { userId: uid };
+  }
+
+  /** Deliver to every target of the task (precondition already passed). Throws only when all failed. */
+  private async deliverAll(s: Schedule, opts: FireOpts): Promise<DeliverResult> {
+    const id = this.validIdentity(s);
+    if (id.lost) this.askClaim(s, id.lost);
+    const bot = botOf(s.target);
+    let targets: Target[];
+    if (s.dm) {
+      if (!id.userId) throw new ScheduleError(`私訊投遞需要執行身分${id.lost ? `（${id.lost}）` : ''}；請用 /schedule claim ${s.id} 認領`);
+      targets = [{ chatId: id.userId, bot }];
+    } else targets = [s.target, ...(s.alsoTo ?? []).map((t) => ({ ...t, bot }))];
+    const ok: DeliverResult[] = [];
+    const errors: string[] = [];
+    for (const target of targets) {
+      const key = `${bot}/${target.chatId}`;
+      const one: FireOpts = {
+        ...opts,
+        target,
+        ...(id.userId ? { runAs: id.userId } : {}),
+        ...(s.taskTopic && opts.taskTopic
+          ? {
+              taskTopic: {
+                name: opts.taskTopic.name,
+                threadId: s.topics?.[key],
+                remember: (threadId) => {
+                  const cur = this.get(s.id);
+                  if (!cur) return;
+                  cur.topics = { ...(cur.topics ?? {}) };
+                  if (threadId) cur.topics[key] = threadId;
+                  else delete cur.topics[key];
+                  this.save();
+                },
+              },
+            }
+          : {}),
+      };
+      try {
+        ok.push((await this.o.deliver(s, one)) || { target });
+      } catch (e: any) {
+        if (targets.length === 1) throw e;
+        errors.push(`${target.chatId}：${String(e?.message || e).slice(0, 100)}`);
+      }
+    }
+    if (!ok.length) throw new Error(`所有目標都失敗：${errors.join('；')}`);
+    const first = ok[0];
+    const dones = ok.map((r) => r.done).filter((d): d is Promise<TurnEnd> => !!d);
+    const notes = [first.note, ok.length > 1 ? `共 ${ok.length} 個聊天室` : '', errors.length ? `${errors.length} 個目標失敗：${errors.join('；')}` : ''].filter(Boolean);
+    return {
+      ...first,
+      ...(notes.length ? { note: notes.join('；') } : {}),
+      ...(dones.length
+        ? { done: Promise.all(dones.map((d) => d.catch(() => 'error' as const))).then((st) => (st.includes('error') ? 'error' : st.includes('interrupted') ? 'interrupted' : 'done')) }
+        : {}),
+    };
+  }
+
+  /** The identity left: ask the chat to claim the task (at most once a day). */
+  private askClaim(s: Schedule, why: string): void {
+    const now = this.now();
+    if (!this.o.claimNotice || (s.claimNoticeAt && now - s.claimNoticeAt < DAY)) return;
+    s.claimNoticeAt = now;
+    this.save();
+    const text = `🔑 定時任務 ${s.id}${s.name ? `「${s.name}」` : ''} 的執行身分已失效（${why}）。\n這次沒有身分執行（私訊呼叫者、用量歸屬等功能不可用）。請有權限的人認領：/schedule claim ${s.id}`;
+    void this.o.claimNotice(s, text).catch((e) => warn(`schedule ${s.id}: claim notice failed`, e?.message || e));
+  }
+
+  /** Take over the run identity. Permission checks are the caller's (commands.ts). */
+  claim(ref: string, userId: number): Schedule {
+    const s = this.resolve(ref);
+    if (s.state !== 'active') throw new ScheduleError(`任務已結束（${STATE_LABEL[s.state]}）`);
+    const err = this.o.checks?.creator?.(s.target, userId);
+    if (err) throw new ScheduleError(err);
+    s.claimedBy = { userId, at: this.now() };
+    s.claimNoticeAt = undefined;
+    this.save();
+    audit('schedule.claim', { id: s.id, userId });
+    return s;
+  }
+
+  /** A message trigger fired: count it for maxPerDay (persisted). */
+  noteTriggerFire(id: string, at: number): void {
+    const s = this.get(id);
+    if (!s) return;
+    s.triggerDay = [...(s.triggerDay ?? []).filter((t) => at - t < DAY), at].slice(-MAX_TRIGGER_PER_DAY);
+    this.save();
+  }
+
+  /** Message-trigger fires of a task in the last 24 h. */
+  triggersToday(id: string, now = this.now()): number {
+    return (this.get(id)?.triggerDay ?? []).filter((t) => now - t < DAY).length;
   }
 
   /** Record the end of the CLI turn (status + duration) without blocking the scheduler. */
@@ -474,6 +632,8 @@ export class Scheduler {
       ...(s.agent ? { agent: s.agent } : {}),
       ...(s.model ? { model: s.model } : {}),
       ...(s.newTopic ? { newTopic: { name: `${(s.name || s.prompt.replace(/\s+/g, ' ')).slice(0, 60)} · ${fmtTime(now, s.tz)}` } } : {}),
+      ...(s.taskTopic ? { taskTopic: { name: `⏰ ${(s.name || s.prompt.replace(/\s+/g, ' ')).slice(0, 80)}`, remember: () => {} } } : {}),
+      ...(s.effort ? { effort: s.effort } : {}),
     };
   }
 
@@ -622,9 +782,69 @@ export class Scheduler {
           if (d === undefined || d > 10 * 60e3) throw new ScheduleError('--debounce 要在 0 到 10m 之間');
           debounceMs = d;
         }
-        s.onMessage = { pattern, ...(fromBot ? { fromBot } : {}), maxPerHour: perHour, debounceMs };
+        const words = (v: string[] | string | undefined) =>
+          (Array.isArray(v) ? v : (v ?? '').split(/[,，]/))
+            .map((w) => String(w).trim().toLowerCase())
+            .filter(Boolean)
+            .slice(0, 20);
+        const include = words(x.onMessage.include);
+        const exclude = words(x.onMessage.exclude);
+        if ([...include, ...exclude].some((w) => w.length > 100)) throw new ScheduleError('關鍵字太長（上限 100 字）');
+        const perDay = x.onMessage.maxPerDay;
+        if (perDay !== undefined && perDay !== null && (!Number.isInteger(perDay) || perDay < 1 || perDay > MAX_TRIGGER_PER_DAY)) throw new ScheduleError(`--max-per-day 要在 1 到 ${MAX_TRIGGER_PER_DAY} 之間`);
+        s.onMessage = {
+          pattern,
+          ...(fromBot ? { fromBot } : {}),
+          maxPerHour: perHour,
+          debounceMs,
+          ...(include.length ? { include } : {}),
+          ...(exclude.length ? { exclude } : {}),
+          ...(perDay ? { maxPerDay: perDay } : {}),
+        };
       }
     }
+    // ---- data: identity, delivery, effort
+    if (x.runAs !== undefined) {
+      if (x.runAs === null) s.runAs = undefined;
+      else {
+        if (!Number.isSafeInteger(x.runAs) || x.runAs <= 0) throw new ScheduleError('--run-as 要是 Telegram user id');
+        const err = checks.creator?.(s.target, x.runAs);
+        if (err) throw new ScheduleError(err);
+        s.runAs = x.runAs;
+      }
+    }
+    if (x.dm !== undefined) s.dm = x.dm || undefined;
+    if (x.taskTopic !== undefined) {
+      s.taskTopic = x.taskTopic || undefined;
+      if (!s.taskTopic) s.topics = undefined;
+    }
+    if (x.alsoTo !== undefined) {
+      const list = (x.alsoTo ?? []).filter((t) => !(t.chatId === s.target.chatId && (t.threadId ?? 0) === (s.target.threadId ?? 0)));
+      if (list.length > MAX_ALSO_TO) throw new ScheduleError(`最多再綁 ${MAX_ALSO_TO} 個聊天室（共 ${MAX_ALSO_TO + 1} 個）`);
+      for (const t of list) {
+        if (!Number.isSafeInteger(t.chatId) || t.chatId === 0) throw new ScheduleError(`聊天 ID 不合法：${t.chatId}`);
+        if (t.threadId !== undefined && !(Number.isSafeInteger(t.threadId) && t.threadId > 0)) throw new ScheduleError(`話題 ID 不合法：${t.threadId}`);
+        if (t.chatId > 0) {
+          // A positive id is a private chat: only users of this bot.
+          const err = checks.creator?.(s.target, t.chatId);
+          if (err) throw new ScheduleError(`私訊對象：${err}`);
+        }
+      }
+      s.alsoTo = list.length ? list.map((t) => ({ chatId: t.chatId, ...(t.threadId ? { threadId: t.threadId } : {}) })) : undefined;
+    }
+    if (x.effort !== undefined) {
+      const e = x.effort?.trim().toLowerCase();
+      if (e && !(EFFORTS as readonly string[]).includes(e)) throw new ScheduleError(`--reasoning-effort 要是 ${EFFORTS.join(' / ')} 其中之一`);
+      if (e) {
+        const err = checks.effort?.(s.agent, e);
+        if (err) throw new ScheduleError(err);
+      }
+      s.effort = e || undefined;
+    }
+    if (s.dm && s.alsoTo?.length) throw new ScheduleError('私訊投遞（--dm）不能和多群綁定（--chats）一起用');
+    if (s.taskTopic && s.newTopic) throw new ScheduleError('--task-topic 和 --new-topic 只能選一個');
+    if (s.taskTopic && s.alsoTo?.length) throw new ScheduleError('任務專屬話題（--task-topic）只支援單一聊天室');
+    if (s.dm && !this.identityOf(s)) throw new ScheduleError('私訊投遞需要執行身分：在 Telegram 裡建立，或在主機上加 --run-as <Telegram user id>');
     // Cross-field rules.
     if (s.onMessage) {
       if (s.untilDone) throw new ScheduleError('--until-done 任務不能設訊息觸發');
@@ -806,6 +1026,14 @@ export class Scheduler {
       model: s.model,
       notifyAfter: s.notifyAfter ?? DEFAULT_NOTIFY_AFTER,
       onMessage: s.onMessage,
+      runAs: this.identityOf(s),
+      runAsSource: s.claimedBy ? 'claim' : s.runAs ? 'run-as' : s.createdBy?.userId ? 'creator' : undefined,
+      identityLost: this.validIdentity(s).lost,
+      dm: !!s.dm,
+      taskTopic: !!s.taskTopic,
+      topics: s.topics,
+      alsoTo: s.alsoTo,
+      effort: s.effort,
     };
   }
 }
@@ -839,6 +1067,17 @@ export interface ScheduleView {
   model?: string;
   notifyAfter: number;
   onMessage?: MessageTrigger;
+  // ---- data
+  /** Effective run identity (Telegram user id). */
+  runAs?: number;
+  runAsSource?: 'claim' | 'run-as' | 'creator';
+  /** Set when the identity may no longer use the bot. */
+  identityLost?: string;
+  dm: boolean;
+  taskTopic: boolean;
+  topics?: Record<string, number>;
+  alsoTo?: Target[];
+  effort?: string;
 }
 
 export const STATE_LABEL: Record<ScheduleState, string> = {
@@ -878,7 +1117,12 @@ export function formatList(views: ScheduleView[], tz: string): string {
         v.agent ? `agent=${v.agent}` : '',
         v.model ? `model=${v.model}` : '',
         v.precondition ? `前置條件：${v.precondition.length > 60 ? v.precondition.slice(0, 60) + '…' : v.precondition}` : '',
-        v.onMessage ? `訊息觸發：/${v.onMessage.pattern}/${v.onMessage.fromBot ? ` 來自 ${v.onMessage.fromBot}` : ''}` : '',
+        v.onMessage ? `訊息觸發：/${v.onMessage.pattern}/${v.onMessage.fromBot ? ` 來自 ${v.onMessage.fromBot}` : ''}${v.onMessage.include?.length ? ` 含「${v.onMessage.include.join('、')}」` : ''}${v.onMessage.exclude?.length ? ` 不含「${v.onMessage.exclude.join('、')}」` : ''}${v.onMessage.maxPerDay ? ` 每日上限 ${v.onMessage.maxPerDay}` : ''}` : '',
+        v.runAs ? `執行身分 ${v.runAs}${v.runAsSource === 'claim' ? '（認領）' : v.runAsSource === 'run-as' ? '（指定）' : ''}${v.identityLost ? '［已失效，請認領］' : ''}` : '',
+        v.dm ? '私訊投遞' : '',
+        v.taskTopic ? '專屬話題' : '',
+        v.alsoTo?.length ? `另綁 ${v.alsoTo.map((t) => `${t.chatId}${t.threadId ? '/' + t.threadId : ''}`).join(', ')}` : '',
+        v.effort ? `effort=${v.effort}` : '',
       ].filter(Boolean);
       if (extras.length) lines.push(`   選項：${extras.join(' · ')}`);
       if (v.untilDone) lines.push(`   直到完成：${STATE_LABEL[v.state]}${v.deadline ? ` · 截止 ${fmtTime(v.deadline, tz)}` : ''}${v.doneNote ? ` · ${v.doneNote}` : ''}`);

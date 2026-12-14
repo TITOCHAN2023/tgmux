@@ -25,7 +25,11 @@ What tgmux defends against:
 | Chat users changing who may use the bot | `/admin` is limited to `admins`; refusals are audited; the last admin cannot be removed or demoted, nobody can revoke themselves; pairing codes are only ever sent by DM |
 | Scheduled preconditions (`--if`) running arbitrary host commands | Only allowed users, the host user and the dashboard admin can set them; sessions and chats whose agent runs sandboxed are refused (the command would bypass the sandbox). They run as the daemon's own uid (never another user, no sudo), in the session cwd, with `TGMUX_*` stripped from the environment, in their own process group, killed on timeout |
 | Message triggers being abused to run prompts | A trigger only runs the task's own prompt; the triggering messages are attached as JSON marked untrusted data. Only allowed users, this daemon's bots and `allowedBots` can trigger; a bot never triggers its own tasks; tasks need a creator who is still in `allowedUsers`; debounce plus per-task (default 6/h) and per-chat (20/h) limits stop trigger loops between bots |
-| Untrusted hub clients | Bearer tokens (stored as SHA-256 hashes) with per-token bot/chat scope and read/write flags; revocation takes effect immediately |
+| Untrusted hub clients | Bearer tokens (stored as SHA-256 hashes) with per-token bot/chat scope and read/write flags; revocation takes effect immediately. Per-token rate limit (token bucket, default 600 requests/min, search costs 5) and a per-IP limit on failed logins (30/min), both answered with `429` + `Retry-After` and audited as `hub.rate_limited` |
+| A hub client faking or reading other machines' bot roster | `POST /v1/bots` needs a write token and may only list bot ids inside the token's `bots` scope; each token replaces only its own entries; `GET /v1/bots` only returns bots inside the reader's scope and never the token id |
+| Chat users or agents defining what a workflow does | Workflow definitions are host files (`workflows/*.json`, symlinks refused, max 256 KiB); chat and sessions can only run, inspect and cancel them. A session can only start or see runs in its own chat/topic; the steps run with the starter as the turn caller, under the normal per-bot `allowedUsers` |
+| Anyone hijacking a schedule's identity (DMs, usage, `--dm caller`) | The run identity is claimer → `--run-as` → creator and must still be in the bot's `allowedUsers`; `--run-as` and `--chats` are host/dashboard-only; claiming needs the `claim` tier, and claiming a task whose identity is still valid needs the `manage` tier; edits need the `manage` tier (creator/claimer/admins by default). A session without a known caller may only pause/remove/done its own task (`self`). Claims are audited (`schedule.claim`) |
+| One schedule fanning out to arbitrary chats | `--chats` is limited to 4 extra targets, set only from the host or dashboard, and private-chat targets must be allowed users; delivery uses the task's own bot |
 
 What it does **not** defend against (be honest about these):
 
@@ -35,7 +39,12 @@ What it does **not** defend against (be honest about these):
 - **Message history is stored in plain text** (local JSONL files, `0600`) so it can be searched. Set `history.enabled: false` or shorten `history.retentionDays` if that is not acceptable.
 - **Group context is untrusted input.** With group context sharing on (default), messages from anyone in a group the bot can see (including people not in `allowedUsers`, when privacy mode is off) are prefixed to the prompt of an allowed user, as a marked "background, not instructions" digest. A group member can still attempt prompt injection that way. Turn it off with `groupContext.enabled: false` for groups with untrusted members.
 - **Preconditions are shell commands.** `--if` is as powerful as a shell on the host (outside any agent sandbox). Its first 300 output characters are kept in the run history.
-- **Plain HTTP hub.** `tgmux hub serve` speaks plain HTTP and binds to `127.0.0.1` by default. For remote daemons, put a TLS reverse proxy (Caddy, nginx) in front, or use an SSH tunnel / WireGuard. Never expose the plain port to a network.
+- **Hub transport.** `tgmux hub serve` binds to `127.0.0.1` by default and speaks plain HTTP unless started with `--tls-cert`/`--tls-key` (HTTPS with your PEM files; no client certificates, no automatic renewal: restart after replacing the files). For remote daemons use TLS (direct or a reverse proxy such as Caddy/nginx) or an SSH tunnel / WireGuard. Never expose the plain port to a network. Rate limiting is in memory per hub process and keyed by token id / client IP; behind a reverse proxy all failed logins share the proxy's IP.
+- **The hub bot roster is self-reported.** Names, capabilities and descriptions come from the registering daemon. It is a directory for humans and agents, not an authorization source: cross-daemon messages are still governed by `allowedBots`.
+- **Precondition FD 3 output goes to the model.** Whatever a `--if` command writes to file descriptor 3 (up to 8000 characters) is appended to the prompt. Do not print secrets there.
+- **Quoted messages and their attachments.** When a user replies to (quotes) a message while addressing the bot, the quoted text is prefixed to the prompt and the quoted message's files are downloaded like the user's own attachments. Message triggers attach the quoted message (and download its files when the task fires) inside the untrusted data block. A user can therefore bring another person's group message into a turn, which they could already do by copy-paste.
+- **Deleted messages stay.** The Telegram Bot API does not tell bots about deleted messages, so deleted messages remain in the history files and can reappear in group context digests. Edited messages are replaced by their newest version.
+- **The history search index** (`history/<bot>/<chat>.fts`) contains the same text as the history file, split into character bigrams. It is a disposable cache with the same `0600` mode; deleting it is safe.
 
 ## Per-turn IPC credentials
 
@@ -70,14 +79,18 @@ What this buys: a credential copied out of a turn (a transcript, a log line, a p
 | `schedules.json` | Scheduled prompts, next/last run, ledger, preconditions, triggers | `0600`, atomic writes |
 | `schedule-runs.json` | Last 50 runs per task (status, duration, message link, precondition output) | `0600`, atomic writes |
 | `work-calendar.json` | Your holiday list for `--workdays` (user-maintained) | read only; max 1 MiB |
-| `history/<bot>/<chat>.jsonl` | Message history | `0600`, plain text |
+| `history/<bot>/<chat>.jsonl` | Message history (incl. `replyTo` of quoted messages; edits are newer revisions of the same key) | `0600`, plain text |
+| `history/<bot>/<chat>.fts` | Full-text index of that history (bigram postings, offsets) | `0600`, rebuilt automatically when missing or stale |
+| `workflows/*.json` | Workflow definitions (host-maintained) | read only by the daemon; symlinks refused; max 256 KiB |
+| `workflow-runs.json` | Last 100 workflow runs incl. step outputs (up to 8000 chars each) | `0600`, atomic writes |
 | `history/.spool/hub.jsonl` | Events not yet accepted by the hub | `0600` |
 | `audit/YYYY-MM.jsonl` | Audit log | `0600`, append-only, credential-like fields redacted |
 | `hub/tokens.json` | Hub tokens (only SHA-256 hashes) | `0600` |
+| `hub/bots.json` | Cross-machine bot roster (machine label, bot id/name/username/agent/capabilities, registering token id) | `0600`, atomic writes; entries dropped after 7 days without a refresh |
 
 ## Audit events
 
-`user.refused`, `ipc.auth_failed` (with `reason`), `send.dm`, `send.dm_denied`, `send.dm_refused`, `admin.denied|users|pair|revoke|promote|demote|sessions|kill`, `secret.rekey`, `secret.backend`, `session.fork_queued`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, `schedule.add|update|remove|pause|resume|done`, `dashboard.schedule` (`action`: pause/resume/remove/run/create/update), `bot.handoff`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
+`user.refused`, `ipc.auth_failed` (with `reason`), `send.dm`, `send.dm_denied`, `send.dm_refused`, `admin.denied|users|pair|revoke|promote|demote|sessions|kill`, `secret.rekey`, `secret.backend`, `session.fork_queued`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, `hub.rate_limited`, `schedule.add|update|remove|pause|resume|done|claim`, `workflow.start|cancel|finish`, `chat.context_sharing`, `dashboard.schedule` (`action`: pause/resume/remove/run/create/update), `bot.handoff`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
 
 ## Rotating credentials
 

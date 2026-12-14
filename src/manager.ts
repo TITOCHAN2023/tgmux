@@ -48,7 +48,7 @@ interface Live {
   /** /rename while busy: synced to the CLI's native session name when the turn ends. */
   pendingName?: string;
   /** Automation: resolved when the current turn ends (schedule run history). */
-  turnWaiters?: ((state: 'done' | 'error' | 'interrupted') => void)[];
+  turnWaiters?: ((state: 'done' | 'error' | 'interrupted', output?: string) => void)[];
 }
 
 interface PendingAsk {
@@ -74,7 +74,7 @@ export interface InboundMessage {
    * Automation (schedules / hand-offs): post this notice first; suppress the streamed reply when silent; throw on failure.
    * `agent` / `model` apply only when this message creates the session.
    */
-  auto?: { notice?: string; silent?: boolean; agent?: string; model?: string };
+  auto?: { notice?: string; silent?: boolean; agent?: string; model?: string; /** Reasoning effort (new sessions only). */ effort?: string };
 }
 
 /** What onMessage reports for automated messages (schedule run history). */
@@ -85,6 +85,8 @@ export interface AutoResult {
   done: Promise<'done' | 'error' | 'interrupted'>;
   /** E.g. an existing session kept its own agent. */
   note?: string;
+  /** Workflows: the turn's final reply text (plain), resolved when the turn ends. */
+  output?: Promise<string>;
 }
 
 const SYSTEM_PROMPT = `You are talking to the user through Telegram via Tgmux.
@@ -95,9 +97,10 @@ To push an extra message or a file to the same chat, run:
   tgmux send --dm caller 'text' (private message to the user who started this turn, only when it should not go to the group)
 Files the user uploads are saved locally and their absolute paths are given in the message.
 To read earlier messages of this chat (Telegram bots cannot fetch history themselves), run:
-  tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query text] [--json]
+  tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query "words"] [--reply-to MSG_ID] [--json]   (--query is full-text: every word must occur)
 Scheduled / recurring prompts for this chat: tgmux schedule add "<cron | every 2h | 30m | 每天9:00>" "<prompt>" [--until-done] [--workdays] [--if '<cmd>'] [--new-topic] [--on-message '<regex>'] (see tgmux schedule --help).
 Other bots of this daemon: tgmux bots lists them; tgmux handoff <bot> 'message' hands the next step to one in this chat/topic.
+Predefined multi-step workflows: tgmux workflow list / tgmux workflow run <name> [--param k=v] (runs after your turn ends).
 Keep replies concise; long outputs are split into several Telegram messages.`;
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
@@ -151,10 +154,15 @@ export class Manager {
     live.lastActive = Date.now();
     // ---- automation: per-task agent/model only for a new session; turn-end promise for the run history
     let autoNote: string | undefined;
-    if (existing && m.auto && ((m.auto.agent && m.auto.agent !== rec.agent) || (m.auto.model && m.auto.model !== rec.model))) {
-      autoNote = `沿用這裡已有的會話（${rec.agent}${rec.model ? ` / ${rec.model}` : ''}）；任務的 agent / 模型只在新開會話時生效`;
+    if (existing && m.auto && ((m.auto.agent && m.auto.agent !== rec.agent) || (m.auto.model && m.auto.model !== rec.model) || (m.auto.effort && m.auto.effort !== rec.effort))) {
+      autoNote = `沿用這裡已有的會話（${rec.agent}${rec.model ? ` / ${rec.model}` : ''}）；任務的 agent / 模型 / 思考強度只在新開會話時生效`;
     }
-    const done = m.auto ? new Promise<'done' | 'error' | 'interrupted'>((r) => (live.turnWaiters ??= []).push(r)) : undefined;
+    let output: Promise<string> | undefined;
+    const done = m.auto
+      ? new Promise<'done' | 'error' | 'interrupted'>((r) => {
+          output = new Promise<string>((ro) => (live.turnWaiters ??= []).push((st, text) => (r(st), ro(text ?? ''))));
+        })
+      : undefined;
     let noticeId: number | undefined;
     // Group context (src/group-context.ts): what this bot missed since its last turn.
     const missed = m.auto ? undefined : await this.promptPrefix?.(m).catch((e) => void warn('group context', e?.message));
@@ -193,7 +201,7 @@ export class Manager {
       await this.endTurn(live, 'error', e?.message || String(e));
       if (m.auto) throw e;
     }
-    if (m.auto && done) return { sessionId: rec.id, noticeId, done, ...(autoNote ? { note: autoNote } : {}) };
+    if (m.auto && done) return { sessionId: rec.id, noticeId, done, ...(output ? { output } : {}), ...(autoNote ? { note: autoNote } : {}) };
   }
 
   // ---- group context + automation hooks (src/group-context.ts, src/schedule/)
@@ -1196,11 +1204,12 @@ export class Manager {
 
   // ---------------------------------------------------------------- internals
 
-  private createSession(target: Target, cwd?: string, over?: { agent?: string; model?: string }): SessionRec {
+  private createSession(target: Target, cwd?: string, over?: { agent?: string; model?: string; effort?: string }): SessionRec {
     const key = keyOf(target);
     const agent = over?.agent && this.cfg.agents[over.agent] ? over.agent : this.prefAgent(key);
     const rec = this.store.create(target, cwd ?? this.prefCwd(key), agent);
     if (over?.model) this.store.update(rec, { model: over.model });
+    if (over?.effort) this.store.update(rec, { effort: over.effort });
     log(`session ${rec.id.slice(0, 8)} created for ${key} (${rec.agent}, ${rec.cwd})`);
     audit('session.create', { session: rec.id, chatId: target.chatId, threadId: target.threadId ?? 0, agent: rec.agent, cwd: rec.cwd });
     return rec;
@@ -1310,7 +1319,11 @@ export class Manager {
     live.lastActive = Date.now();
     void this.display.turnEnd(live.rec);
     this.creds.endTurn(live.rec.id);
-    for (const w of live.turnWaiters?.splice(0) ?? []) w(state);
+    const waiters = live.turnWaiters?.splice(0) ?? [];
+    if (waiters.length) {
+      const text = reply?.outputText?.() ?? '';
+      for (const w of waiters) w(state, text);
+    }
     if (reply?.running) await reply.finish(state, note);
     void this.afterTurn(live).catch((e) => warn('after turn', e?.message));
   }
@@ -1339,10 +1352,12 @@ export class Manager {
     const claudeFork = !!fork && isClaudeDriver(this.cfg.agents[rec.agent]?.driver);
     // Per-session model (scheduled tasks with --model): agent option for most drivers, --model for Claude.
     const modelArgs = rec.model && isClaudeDriver(this.cfg.agents[rec.agent]?.driver) ? ['--model', rec.model] : [];
+    // Reasoning effort (scheduled task --reasoning-effort): Claude --effort; Codex reads agentOptions.reasoningEffort.
+    if (rec.effort && isClaudeDriver(this.cfg.agents[rec.agent]?.driver)) modelArgs.push('--effort', rec.effort);
     const baseArgs = [...this.cfg.extraArgs, ...modelArgs];
     return {
       command: this.cfg.agents[rec.agent]?.command ?? [],
-      agentOptions: { ...(this.cfg.agents[rec.agent]?.options ?? {}), ...(rec.model ? { model: rec.model } : {}) },
+      agentOptions: { ...(this.cfg.agents[rec.agent]?.options ?? {}), ...(rec.model ? { model: rec.model } : {}), ...(rec.effort ? { reasoningEffort: rec.effort } : {}) },
       cwd: rec.cwd,
       permissionMode: this.cfg.permissionMode,
       extraArgs: claudeFork ? [...baseArgs, '--fork-session'] : baseArgs,
@@ -1644,5 +1659,9 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 回覆上方是狀態列：狀態、agent、經過時間、目前的工具；按鈕可停止、截圖、開終端，結束後可重試
 /schedule 定時任務（/schedule list、/schedule runs &lt;id&gt;）
 /introduce 自我介紹（agent、怎麼叫我、同 daemon 的其他 bot）
+/workflow 預先定義的多步驟流程（/workflow list、/workflow run &lt;名稱&gt;）
+/context-sharing on|off 這個群組的近況共享（被叫到時補看錯過的訊息）
+/schedule claim &lt;id&gt; 認領定時任務，之後以你的身分執行
+回覆（引用）一則訊息再叫我，我會看到被引用的內容和附件
 
 直接傳文字、圖片或檔案就會交給 CLI。`;
