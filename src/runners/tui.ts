@@ -5,7 +5,10 @@ import { paths } from '../config.js';
 import { tmuxEnvFlags } from '../env.js';
 import { log, warn } from '../log.js';
 import { tmux, tmuxHasSession, TMUX_SOCKET } from './tmux.js';
-import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
+import { opencodeDbBridge } from './opencode-db.js';
+import { sandboxArgv } from './sandbox.js';
+import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions, type UsageDelta } from './types.js';
+import { AgyUsage } from './usage.js';
 
 export type TuiItem = { kind: 'text' | 'tool'; s: string };
 
@@ -18,12 +21,31 @@ export interface TranscriptBridge {
   parse(line: string): TuiItem[];
 }
 
+/** Reads output from the CLI's own database (OpenCode SQLite) at the end of a turn. */
+export interface TuiDbBridge {
+  /** The database and a query engine exist. */
+  available(): boolean;
+  /** Session id of a fresh session whose first prompt contains `marker`. */
+  discover(since: number, marker: string): string | undefined;
+  /** Assistant output and usage of the turn that started at `since` (ms). */
+  turn(sessionId: string, since: number): { items: TuiItem[]; usage?: UsageDelta; done: boolean };
+}
+
+export interface UsageTracker {
+  line(l: string): void;
+  flush(): UsageDelta | undefined;
+}
+
 export interface TuiProfile {
   /** Full argv (command + flags) to run in tmux. */
   argv(o: RunnerOptions): string[];
   env?: Record<string, string>;
-  /** bracketed: tmux paste-buffer -p; plain: typed keys with Meta-Enter between lines. */
+  /** bracketed: tmux paste-buffer -p; plain: typed keys with `newlineKey` between lines. */
   input: 'bracketed' | 'plain';
+  /** Soft newline for plain input (default M-Enter). */
+  newlineKey?: string;
+  /** Screen pattern meaning "still working" (overrides quiet-screen idle detection). */
+  busyPattern?: RegExp;
   /** The CLI reports turn state over OSC 7501 (working / blocked / done / idle / error). */
   osc7501?: boolean;
   /** Screen pattern meaning "composer ready", used for idle detection and startup. */
@@ -33,6 +55,9 @@ export interface TuiProfile {
   /** Prefix the first message of a new session with the tgmux instructions. */
   preamble?: boolean;
   transcript?: TranscriptBridge;
+  /** Token usage from transcript lines. */
+  usage?: () => UsageTracker;
+  db?: TuiDbBridge;
 }
 
 export interface TuiRunnerOptions extends RunnerOptions {
@@ -69,10 +94,18 @@ export class TuiRunner implements Runner {
   private lastScreen = '';
   private lastChange = 0;
   private timers: NodeJS.Timeout[] = [];
+  private usage?: UsageTracker;
+  private db?: TuiDbBridge;
+  private dbSession?: string;
 
   constructor(private o: TuiRunnerOptions, private p: TuiProfile, private ev: RunnerEvents) {
     this.pipeFile = path.join(paths.run, `${o.sessionName}.pipe`);
     this.marker = `tgmux:${o.sessionName}`;
+    this.usage = p.usage?.();
+    if (p.db?.available()) {
+      this.db = p.db;
+      this.dbSession = o.resumeId;
+    }
   }
 
   private get target(): string {
@@ -89,7 +122,7 @@ export class TuiRunner implements Runner {
       fs.writeFileSync(this.pipeFile, '', { mode: 0o600 });
       await tmux([
         'new-session', '-d', '-s', this.o.sessionName, '-x', '110', '-y', '45', '-c', this.o.cwd,
-        ...tmuxEnvFlags(this.o.env, this.p.env), '--', ...this.p.argv(this.o),
+        ...tmuxEnvFlags(this.o.env, this.p.env), '--', ...sandboxArgv(this.p.argv(this.o), { ...this.o, tty: true }),
       ]);
       log(`tmux: started ${this.o.sessionName}: ${this.p.argv(this.o)[0]}`);
       this.needsPreamble = !!this.p.preamble && !this.o.resumeId;
@@ -189,6 +222,7 @@ export class TuiRunner implements Runner {
     }
     if (this.p.osc7501 || this.turn === 'idle') return;
     if (Date.now() - this.submittedAt < 2500 || Date.now() - this.lastChange < 3000) return;
+    if (this.p.busyPattern?.test(screen.split('\n').slice(-12).join('\n'))) return;
     if (/\b(Do you want|Allow|Approve|Proceed)\b.*\?|\(y\/n\)|\[Y\/n\]/i.test(screen.split('\n').slice(-15).join('\n'))) {
       if (!this.prompted) {
         this.prompted = true;
@@ -204,7 +238,9 @@ export class TuiRunner implements Runner {
     if (this.turn === 'idle') return;
     this.turn = 'idle';
     this.prompted = false;
-    if (this.p.transcript) {
+    if (this.db) {
+      await this.collectDb();
+    } else if (this.p.transcript) {
       this.locateTranscript();
       await this.drainTranscript();
     } else {
@@ -214,10 +250,48 @@ export class TuiRunner implements Runner {
         this.ev.text(text);
       }
     }
+    const u = this.usage?.flush();
+    if (u) this.ev.usage?.(u);
     this.ev.turnEnd({ ok, error });
   }
 
   // ------------------------------------------------------------- output
+
+  /** OpenCode: read the turn's assistant messages from its database (waits briefly for them to finish). */
+  private async collectDb(): Promise<void> {
+    const db = this.db!;
+    if (!this.dbSession) {
+      this.dbSession = db.discover(this.startedAt, this.marker);
+      if (this.dbSession) this.ev.init(this.dbSession);
+    }
+    if (!this.dbSession) {
+      const text = await this.screenSinceAnchor().catch(() => '');
+      if (text) {
+        this.ev.textBreak();
+        this.ev.text(text);
+      }
+      return;
+    }
+    let turn = db.turn(this.dbSession, this.submittedAt - 1000);
+    for (const deadline = Date.now() + 5000; !turn.done && Date.now() < deadline; ) {
+      await sleep(400);
+      turn = db.turn(this.dbSession, this.submittedAt - 1000);
+    }
+    if (!turn.items.length) {
+      const text = await this.screenSinceAnchor().catch(() => '');
+      if (text) {
+        this.ev.textBreak();
+        this.ev.text(text);
+      }
+    }
+    for (const it of turn.items) {
+      if (it.kind === 'text') {
+        this.ev.textBreak();
+        this.ev.text(it.s);
+      } else this.ev.tool(it.s);
+    }
+    if (turn.usage) this.ev.usage?.(turn.usage);
+  }
 
   private follow(file: string, fromEnd = false): void {
     if (this.transcript === file) return;
@@ -250,6 +324,7 @@ export class TuiRunner implements Runner {
     const lines = (this.tPartial + buf.toString('utf8')).split('\n');
     this.tPartial = lines.pop() ?? '';
     for (const l of lines) {
+      this.usage?.line(l);
       for (const it of this.p.transcript.parse(l)) {
         if (it.kind === 'text') {
           this.ev.textBreak();
@@ -296,7 +371,7 @@ export class TuiRunner implements Runner {
     if (this.needsPreamble) {
       text = `<tgmux_instructions ${this.marker}>\n${this.o.systemPrompt}\n</tgmux_instructions>\n\n${text}`;
       this.needsPreamble = false;
-    } else if (!this.transcript && this.p.transcript) {
+    } else if ((!this.transcript && this.p.transcript) || (this.db && !this.dbSession)) {
       text = `${text}\n\n(${this.marker})`;
     }
     this.before = new Set(TuiRunner.clean(await this.screen().catch(() => '')));
@@ -309,7 +384,7 @@ export class TuiRunner implements Runner {
       const lines = text.split('\n');
       for (let i = 0; i < lines.length; i++) {
         if (lines[i]) await tmux(['send-keys', '-t', this.target, '-l', lines[i]]);
-        if (i < lines.length - 1) await tmux(['send-keys', '-t', this.target, 'M-Enter']);
+        if (i < lines.length - 1) await tmux(['send-keys', '-t', this.target, this.p.newlineKey ?? 'M-Enter']);
       }
     }
     await sleep(300);
@@ -365,6 +440,15 @@ export class TuiRunner implements Runner {
 }
 
 // ------------------------------------------------------------- profiles
+
+/**
+ * Extra argv for a TUI agent: its own `options.args`. The global `extraArgs` are Claude flags
+ * (e.g. `--model haiku`) and would break other CLIs, so they are not passed here.
+ */
+function agentArgs(o: RunnerOptions): string[] {
+  const a = o.agentOptions.args;
+  return Array.isArray(a) ? a.map(String) : [];
+}
 
 const AGY_BRAIN = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
 
@@ -427,7 +511,7 @@ export function agyProfile(): TuiProfile {
       ...(o.resumeId ? ['--conversation', o.resumeId] : []),
       ...(o.agentOptions.model ? ['--model', String(o.agentOptions.model)] : []),
       ...(o.agentOptions.mode ? ['--mode', String(o.agentOptions.mode)] : []),
-      ...o.extraArgs,
+      ...agentArgs(o),
     ],
     env: { AGY_CLI_OSC7501: 'on', AGY_CLI_OSC7501_MESSAGES: 'brief' },
     input: 'plain',
@@ -436,15 +520,104 @@ export function agyProfile(): TuiProfile {
     trustPattern: /trust this folder|Do you trust/i,
     preamble: true,
     transcript: agyTranscript,
+    usage: () => {
+      const u = new AgyUsage();
+      return {
+        line: (l) => {
+          try {
+            u.onEntry(JSON.parse(l));
+          } catch {}
+        },
+        flush: () => u.flush(),
+      };
+    },
   };
 }
 
 /** Any other TUI: screen output and idle detection. `readyPattern` from agent options if given. */
 export function genericProfile(): TuiProfile {
   return {
-    argv: (o) => [...o.command, ...o.extraArgs],
+    argv: (o) => [...o.command, ...agentArgs(o)],
     input: 'bracketed',
     trustPattern: /trust (this|the) (folder|files|directory)|Do you trust/i,
     preamble: true,
   };
+}
+
+const opt = (o: RunnerOptions, k: string) => o.agentOptions[k];
+const modelArgs = (o: RunnerOptions, flag = '--model') => (opt(o, 'model') ? [flag, String(opt(o, 'model'))] : []);
+
+/** OpenCode TUI: output and usage from its SQLite database when a query engine exists, else the screen. */
+export function opencodeProfile(): TuiProfile {
+  return {
+    argv: (o) => [...o.command, ...(o.resumeId ? ['--session', o.resumeId] : []), ...modelArgs(o, '-m'), ...agentArgs(o)],
+    input: 'bracketed',
+    readyPattern: /ctrl\+p commands/,
+    trustPattern: /trust (this|the) (folder|files|directory)|Do you trust/i,
+    preamble: true,
+    db: opencodeDbBridge(),
+  };
+}
+
+const CURSOR_PLACEHOLDER = '(?:Plan, search, build anything|Add a follow-up)';
+
+/** Cursor Agent CLI (`cursor-agent`). Untested here: the local install would not start. */
+export function cursorProfile(): TuiProfile {
+  return {
+    // --trust answers the workspace-trust dialog; --force (opt-in) skips tool approvals.
+    argv: (o) => [...o.command, '--trust', ...(opt(o, 'force') ? ['--force'] : []), ...modelArgs(o), ...(o.resumeId ? ['--resume', o.resumeId] : []), ...agentArgs(o)],
+    input: 'plain',
+    newlineKey: 'C-j',
+    readyPattern: new RegExp(`→\\s+${CURSOR_PLACEHOLDER}|^\\s*>\\s+${CURSOR_PLACEHOLDER}`, 'm'),
+    busyPattern: /ctrl\+c to stop/i,
+    preamble: true,
+  };
+}
+
+/** Kimi Code CLI. Reports turn state over OSC 7501 when PI_PROGRAM_STATUS=1. Untested here (not installed). */
+export function kimiProfile(): TuiProfile {
+  return {
+    argv: (o) => [...o.command, ...(opt(o, 'auto') ? ['--auto'] : []), ...modelArgs(o), ...(o.resumeId ? ['--session', o.resumeId] : []), ...agentArgs(o)],
+    env: { PI_PROGRAM_STATUS: '1' },
+    input: 'bracketed',
+    osc7501: true,
+    preamble: true,
+  };
+}
+
+/** GitHub Copilot CLI (`copilot`). Untested here (not installed). */
+export function copilotProfile(): TuiProfile {
+  return {
+    argv: (o) => [...o.command, ...(opt(o, 'allowAllTools') ? ['--allow-all-tools'] : []), ...modelArgs(o), ...(o.resumeId ? ['--resume', o.resumeId] : []), ...agentArgs(o)],
+    input: 'bracketed',
+    trustPattern: /Do you trust the files in this folder/i,
+    preamble: true,
+  };
+}
+
+/** Gemini CLI TUI. Untested here (not installed). */
+export function geminiProfile(): TuiProfile {
+  return {
+    argv: (o) => [...o.command, ...modelArgs(o, '-m'), ...(opt(o, 'yolo') ? ['--yolo'] : []), ...agentArgs(o)],
+    input: 'bracketed',
+    readyPattern: /Type your message/,
+    busyPattern: /esc to cancel/i,
+    trustPattern: /Do you trust this folder/i,
+    preamble: true,
+  };
+}
+
+const PROFILES: Record<string, () => TuiProfile> = {
+  agy: agyProfile,
+  generic: genericProfile,
+  opencode: opencodeProfile,
+  cursor: cursorProfile,
+  kimi: kimiProfile,
+  copilot: copilotProfile,
+  gemini: geminiProfile,
+};
+
+/** Profile by name (agent option `profile`); unknown names get the generic profile. */
+export function tuiProfile(name: string | undefined): TuiProfile {
+  return (PROFILES[name ?? 'generic'] ?? genericProfile)();
 }

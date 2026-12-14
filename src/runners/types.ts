@@ -89,6 +89,8 @@ export interface RunnerOptions {
   agentOptions: Record<string, unknown>;
   systemPrompt: string;
   env: NodeJS.ProcessEnv;
+  /** Run the CLI inside a bubblewrap file sandbox (see sandbox.ts). */
+  sandbox?: boolean | { rw?: string[]; ro?: string[] };
 }
 
 /** One-line description of a tool call, e.g. "Bash: ls -la". */

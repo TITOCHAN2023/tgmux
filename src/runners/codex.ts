@@ -7,7 +7,15 @@ import { tmuxEnvFlags } from '../env.js';
 import { log, warn } from '../log.js';
 import { RpcPeer, stdioTransport, wsTransport, type RpcTransport } from './jsonrpc.js';
 import { tmux, tmuxHasSession, TMUX_SOCKET } from './tmux.js';
+import { codexAnswer, codexAskFromParams, type CodexAsk } from './ask.js';
+import { sandboxArgv } from './sandbox.js';
 import type { PermissionRequest, Runner, RunnerEvents, RunnerOptions } from './types.js';
+import { CodexUsage } from './usage.js';
+
+/** `codex app-server` flags from agent options (requestUserInput enables asking outside plan mode). */
+function appServerFlags(o: RunnerOptions): string[] {
+  return o.agentOptions.requestUserInput ? ['--enable', 'default_mode_request_user_input'] : [];
+}
 
 /** Strip the `/bin/bash -lc '...'` wrapper Codex puts around shell commands. */
 function shellCmd(cmd: unknown): string {
@@ -29,6 +37,8 @@ abstract class CodexBase implements Runner {
   private queue: string[] = [];
   private approvals = new Map<string, (optionId: string) => void>();
   private nextApproval = 1;
+  private asks = new Map<string, { ask: CodexAsk; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private usage = new CodexUsage();
   protected closed = false;
 
   constructor(protected o: RunnerOptions, protected ev: RunnerEvents) {}
@@ -108,8 +118,13 @@ abstract class CodexBase implements Runner {
         this.turnId = p.turn?.id;
         this.inTurn = true;
         break;
+      case 'thread/tokenUsage/updated':
+        this.usage.onUpdate(p);
+        break;
       case 'turn/completed': {
         const t = p.turn || {};
+        const u = this.usage.flush();
+        if (u) this.ev.usage?.(u);
         this.inTurn = false;
         this.turnId = undefined;
         const ok = t.status === 'completed';
@@ -121,6 +136,7 @@ abstract class CodexBase implements Runner {
   }
 
   private onRequest(method: string, p: any): Promise<unknown> | unknown {
+    if (method === 'item/tool/requestUserInput') return this.onUserInput(p);
     const v2 = method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval';
     const v1 = method === 'execCommandApproval' || method === 'applyPatchApproval';
     if (!v2 && !v1) throw new Error(`tgmux does not support ${method}`);
@@ -143,6 +159,24 @@ abstract class CodexBase implements Runner {
       if (this.ev.permission) this.ev.permission({ id, title, options: opts } satisfies PermissionRequest);
       else this.answerPermission(id, v2 ? 'decline' : 'denied');
     });
+  }
+
+  /** request_user_input: forward the questions; the JSON-RPC reply waits for the answer. */
+  private onUserInput(p: any): Promise<unknown> {
+    const ask = codexAskFromParams(p);
+    if (!this.ev.ask) return Promise.reject(new Error('questions cannot be shown to the user right now'));
+    return new Promise((resolve, reject) => {
+      this.asks.set(ask.req.id, { ask, resolve, reject });
+      this.ev.ask!(ask.req);
+    });
+  }
+
+  answerAsk(id: string, answers: string[][] | undefined): void {
+    const a = this.asks.get(id);
+    if (!a) return;
+    this.asks.delete(id);
+    if (answers) a.resolve(codexAnswer(a.ask, answers));
+    else a.reject(new Error('the user dismissed these questions without answering'));
   }
 
   answerPermission(id: string, optionId: string): void {
@@ -175,6 +209,7 @@ abstract class CodexBase implements Runner {
     if (!this.rpc || !this.inTurn) return false;
     this.queue = [];
     for (const id of [...this.approvals.keys()]) this.answerPermission(id, 'decline');
+    for (const id of [...this.asks.keys()]) this.answerAsk(id, undefined);
     if (this.turnId) await this.rpc.call('turn/interrupt', { threadId: this.threadId, turnId: this.turnId }).catch(() => {});
     setTimeout(() => {
       if (this.inTurn) this.kill();
@@ -189,8 +224,8 @@ export class CodexAppRunner extends CodexBase {
   private proc?: ChildProcessWithoutNullStreams;
 
   protected async connect(): Promise<RpcTransport> {
-    const [bin, ...lead] = this.o.command;
-    const proc = spawn(bin, [...lead, 'app-server'], { cwd: this.o.cwd, env: this.o.env, stdio: 'pipe' });
+    const [bin, ...rest] = sandboxArgv([...this.o.command, 'app-server', ...appServerFlags(this.o)], this.o);
+    const proc = spawn(bin, rest, { cwd: this.o.cwd, env: this.o.env, stdio: 'pipe' });
     this.proc = proc;
     proc.on('error', (e) => warn('codex spawn error', e.message));
     proc.stderr.resume();
@@ -238,10 +273,9 @@ export class CodexTmuxRunner extends CodexBase {
   protected async connect(): Promise<RpcTransport> {
     if (!tmuxHasSession(this.name)) {
       if (fs.existsSync(this.sock)) fs.unlinkSync(this.sock);
-      const [bin, ...lead] = this.o.command;
       const envArgs = tmuxEnvFlags(this.o.env);
       await tmux(['new-session', '-d', '-s', this.name, '-n', 'server', '-x', '110', '-y', '45', '-c', this.o.cwd, ...envArgs, '--',
-        bin, ...lead, 'app-server', '--listen', `unix://${this.sock}`]);
+        ...sandboxArgv([...this.o.command, 'app-server', ...appServerFlags(this.o), '--listen', `unix://${this.sock}`], { ...this.o, tty: true })]);
       log(`tmux: started codex app-server in ${this.name}`);
     } else {
       log(`tmux: reattach codex ${this.name}`);
@@ -261,9 +295,8 @@ export class CodexTmuxRunner extends CodexBase {
   protected async afterThread(): Promise<void> {
     const windows = await tmux(['list-windows', '-t', `=${this.name}`, '-F', '#{window_name}']).catch(() => '');
     if (windows.split('\n').includes('tui')) return;
-    const [bin, ...lead] = this.o.command;
     await tmux(['new-window', '-t', `=${this.name}:`, '-n', 'tui', '-c', this.o.cwd, ...tmuxEnvFlags(this.o.env), '--',
-      bin, ...lead, 'resume', '--remote', `unix://${this.sock}`, this.threadId!]);
+      ...sandboxArgv([...this.o.command, 'resume', '--remote', `unix://${this.sock}`, this.threadId!], { ...this.o, tty: true })]);
   }
 
   protected kill(): void {

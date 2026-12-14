@@ -29,6 +29,8 @@ import { runDoctor } from './doctor.js';
 import { formatCode, mintPairingCode } from './pairing.js';
 import { printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
 import { runSetup } from './setup.js';
+import { runAskHook } from './ask-hook.js';
+import { agyHookInstalled, agyHooksPath, installAgyHook, uninstallAgyHook } from './runners/agy-hooks.js';
 import { UsageLedger } from './usage/ledger.js';
 import { usageCmd } from './usage/cli.js';
 
@@ -61,6 +63,8 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
   tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
+  tgmux agy-hook install|uninstall|status   forward Antigravity ask_question to Telegram
+                             (adds/removes a "tgmux" entry in ~/.gemini/config/hooks.json)
   tgmux usage [--since 7d] [--until T] [--by day|agent|chat|session|model] [--json]
                              token usage from the ledger ($TGMUX_HOME/usage/usage-YYYY-MM-DD.jsonl)
 `;
@@ -117,6 +121,8 @@ async function main(argv: string[]): Promise<number> {
       return attach(rest[0]);
     case 'dashboard':
       return dashboardCommand(rest);
+    case 'agy-hook':
+      return agyHookCmd(rest[0]);
     case 'usage':
       return usageCmd(rest);
     default:
@@ -381,6 +387,7 @@ async function send(args: string[]): Promise<number> {
 
 /** Called by Claude Code hooks in tmux mode. Never fails loudly: a broken hook must not break Claude. */
 async function hook(event: string | undefined): Promise<number> {
+  if (event === 'ask-claude' || event === 'ask-agy') return runAskHook(event === 'ask-claude' ? 'claude' : 'agy');
   try {
     const session = process.env.TGMUX_SESSION;
     const secret = process.env.TGMUX_SECRET;
@@ -398,6 +405,26 @@ async function hook(event: string | undefined): Promise<number> {
     await callIpc(paths.sock, { op: 'hook', session, secret, event, payload: slim }, 5000);
   } catch {}
   return 0;
+}
+
+function agyHookCmd(sub: string | undefined): number {
+  const file = agyHooksPath();
+  if (sub === 'install') {
+    const changed = installAgyHook(process.execPath, path.join(ROOT, 'dist', 'cli.js'));
+    console.log(changed ? `已寫入 ${file} 的 "tgmux" 項目（原檔備份在 ${file}.tgmux-backup）。` : `${file} 已是最新。`);
+    console.log('移除：tgmux agy-hook uninstall（只刪 "tgmux" 這一項）');
+    return 0;
+  }
+  if (sub === 'uninstall') {
+    console.log(uninstallAgyHook() ? `已從 ${file} 移除 "tgmux" 項目。` : `${file} 裡沒有 "tgmux" 項目。`);
+    return 0;
+  }
+  if (sub === 'status' || !sub) {
+    console.log(agyHookInstalled() ? `已安裝（${file}）` : `未安裝。執行 tgmux agy-hook install，Antigravity 的 ask_question 才會轉到 Telegram。`);
+    return 0;
+  }
+  console.error('用法：tgmux agy-hook install|uninstall|status');
+  return 1;
 }
 
 async function list(): Promise<number> {

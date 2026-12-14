@@ -12,6 +12,9 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 - 私聊和 Forum 超級群的話題都支援，每個話題各自是獨立的會話
 - 串流回覆：文字即時更新，工具呼叫顯示成一行摘要，超過 4096 字自動分段
 - 權限審批：Claude 要執行工具時，Telegram 會出現「允許／拒絕」按鈕（tmux 模式會轉發 TUI 上的選項）
+- 提問轉發：agent 問使用者問題（Claude AskUserQuestion、Codex request_user_input、Antigravity ask_question）時，Telegram 會出現選項按鈕，答案再交回 agent
+- 用量：各 runner 每回合回報 token 用量（有的 CLI 也回報花費與 context 視窗）
+- 選用的檔案沙箱：單一 agent 設 `"sandbox": true` 就用 bubblewrap 隔離檔案系統（Linux）
 - 「⏹ 停止」按鈕和 `/stop` 可以中斷目前回合，會話會保留
 - 圖片、檔案、語音：下載到本機後，把路徑交給 Claude
 - `tgmux send`：Claude 可以主動傳訊息或檔案回聊天室
@@ -80,6 +83,7 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 | `extraArgs` | `[]` | 每次啟動 claude 時額外加上的參數 |
 | `idleMinutes` | `30` | stream 模式閒置多久就停掉行程（會話保留，下次會接續） |
 | `editIntervalMs` | `1500` | 串流訊息兩次編輯之間的最短間隔 |
+| `agents` | 內建清單 | 自訂或覆寫 agent：`{"id": {"driver": "tui", "command": ["opencode"], "options": {...}, "sandbox": false}}`，見下方「支援的 CLI」 |
 | `showUsageInFooter` | `true` | CLI 有回報用量時，在回覆結尾顯示輸入／輸出 token 和上下文用量 |
 | `timezone` | 主機時區 | 定時任務用的 IANA 時區（例如 `Asia/Taipei`）；環境變數 `TGMUX_TIMEZONE` 優先 |
 | `bots` | 無（單一 bot） | 多個 bot，見下方「多 bot 協作」 |
@@ -141,6 +145,60 @@ tgmux service uninstall
 | `/bots` | 列出這個 daemon 的 bot 和它們在不在這個聊天室 |
 
 其他以 `/` 開頭的訊息會原樣交給 Claude。
+
+## 支援的 CLI
+
+`/agent <id>` 切換。tmux 類可以 `/attach` 或 `/term` 進去看真正的 TUI；無終端類走結構化協定。
+
+| id | 方式 | 輸出來源 | 狀態 |
+|---|---|---|---|
+| `claude` | tmux TUI | transcript + hooks | 已實測 |
+| `codex` | app-server + tmux TUI | JSON-RPC | 已實測 |
+| `agy` | tmux TUI | transcript + OSC 7501 | 已實測 |
+| `opencode` | tmux TUI | OpenCode 的 SQLite（`opencode.db`）；沒有 `sqlite3` 或 `python3` 時改用畫面差異 | 已實測（SQLite 路徑，經 python3） |
+| `cursor` | tmux TUI（`cursor-agent --trust`） | 畫面差異 | 未實測 |
+| `kimi` | tmux TUI（`PI_PROGRAM_STATUS=1`，OSC 7501） | 畫面差異 | 未實測 |
+| `copilot` | tmux TUI | 畫面差異 | 未實測 |
+| `gemini` | tmux TUI | 畫面差異 | 未實測 |
+| `claude-headless` / `codex-headless` | stream-json / app-server stdio | 結構化事件 | 已實測 |
+| `agy-acp` / `opencode-acp` / `gemini-acp` / `qoder-acp` | ACP | 結構化事件 | agy 已實測 |
+
+TUI 類 agent 的 `options`：`model`（傳給 CLI 的模型參數）、`args`（額外參數陣列；全域 `extraArgs` 只給 Claude）、`readyPattern`（覆寫「輸入框就緒」的畫面規則）。cursor 的 `force`、kimi 的 `auto`、copilot 的 `allowAllTools`、gemini 的 `yolo` 會打開各自的「免審批」旗標，預設關閉。Codex 的 `requestUserInput: true` 會讓 app-server 在一般模式也能向使用者提問（`--enable default_mode_request_user_input`）。
+
+### 提問轉發（Ask）
+
+agent 提問時，聊天室會出現一則問題訊息，一次一題：
+
+- 單選：點選項就送出；多選：點選項切換 ✅，再按「送出」
+- 「✏️ 其他」或純文字題：直接傳一則文字當答案（這時這則文字不會交給 agent 當新訊息）
+- 「略過」或 30 分鐘沒人回答：agent 會收到「使用者沒有回答」
+
+| CLI | 接法 |
+|---|---|
+| Claude（tmux） | tgmux 透過 `--settings` 加上 `PreToolUse` hook（只攔 `AskUserQuestion`），hook 等 Telegram 的答案，用 `updatedInput.answers` 交回；TUI 不會再畫選單 |
+| Claude（stream-json） | `can_use_tool` 控制請求，回 `allow` + `updatedInput.answers` |
+| Codex | app-server 的 `item/tool/requestUserInput` 請求，依題目 id 回答 |
+| Antigravity | agy 只讀全域的 `~/.gemini/config/hooks.json`（`--settings` 不接受 hooks），所以要手動執行一次 `tgmux agy-hook install`，它只新增一個名為 `"tgmux"` 的項目，其他項目不動；`tgmux agy-hook uninstall` 只移除這一項。hook 在 tgmux 會話以外不做任何事 |
+
+daemon 連不上時，hook 不輸出任何東西，CLI 會照常在終端自己問。
+
+### 用量
+
+每個 runner 在回合結束時發出一次 `usage` 事件（只含這一回合的增量）：Claude 讀 stream 的 `result`（花費由累計值換算）或 transcript 的 `message.usage`；Codex 讀 `thread/tokenUsage/updated`；ACP 讀 `usage_update` 和 `session/prompt` 回傳的 `usage`；agy 讀 transcript 每一步的 token 欄位；OpenCode 讀資料庫裡的 `tokens` 和 `cost`。context 視窗大小只在 CLI 有回報時才填。
+
+### 檔案沙箱（選用）
+
+在 agent 設定加上 `"sandbox": true`（或 `{"rw": ["~/data"], "ro": ["~/refs"]}` 追加路徑），CLI 會用 bubblewrap 啟動：
+
+- 空的 tmpfs 根目錄；`/usr`、`/etc` 等系統目錄唯讀；`/tmp` 共用（`tgmux send --file /tmp/...` 才能用）
+- 家目錄換成 `~/.tgmux/sandbox/home`（持久化的私有目錄），真正的家目錄裡只掛進：工作目錄（可寫）、這個 CLI 自己的狀態目錄（可寫，例如 `~/.claude`、`~/.codex`、`~/.gemini`）、PATH 上的工具與 node（唯讀）
+- `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.tgmux` 等一律不掛進去；工作目錄不能是家目錄本身
+- Claude 的 `~/.claude.json` 第一次會複製一份到私有家目錄，之後各自獨立
+- 只支援 Linux，需要 `bwrap` 和非特權 user namespace；不符合時開會話會直接報錯，`tgmux doctor` 也會檢查。網路不限制
+
+```json
+{ "agents": { "claude-box": { "driver": "claude-tmux", "command": ["claude"], "sandbox": true } } }
+```
 
 ## 用量帳本與 `tgmux usage`
 

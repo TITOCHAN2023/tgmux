@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import { promisify } from 'node:util';
 import { scrubEnv, tmuxEnvFlags } from '../env.js';
 import { log, warn } from '../log.js';
+import { sandboxArgv } from './sandbox.js';
 import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
+import { ClaudeTranscriptUsage } from './usage.js';
+
+/** How long a forwarded AskUserQuestion may wait for the Telegram answer (seconds, Claude hook timeout). */
+export const ASK_HOOK_TIMEOUT_S = 35 * 60;
 
 const pexec = promisify(execFile);
 export const TMUX_SOCKET = 'tgmux';
@@ -47,6 +52,7 @@ export class TmuxRunner implements Runner {
   private pollTimer?: NodeJS.Timeout;
   private liveTimer?: NodeJS.Timeout;
   private dead = false;
+  private usage = new ClaudeTranscriptUsage();
 
   constructor(private o: TmuxRunnerOptions, private ev: RunnerEvents) {}
 
@@ -73,6 +79,8 @@ export class TmuxRunner implements Runner {
         SessionStart: [{ hooks: [{ type: 'command', command: `${this.o.hookCommand} session-start` }] }],
         Stop: [{ hooks: [{ type: 'command', command: `${this.o.hookCommand} stop` }] }],
         Notification: [{ hooks: [{ type: 'command', command: `${this.o.hookCommand} notification` }] }],
+        // AskUserQuestion goes to Telegram; the hook blocks until the user answers there.
+        PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: `${this.o.hookCommand} ask-claude`, timeout: ASK_HOOK_TIMEOUT_S }] }],
       },
     };
     const claudeArgs = [
@@ -88,7 +96,7 @@ export class TmuxRunner implements Runner {
     // Run the tmux server itself with the scrubbed env, so panes never inherit secrets.
     await pexec(
       'tmux',
-      ['-L', TMUX_SOCKET, 'new-session', '-d', '-s', this.o.sessionName, '-x', '110', '-y', '45', '-c', this.o.cwd, ...envArgs, '--', ...claudeArgs],
+      ['-L', TMUX_SOCKET, 'new-session', '-d', '-s', this.o.sessionName, '-x', '110', '-y', '45', '-c', this.o.cwd, ...envArgs, '--', ...sandboxArgv(claudeArgs, { ...this.o, tty: true })],
       { env: this.o.env, timeout: 10_000 },
     );
     log(`tmux: started ${this.o.sessionName} in ${this.o.cwd}`);
@@ -108,6 +116,8 @@ export class TmuxRunner implements Runner {
       }
       if (/trust (the files in )?this folder|Yes, I trust|Yes, proceed/i.test(screen)) {
         log(`tmux: accepting folder trust prompt in ${this.o.sessionName}`);
+        // Newer builds put the cursor on "No, exit" first; move it to the "Yes" row before Enter.
+        if (/❯\s*(?:\d\.\s*)?No\b/.test(screen)) await tmux(['send-keys', '-t', this.target, 'Down']).catch(() => {});
         await tmux(['send-keys', '-t', this.target, 'Enter']).catch(() => {});
         await new Promise((r) => setTimeout(r, 1500));
       }
@@ -147,6 +157,8 @@ export class TmuxRunner implements Runner {
         break;
       }
     }
+    const u = this.usage.flush();
+    if (u) this.ev.usage?.(u);
     this.ev.turnEnd({ ok: true });
   }
 
@@ -201,6 +213,7 @@ export class TmuxRunner implements Runner {
       return;
     }
     if (e.type !== 'assistant' || e.isSidechain) return;
+    this.usage.onEntry(e);
     for (const b of e.message?.content || []) {
       if (b.type === 'text' && b.text) {
         this.ev.textBreak();
