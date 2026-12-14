@@ -53,6 +53,8 @@ export interface RunnerEvents {
   usage?(u: UsageDelta): void;
   /** The agent asks the user a question; answer with Runner.answerAsk. */
   ask?(req: AskRequest): void;
+  /** The CLI named its own session (Claude bare `/rename` -> transcript `custom-title`). */
+  title?(name: string): void;
 }
 
 export interface PermissionRequest {
@@ -86,6 +88,8 @@ export interface Runner {
   position?(): { transcript?: string; offset: number };
   /** setName works during a turn (protocol call), instead of typing into a busy TUI. */
   readonly setNameWhileBusy?: boolean;
+  /** Ask the CLI to pick a session name itself (Claude: bare `/rename`); the result arrives as `title`. */
+  renameSelf?(): Promise<boolean>;
 }
 
 export interface RunnerOptions {
@@ -103,7 +107,7 @@ export interface RunnerOptions {
   systemPrompt: string;
   env: NodeJS.ProcessEnv;
   /** Run the CLI inside a bubblewrap file sandbox (see sandbox.ts). */
-  sandbox?: boolean | { rw?: string[]; ro?: string[] };
+  sandbox?: boolean | { rw?: string[]; ro?: string[]; net?: boolean };
 }
 
 /** One-line description of a tool call, e.g. "Bash: ls -la". */

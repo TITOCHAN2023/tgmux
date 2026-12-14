@@ -22,6 +22,19 @@ export interface HistoryEvent {
   sessionId?: string;
   /** Optional: which daemon recorded it (multi-machine hubs). */
   host?: string;
+  /** The message this one quotes / replies to (Telegram reply_to_message). */
+  replyTo?: ReplyRef;
+}
+
+/** A quoted message: its id plus a short excerpt so the record stands alone. */
+export interface ReplyRef {
+  messageId: number;
+  /** First characters of the quoted text (or caption). */
+  text?: string;
+  /** Display name / @username of the quoted message's sender. */
+  from?: string;
+  /** Attachment refs of the quoted message (`telegram:<kind>:<name>` or local paths once downloaded). */
+  attachments?: string[];
 }
 
 export interface HistoryQuery {
@@ -33,13 +46,22 @@ export interface HistoryQuery {
   sessionId?: string;
   since?: number;
   until?: number;
-  /** Case-insensitive substring match on text, sender name, attachments. */
+  /**
+   * Full-text search on text, sender name, attachments and the quoted excerpt: whitespace-separated
+   * terms, all must occur (case-insensitive substring); "double quotes" keep a phrase together.
+   */
   query?: string;
+  /** Only messages that reply to this message id. */
+  replyTo?: number;
   /** Most recent N after filtering (default 50, max 1000). */
   limit?: number;
 }
 
-/** Storage backend; a SQLite implementation could replace the JSONL one behind this. */
+/**
+ * Storage backend. The default (and only) implementation is JSONL with an on-disk
+ * inverted index for full-text search (src/history/fts.ts); see docs in README for why
+ * it is not SQLite.
+ */
 export interface HistoryBackend {
   append(events: HistoryEvent[]): Promise<{ accepted: number; duplicates: number }>;
   query(q: HistoryQuery): Promise<HistoryEvent[]>;
@@ -69,8 +91,36 @@ export function validateEvent(e: any): e is HistoryEvent {
     e.text.length <= 100_000 &&
     (e.attachments === undefined || (Array.isArray(e.attachments) && e.attachments.every((a: unknown) => typeof a === 'string'))) &&
     Number.isFinite(e.ts) &&
-    (e.sessionId === undefined || typeof e.sessionId === 'string')
+    (e.sessionId === undefined || typeof e.sessionId === 'string') &&
+    (e.replyTo === undefined || validReplyRef(e.replyTo))
   );
+}
+
+function validReplyRef(r: any): boolean {
+  return (
+    !!r &&
+    typeof r === 'object' &&
+    Number.isSafeInteger(r.messageId) &&
+    (r.text === undefined || (typeof r.text === 'string' && r.text.length <= 2000)) &&
+    (r.from === undefined || (typeof r.from === 'string' && r.from.length <= 200)) &&
+    (r.attachments === undefined || (Array.isArray(r.attachments) && r.attachments.length <= 20 && r.attachments.every((a: unknown) => typeof a === 'string')))
+  );
+}
+
+/** Search terms of a query: whitespace-separated words, "quoted phrases" kept whole; lowercased. */
+export function parseTerms(q: string | undefined): string[] {
+  if (!q) return [];
+  const out: string[] = [];
+  for (const m of q.matchAll(/"([^"]*)"|(\S+)/g)) {
+    const t = (m[1] ?? m[2] ?? '').trim().toLowerCase();
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+/** The searchable text of an event (what full-text search and the index see). */
+export function searchText(e: HistoryEvent): string {
+  return [e.text, e.sender?.name, e.sender?.username, ...(e.attachments ?? []), e.replyTo?.text, e.replyTo?.from].filter(Boolean).join('\n').toLowerCase();
 }
 
 /** Apply filters (except limit) to one event. */
@@ -81,10 +131,11 @@ export function matches(e: HistoryEvent, q: HistoryQuery): boolean {
   if (q.sessionId !== undefined && e.sessionId !== q.sessionId) return false;
   if (q.since !== undefined && e.ts < q.since) return false;
   if (q.until !== undefined && e.ts >= q.until) return false;
-  if (q.query) {
-    const needle = q.query.toLowerCase();
-    const hay = [e.text, e.sender.name, e.sender.username, ...(e.attachments ?? [])].filter(Boolean).join('\n').toLowerCase();
-    if (!hay.includes(needle)) return false;
+  if (q.replyTo !== undefined && e.replyTo?.messageId !== q.replyTo) return false;
+  const terms = parseTerms(q.query);
+  if (terms.length) {
+    const hay = searchText(e);
+    if (!terms.every((t) => hay.includes(t))) return false;
   }
   return true;
 }

@@ -26,7 +26,18 @@ export interface AgentSpec {
    * Run the CLI in a bubblewrap file sandbox (Linux only): fresh root, cwd and the CLI's
    * own state dirs writable, the rest of the home hidden. `{ rw, ro }` adds paths.
    */
-  sandbox?: boolean | { rw?: string[]; ro?: string[] };
+  sandbox?: boolean | SandboxSpec;
+}
+
+/** Per-agent sandbox options (src/runners/sandbox.ts). */
+export interface SandboxSpec {
+  rw?: string[];
+  ro?: string[];
+  /**
+   * false = no network inside the sandbox (bwrap --unshare-net; macOS: deny outbound IP).
+   * Most agents call their model API over the network and will fail. Default true.
+   */
+  net?: boolean;
 }
 
 export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
@@ -65,6 +76,9 @@ export interface BotConfig {
    * never need it: their handoffs are delivered in-process.
    */
   allowedBots?: number[];
+  /** Self-reported capability tags and a one-line description (`tgmux bots`, hub roster). */
+  capabilities?: string[];
+  description?: string;
   // ---- /g group creation (src/group/)
   /** Defaults for /g from this bot: agents, autoStart, dir, backend, privateReplyMode. */
   groupCreation?: GroupCreationDefaults;
@@ -89,7 +103,14 @@ export interface Config {
   /** Extra args appended to every claude launch. */
   extraArgs: string[];
   /** Optional central context hub; without it history is stored locally. */
-  hub?: { url: string; tokenFile?: string };
+  hub?: {
+    url: string;
+    tokenFile?: string;
+    /** Machine label in the hub's bot roster (default: the host name). */
+    machineName?: string;
+    /** Register this daemon's bots at the hub and list other machines' bots (default true). */
+    roster?: boolean;
+  };
   /** Message history (local JSONL; also pushed to the hub when `hub` is set). */
   history?: { enabled?: boolean; retentionDays?: number; maxPerChat?: number; /** Tag records with this machine's hostname (sent to the hub). Default off. */ recordHost?: boolean };
   /** Management web + web terminal. Defaults: enabled, 127.0.0.1:7895 (see src/dashboard/settings.ts). */
@@ -106,6 +127,10 @@ export interface Config {
   timezone?: string;
   /** Holiday list for `tgmux schedule --workdays` (format: src/schedule/calendar.ts). Default $TGMUX_HOME/work-calendar.json. */
   workCalendar?: string;
+  /** Schedule permission tiers (src/schedule/commands.ts SchedulePolicy). */
+  schedule?: { permissions?: { create?: 'allowed' | 'admins'; manage?: 'allowed' | 'creator' | 'admins'; claim?: 'allowed' | 'admins' } };
+  /** Workflows (src/workflow/): JSON definitions in `dir` (default $TGMUX_HOME/workflows). */
+  workflows?: { enabled?: boolean; dir?: string; maxConcurrent?: number };
   /** Group context sharing: an addressed bot first sees what it missed in the group (src/group-context.ts). Default on. */
   groupContext?: { enabled?: boolean; maxMessages?: number; maxChars?: number };
   /**
@@ -152,7 +177,25 @@ export interface Config {
    * handoff, ask): "grace" (default) only during a turn + grace; "always" (old behaviour);
    * "never" (turn tokens only).
    */
-  ipc?: { turnGraceSeconds?: number; sessionSecret?: 'grace' | 'always' | 'never' };
+  ipc?: {
+    turnGraceSeconds?: number;
+    sessionSecret?: 'grace' | 'always' | 'never';
+    /**
+     * Also put the long-lived session secret into the CLI's env (TGMUX_SECRET), as before
+     * per-launch process tokens existed. Default false: new launches only get short-lived tokens.
+     */
+    secretInEnv?: boolean;
+    /** After a daemon restart, how long a turn that was in flight keeps its token. Default 30; 0 = do not persist tokens. */
+    restartWindowMinutes?: number;
+  };
+  // ---- usage pricing and budgets (src/usage/pricing.ts, src/usage/budget.ts)
+  /**
+   * Price table used to estimate cost when the CLI does not report one. Either inline or a JSON
+   * file path (see docs/pricing.example.json). Prices are USD per 1M tokens; verify them yourself.
+   */
+  pricing?: string | import('./usage/pricing.js').PricingTable;
+  /** Daily spend limits (src/usage/budget.ts). */
+  budgets?: import('./usage/budget.js').BudgetConfig;
   // ---- /g group creation (src/group/types.ts): backend, workspace forum, auto-title, worktrees, MTProto
   group?: GroupConfig;
 }

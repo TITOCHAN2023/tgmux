@@ -64,6 +64,8 @@ abstract class CodexBase implements Runner {
       approvalPolicy: (ao.approvalPolicy as string) ?? 'on-request',
       sandbox: (ao.sandbox as string) ?? 'workspace-write',
       ...(ao.model ? { model: ao.model } : {}),
+      // Scheduled task --reasoning-effort (config override, like `codex -c model_reasoning_effort=…`).
+      ...(ao.reasoningEffort ? { config: { model_reasoning_effort: String(ao.reasoningEffort) } } : {}),
       developerInstructions: this.o.systemPrompt,
     };
     let res: any;
@@ -112,11 +114,13 @@ abstract class CodexBase implements Runner {
           this.ev.tool(`🔧 edit: ${files.join(', ').slice(0, 160) || 'files'}`, it.id);
         } else if (it.type === 'mcpToolCall') this.ev.tool(`🔧 ${it.server ?? 'mcp'}.${it.tool ?? ''}`, it.id);
         else if (it.type === 'webSearch') this.ev.tool(`🔧 web search: ${it.query ?? ''}`, it.id);
+        // Collab (sub-agent) calls: the status header counts tools named "collab…".
+        else if (it.type === 'collabAgentToolCall') this.ev.tool(`collab: ${collabDesc(it)}`, it.id);
         break;
       }
       case 'item/completed': {
         const it = p.item || {};
-        if (it.id && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch'].includes(it.type)) {
+        if (it.id && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'collabAgentToolCall'].includes(it.type)) {
           const failed = it.status === 'failed' || it.status === 'declined' || (typeof it.exitCode === 'number' && it.exitCode !== 0);
           this.ev.toolResult?.(it.id, !failed);
         }
@@ -353,4 +357,11 @@ function openWs(sock: string): Promise<WebSocket> {
     ws.once('open', () => resolve(ws));
     ws.once('error', reject);
   });
+}
+
+/** One-line description of a Codex collabAgentToolCall item: its tool and a prompt snippet. */
+export function collabDesc(it: any): string {
+  const tool = typeof it?.tool === 'string' && it.tool ? it.tool : 'agent';
+  const prompt = typeof it?.prompt === 'string' ? it.prompt.replace(/\s+/g, ' ').trim() : '';
+  return (prompt ? `${tool} ${prompt}` : tool).slice(0, 120);
 }

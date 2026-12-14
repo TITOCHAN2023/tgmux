@@ -42,7 +42,7 @@ export interface RunRecord {
   messageId?: number;
   link?: string;
   /** Precondition result (exit code, first output). */
-  precondition?: { code: number | null; timedOut?: boolean; output?: string };
+  precondition?: { code: number | null; timedOut?: boolean; output?: string; /** Characters written to FD 3 (appended to the prompt). */ fd3?: number };
 }
 
 export class RunLog {

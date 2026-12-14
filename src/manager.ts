@@ -4,7 +4,7 @@ import path from 'node:path';
 import { audit } from './audit.js';
 import { isAdmin } from './admin.js';
 import { authIpc, type IpcAuthReq, type IpcLevel } from './ipc-auth.js';
-import { DEFAULT_TURN_GRACE_MS, TurnCredentials } from './turn-cred.js';
+import { DEFAULT_RESTART_WINDOW_MS, DEFAULT_TURN_GRACE_MS, TurnCredentials } from './turn-cred.js';
 import type { AgentSpec, Config } from './config.js';
 import { expandHome, paths } from './config.js';
 import type { IpcRequest } from './ipc.js';
@@ -18,8 +18,12 @@ import { StreamRunner } from './runners/stream.js';
 import { tmux, TmuxRunner, tmuxHasSession } from './runners/tmux.js';
 import { tuiProfile, TuiRunner } from './runners/tui.js';
 import type { AskRequest, Runner, RunnerEvents, UsageDelta } from './runners/types.js';
-import { describeAnswers } from './runners/ask.js';
-import { ASK_WAIT_MS } from './ask-hook.js';
+import { describeAnswers, describeToolInput, type PermDecision } from './runners/ask.js';
+import { ASK_WAIT_MS, PERM_WAIT_MS } from './ask-hook.js';
+// ---- runners extras: OpenCode ask plugin, pricing, budgets
+import { installOpencodeAskPlugin, opencodeConfigContent } from './runners/opencode-ask.js';
+import { estimateCost, loadPricing, priceFor, type PricingTable } from './usage/pricing.js';
+import { BudgetTracker, fmtBudget } from './usage/budget.js';
 import { botOf, botOfKey, keyOf, type SessionRec, type Store, type Target, type TurnState } from './store.js';
 import type { Button, Transport } from './transport.js';
 import type { HistoryEvent, HistoryQuery } from './history/types.js';
@@ -44,8 +48,8 @@ interface Live {
   lastReply?: ReplyStream;
   lastReplyAt?: number;
   lastRetryAt?: number;
-  /** /fork requests that arrived while this session was busy; run when its turn ends. */
-  pendingForks?: { target: Target; task: string }[];
+  /** Bare /rename sent to the CLI: accept its custom-title until this time. */
+  titleWaitUntil?: number;
   /** /rename while busy: synced to the CLI's native session name when the turn ends. */
   pendingName?: string;
   /** restore(): transcript offset to resume a turn from (Claude tmux). */
@@ -53,7 +57,7 @@ interface Live {
   /** Message the current turn replies to (persisted with the turn). */
   replyTo?: number;
   /** Automation: resolved when the current turn ends (schedule run history). */
-  turnWaiters?: ((state: 'done' | 'error' | 'interrupted') => void)[];
+  turnWaiters?: ((state: 'done' | 'error' | 'interrupted', output?: string) => void)[];
 }
 
 interface PendingAsk {
@@ -66,6 +70,10 @@ interface PendingAsk {
   /** Option ids and labels, indexed by the button number. */
   options?: string[];
   labels?: string[];
+  /** IPC-backed request (Claude PermissionRequest hook): resolved with the chosen option id, or undefined when withdrawn. */
+  resolve?: (optionId: string | undefined) => void;
+  /** Time it was opened (the Notification fallback skips prompts a PermissionRequest already covers). */
+  openedAt?: number;
 }
 
 export interface InboundMessage {
@@ -79,7 +87,7 @@ export interface InboundMessage {
    * Automation (schedules / hand-offs): post this notice first; suppress the streamed reply when silent; throw on failure.
    * `agent` / `model` apply only when this message creates the session.
    */
-  auto?: { notice?: string; silent?: boolean; agent?: string; model?: string };
+  auto?: { notice?: string; silent?: boolean; agent?: string; model?: string; /** Reasoning effort (new sessions only). */ effort?: string };
 }
 
 /** What onMessage reports for automated messages (schedule run history). */
@@ -90,6 +98,8 @@ export interface AutoResult {
   done: Promise<'done' | 'error' | 'interrupted'>;
   /** E.g. an existing session kept its own agent. */
   note?: string;
+  /** Workflows: the turn's final reply text (plain), resolved when the turn ends. */
+  output?: Promise<string>;
 }
 
 const SYSTEM_PROMPT = `You are talking to the user through Telegram via Tgmux.
@@ -100,9 +110,10 @@ To push an extra message or a file to the same chat, run:
   tgmux send --dm caller 'text' (private message to the user who started this turn, only when it should not go to the group)
 Files the user uploads are saved locally and their absolute paths are given in the message.
 To read earlier messages of this chat (Telegram bots cannot fetch history themselves), run:
-  tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query text] [--json]
+  tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query "words"] [--reply-to MSG_ID] [--json]   (--query is full-text: every word must occur)
 Scheduled / recurring prompts for this chat: tgmux schedule add "<cron | every 2h | 30m | 每天9:00>" "<prompt>" [--until-done] [--workdays] [--if '<cmd>'] [--new-topic] [--on-message '<regex>'] (see tgmux schedule --help).
 Other bots of this daemon: tgmux bots lists them; tgmux handoff <bot> 'message' hands the next step to one in this chat/topic.
+Predefined multi-step workflows: tgmux workflow list / tgmux workflow run <name> [--param k=v] (runs after your turn ends).
 Keep replies concise; long outputs are split into several Telegram messages.`;
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
@@ -137,7 +148,18 @@ export class Manager {
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
     this.display = this.makeDisplay();
     const grace = Number(cfg.ipc?.turnGraceSeconds);
-    this.creds = new TurnCredentials(path.join(paths.run, 'turn'), Number.isFinite(grace) && grace >= 0 ? grace * 1000 : DEFAULT_TURN_GRACE_MS);
+    const rw = Number(cfg.ipc?.restartWindowMinutes);
+    this.creds = new TurnCredentials(
+      path.join(paths.run, 'turn'),
+      Number.isFinite(grace) && grace >= 0 ? grace * 1000 : DEFAULT_TURN_GRACE_MS,
+      Date.now,
+      Number.isFinite(rw) && rw >= 0 ? rw * 60_000 : DEFAULT_RESTART_WINDOW_MS,
+    );
+    try {
+      this.pricing = loadPricing(cfg.pricing);
+    } catch (e: any) {
+      warn('pricing: ignored', e?.message);
+    }
   }
 
   /** Authenticate an IPC call from inside a session (see src/ipc-auth.ts for the levels). */
@@ -156,10 +178,15 @@ export class Manager {
     live.lastActive = Date.now();
     // ---- automation: per-task agent/model only for a new session; turn-end promise for the run history
     let autoNote: string | undefined;
-    if (existing && m.auto && ((m.auto.agent && m.auto.agent !== rec.agent) || (m.auto.model && m.auto.model !== rec.model))) {
-      autoNote = `沿用這裡已有的會話（${rec.agent}${rec.model ? ` / ${rec.model}` : ''}）；任務的 agent / 模型只在新開會話時生效`;
+    if (existing && m.auto && ((m.auto.agent && m.auto.agent !== rec.agent) || (m.auto.model && m.auto.model !== rec.model) || (m.auto.effort && m.auto.effort !== rec.effort))) {
+      autoNote = `沿用這裡已有的會話（${rec.agent}${rec.model ? ` / ${rec.model}` : ''}）；任務的 agent / 模型 / 思考強度只在新開會話時生效`;
     }
-    const done = m.auto ? new Promise<'done' | 'error' | 'interrupted'>((r) => (live.turnWaiters ??= []).push(r)) : undefined;
+    let output: Promise<string> | undefined;
+    const done = m.auto
+      ? new Promise<'done' | 'error' | 'interrupted'>((r) => {
+          output = new Promise<string>((ro) => (live.turnWaiters ??= []).push((st, text) => (r(st), ro(text ?? ''))));
+        })
+      : undefined;
     let noticeId: number | undefined;
     // Group context (src/group-context.ts): what this bot missed since its last turn.
     const missed = m.auto ? undefined : await this.promptPrefix?.(m).catch((e) => void warn('group context', e?.message));
@@ -174,6 +201,14 @@ export class Manager {
     if (m.fromId) live.callerId = m.fromId;
     if (rec.lastPrompt !== prompt || (m.fromId && rec.callerId !== m.fromId)) this.store.update(rec, { lastPrompt: prompt, ...(m.fromId ? { callerId: m.fromId } : {}) });
 
+    // Budgets (src/usage/budget.ts): at 100% new turns wait for the next day or an admin's /budget override.
+    const blocked = this.budgetBlock(m.target);
+    if (blocked) {
+      for (const w of live.turnWaiters?.splice(0) ?? []) w('error');
+      if (m.auto) throw new Error(`budget exceeded: ${blocked}`);
+      await this.tx.send(m.target, `⛔ <b>今日預算已用完</b>\n${escapeHtml(blocked)}\n新的回合已暫停，明天自動恢復；管理者可在這裡傳 /budget override 解除今天的限制。`).catch(() => {});
+      return;
+    }
     if (m.auto?.notice) noticeId = await this.tx.send(m.target, m.auto.notice).catch((e) => void warn('auto notice', e?.message));
     if (m.auto?.silent && !live.busy) {
       live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0, silent: true });
@@ -204,7 +239,7 @@ export class Manager {
       await this.endTurn(live, 'error', e?.message || String(e));
       if (m.auto) throw e;
     }
-    if (m.auto && done) return { sessionId: rec.id, noticeId, done, ...(autoNote ? { note: autoNote } : {}) };
+    if (m.auto && done) return { sessionId: rec.id, noticeId, done, ...(output ? { output } : {}), ...(autoNote ? { note: autoNote } : {}) };
   }
 
   // ---- group context + automation hooks (src/group-context.ts, src/schedule/)
@@ -327,6 +362,18 @@ export class Manager {
     }
     const ask = this.asks.get(id);
     if (!ask) return '這個請求已失效';
+    if (kind === 'pp' && ask.resolve) {
+      const opt = ask.options?.[Number(key)];
+      if (opt === undefined) return '';
+      const label = ask.labels?.[Number(key)] ?? opt;
+      const resolve = ask.resolve;
+      ask.resolve = undefined;
+      resolve(opt);
+      await this.closeAsk(id, label);
+      const l = this.live.get(ask.sessionId);
+      if (l) this.display.poke(l.rec);
+      return label;
+    }
     const live = this.live.get(ask.sessionId);
     if (!live?.runner) {
       await this.closeAsk(id, '已失效（行程已結束）');
@@ -358,22 +405,24 @@ export class Manager {
     title: string,
     body: string,
     buttons: { text: string; data: (tok: string) => string }[],
-    perm?: { requestId: string; options: string[]; labels: string[] },
+    perm?: { requestId?: string; options: string[]; labels: string[]; resolve?: (optionId: string | undefined) => void },
   ) {
     const tok = crypto.randomBytes(5).toString('hex');
-    const ask: PendingAsk = { sessionId: live.rec.id, target: live.rec.target, title, ...perm };
+    const ask: PendingAsk = { sessionId: live.rec.id, target: live.rec.target, title, openedAt: Date.now(), ...perm };
     this.asks.set(tok, ask);
     live.reply?.waiting(true);
     const btns = buttons.map((b) => ({ text: b.text, data: b.data(tok) }));
-    ask.messageId = await this.tx.send(live.rec.target, `${title}\n${body}`, {
+    ask.messageId = await this.tx.send(live.rec.target, body ? `${title}\n${body}` : title, {
       buttons: btns.length > 3 ? btns.map((b) => [b]) : [btns],
     });
+    return tok;
   }
 
   private async closeAsk(tok: string, result: string): Promise<void> {
     const ask = this.asks.get(tok);
     if (!ask) return;
     this.asks.delete(tok);
+    ask.resolve?.(undefined);
     this.syncWaiting(ask.sessionId);
     if (ask.messageId) await this.tx.edit(ask.target, ask.messageId, `${ask.title}\n<i>${escapeHtml(result)}</i>`).catch(() => {});
   }
@@ -431,6 +480,49 @@ export class Manager {
         ? `tgmux showed these questions to the user in Telegram, but nobody answered within ${Math.round(timeoutMs / 60_000)} minutes, so they were withdrawn. Do not assume an answer; continue without it or ask again in your reply.`
         : undefined,
     };
+  }
+
+  /**
+   * Claude PermissionRequest hook (src/ask-hook.ts runPermHook): allow / allow always / deny
+   * buttons. Resolves with the decision, or null when the request was withdrawn (turn ended,
+   * /stop, /close) so the hook prints nothing and Claude keeps its own dialog.
+   */
+  private async ipcPerm(rec: SessionRec, req: Extract<IpcRequest, { op: 'perm' }>): Promise<{ decision: PermDecision | null; reason?: string }> {
+    const live = this.liveOf(rec);
+    const tool = String(req.tool ?? '').slice(0, 100) || '?';
+    const timeoutMs = Math.min(Math.max(Number(req.timeoutMs) || PERM_WAIT_MS, 10_000), PERM_WAIT_MS);
+    audit('perm.forward', { session: rec.id, agent: rec.agent, tool });
+    const options: PermDecision[] = req.always ? ['allow', 'always', 'deny'] : ['allow', 'deny'];
+    const labels: Record<PermDecision, string> = { allow: '✅ 允許', always: '✅ 一律允許（這個會話）', deny: '❌ 拒絕' };
+    const detail = describeToolInput(req.input);
+    return new Promise((resolve) => {
+      let timer: NodeJS.Timeout | undefined;
+      const done = (opt: string | undefined, timedOut = false) => {
+        clearTimeout(timer);
+        if (timedOut) resolve({ decision: 'deny', reason: `Nobody answered this permission request in Telegram within ${Math.round(timeoutMs / 60_000)} minutes, so tgmux denied it. Ask the user in your reply if you still need it.` });
+        else resolve({ decision: (options as string[]).includes(opt ?? '') ? (opt as PermDecision) : null });
+      };
+      void this.openAsk(
+        live,
+        `🔐 <b>${escapeHtml(rec.agent)} 要求權限：${escapeHtml(tool)}</b>`,
+        detail ? `<pre>${escapeHtml(detail)}</pre>` : '',
+        options.map((o, i) => ({ text: labels[o], data: (t: string) => `pp:${t}:${i}` })),
+        { options, labels: options.map((o) => labels[o]), resolve: (opt) => done(opt) },
+      ).then((tok) => {
+        timer = setTimeout(() => {
+          const a = this.asks.get(tok);
+          if (a?.resolve) {
+            a.resolve = undefined;
+            done(undefined, true);
+            void this.closeAsk(tok, '⏰ 逾時未回應，已拒絕');
+          }
+        }, timeoutMs);
+        timer.unref?.();
+      }, (e) => {
+        warn('perm forward', e?.message);
+        done(undefined);
+      });
+    });
   }
 
   private async renderQuestion(q: Questionnaire): Promise<void> {
@@ -561,7 +653,7 @@ export class Manager {
       case 'rename': {
         if (!rec) return '這裡還沒有會話。';
         const title = arg.replace(/\s+/g, ' ').trim().slice(0, 64);
-        if (!title) return `目前名稱：${rec.title ? escapeHtml(rec.title) : '（未命名）'}\n用法：/rename &lt;名稱&gt;`;
+        if (!title) return this.renameBare(rec);
         this.store.update(rec, { title });
         audit('session.rename', { session: rec.id });
         const sync = await this.syncNativeName(rec, title);
@@ -728,11 +820,21 @@ export class Manager {
     if (!parent) return '這裡還沒有會話可以分叉。';
     if (!task.trim()) return '用法：/fork &lt;任務&gt;\n新會話繼承目前會話的上下文，並把任務當成第一則訊息。';
     const live = this.live.get(parent.id);
-    if (live?.busy) {
+    const inFlight = this.creds.restoredOpen(parent.id) && isTmuxAgent(this.cfg.agents[parent.agent]) && tmuxHasSession(tmuxName(parent));
+    if (live?.busy || inFlight) {
       // botmux: a busy source waits; the fork runs from the context after this turn.
-      (live.pendingForks ||= []).push({ target, task: task.trim() });
-      audit('session.fork_queued', { session: parent.id });
-      return `⏳ 會話 <code>${parent.id.slice(0, 8)}</code> 正在執行，這個回合結束後再分叉（排隊中 ${live.pendingForks.length} 個）。`;
+      // The queue lives in state.json (deduped), so a daemon restart does not lose it.
+      const q = parent.pendingForks ?? [];
+      const item = { target: { chatId: target.chatId, threadId: target.threadId, bot: botOf(target) }, task: task.trim() };
+      const dup = q.some((f) => keyOf(f.target) === keyOf(item.target) && f.task === item.task);
+      if (!dup) {
+        this.store.update(parent, { pendingForks: [...q, { ...item, at: Date.now() }].slice(-20) });
+        audit('session.fork_queued', { session: parent.id });
+      }
+      const n = parent.pendingForks?.length ?? 0;
+      return dup
+        ? `⏳ 同樣的分叉已在排隊中（共 ${n} 個），這個回合結束後執行。`
+        : `⏳ 會話 <code>${parent.id.slice(0, 8)}</code> 正在執行，這個回合結束後再分叉（排隊中 ${n} 個）。`;
     }
     return this.forkFrom(parent, target, task.trim(), false);
   }
@@ -746,7 +848,8 @@ export class Manager {
       live.pendingName = undefined;
       await this.syncNativeName(rec, name).catch(() => {});
     }
-    const forks = live.pendingForks?.splice(0) ?? [];
+    const forks = rec.pendingForks ?? [];
+    if (forks.length) this.store.update(rec, { pendingForks: undefined });
     for (const f of forks) {
       if (rec.status !== 'active') {
         await this.tx.send(f.target, `<i>會話 <code>${rec.id.slice(0, 8)}</code> 已關閉，排隊中的分叉已取消。</i>`).catch(() => {});
@@ -781,12 +884,43 @@ export class Manager {
     }
   }
 
+  /**
+   * `/rename` without a name (botmux bareRenamePassthrough): the CLI names the session itself.
+   * Claude (tmux) gets a bare `/rename`; its `custom-title` transcript entry becomes the tgmux title.
+   */
+  private async renameBare(rec: SessionRec): Promise<string> {
+    const usage = `目前名稱：${rec.title ? escapeHtml(rec.title) : '（未命名）'}\n用法：/rename &lt;名稱&gt;`;
+    const live = this.live.get(rec.id);
+    const runner = live?.runner;
+    if (!live || !runner?.renameSelf || !runner.alive()) return `${usage}\n<i>這個 agent 不支援不帶名稱的 /rename（讓 CLI 自己取名），請直接給名稱。</i>`;
+    if (live.busy) return `${usage}\n<i>CLI 正在執行；等這個回合結束再傳 /rename，就會讓 CLI 依對話自己取名。</i>`;
+    live.titleWaitUntil = Date.now() + 90_000;
+    try {
+      if (!(await runner.renameSelf())) return usage;
+    } catch (e: any) {
+      live.titleWaitUntil = undefined;
+      return escapeHtml(`請 CLI 取名失敗：${e?.message || e}`);
+    }
+    audit('session.rename', { session: rec.id, bare: true });
+    return '✏️ 已請 CLI 依對話內容自己取名，取好後會更新這個會話的名稱。';
+  }
+
+  /** `title` event: accept it only right after a bare /rename (old transcript entries must not rename the session). */
+  private onCliTitle(live: Live, name: string): void {
+    if (!live.titleWaitUntil || Date.now() > live.titleWaitUntil) return;
+    live.titleWaitUntil = undefined;
+    const title = name.replace(/\s+/g, ' ').trim().slice(0, 64);
+    if (!title) return;
+    this.store.update(live.rec, { title });
+    void this.tx.send(live.rec.target, `✏️ CLI 把會話 <code>${live.rec.id.slice(0, 8)}</code> 命名為「${escapeHtml(title)}」。`).catch(() => {});
+  }
+
   /** /forklist: sessions forked from this one, with status and a link to their topic. */
   private forkList(target: Target): string {
     const rec = this.store.activeFor(keyOf(target));
     if (!rec) return '這裡還沒有會話。';
     const forks = this.store.listForks(rec.id);
-    const queued = this.live.get(rec.id)?.pendingForks?.length ?? 0;
+    const queued = rec.pendingForks?.length ?? 0;
     if (!forks.length && !queued) return `會話 <code>${rec.id.slice(0, 8)}</code> 還沒有分叉。用 /fork &lt;任務&gt; 分叉。`;
     const lines = [`<b>會話 <code>${rec.id.slice(0, 8)}</code> 的分叉</b>`];
     for (const f of forks) {
@@ -884,6 +1018,67 @@ export class Manager {
 
   private ledger?: UsageLedger;
   private botId: string | ((botName: string) => string) = 'console';
+  private pricing?: PricingTable;
+  private budget?: BudgetTracker;
+
+  private budgetTracker(): BudgetTracker | undefined {
+    if (!this.cfg.budgets) return undefined;
+    if (!this.budget) {
+      const ledger = this.ledger ?? new UsageLedger(path.join(paths.home, 'usage'));
+      this.budget = new BudgetTracker(this.cfg.budgets, (since) => ledger.read({ since }).records, process.env.TGMUX_TIMEZONE || this.cfg.timezone);
+    }
+    return this.budget.enabled() ? this.budget : undefined;
+  }
+
+  /** Why a new turn in `target` is paused (budget at 100% and no override), or undefined. */
+  private budgetBlock(target: Target): string | undefined {
+    const b = this.budgetTracker();
+    if (!b) return undefined;
+    try {
+      const c = b.check(this.usageBotId(target), botOf(target), target.chatId);
+      return c.over && c.worst ? fmtBudget(c.worst) : undefined;
+    } catch (e: any) {
+      warn('budget', e?.message);
+      return undefined;
+    }
+  }
+
+  /** `/budget [override|clear]` (registered by the daemon with the sender's user id). */
+  budgetCommand(target: Target, arg: string, userId: number): string {
+    const b = this.budgetTracker();
+    if (!b) return '沒有設定預算（config 的 <code>budgets</code>）。';
+    const botId = this.usageBotId(target);
+    const a = arg.trim().toLowerCase();
+    if (a === 'override' || a === 'clear') {
+      if (!isAdmin(this.cfg, userId, botOf(target))) {
+        audit('budget.denied', { userId, chatId: target.chatId, action: a });
+        return '只有管理者可以解除或恢復預算限制。';
+      }
+      audit('budget.' + a, { userId, chatId: target.chatId, bot: botOf(target) });
+      if (a === 'override') {
+        b.override(botId, target.chatId);
+        return '✅ 已解除這個聊天今天的預算限制（到今天結束，或 daemon 重啟為止）。';
+      }
+      return b.clearOverride(botId, target.chatId) ? '已恢復這個聊天的預算限制。' : '這個聊天沒有被解除限制。';
+    }
+    const c = b.check(botId, botOf(target), target.chatId);
+    const lines = ['<b>今日預算</b>'];
+    if (!c.states.length) lines.push('這個聊天沒有適用的預算。');
+    for (const st of c.states) lines.push(`${st.ratio >= 1 ? '⛔' : st.ratio >= (this.cfg.budgets?.warnAt ?? 0.8) ? '⚠️' : '•'} ${escapeHtml(fmtBudget(st))}`);
+    if (c.overridden) lines.push('<i>管理者已解除這個聊天今天的限制。</i>');
+    else if (c.over) lines.push('<i>新的回合已暫停。管理者可傳 /budget override 解除今天的限制。</i>');
+    lines.push('<i>費用＝CLI 回報的金額；沒回報時用 pricing 價目表估算（請自行核對價格）。</i>');
+    return lines.join('\n');
+  }
+
+  /** Price-table estimate for a usage delta without a reported cost. */
+  private estimate(agent: string): ((d: UsageTotals, model?: string) => { usd: number; key: string } | undefined) | undefined {
+    if (!this.pricing) return undefined;
+    return (d, model) => {
+      const p = priceFor(this.pricing, model, agent);
+      return p ? { usd: estimateCost(p.price, d), key: p.key } : undefined;
+    };
+  }
 
   /** The daemon registers the ledger (under $TGMUX_HOME/usage) and the bot id (multi-bot: a function of the bot name). */
   setUsageLedger(ledger: UsageLedger, botId: string | ((botName: string) => string)): void {
@@ -925,7 +1120,9 @@ export class Manager {
     let totals = rec.usage;
     if (this.ledger) {
       try {
-        totals = this.ledger.turn(this.usageCtx(live), rec.usage, u).totals;
+        const r = this.ledger.turn(this.usageCtx(live), rec.usage, u, Date.now(), this.estimate(rec.agent));
+        totals = r.totals;
+        if (r.record) this.budgetAfterUsage(rec, r.record);
       } catch (e: any) {
         warn('usage ledger', e?.message);
         totals = addTotals(rec.usage, deltaOf(u));
@@ -944,6 +1141,20 @@ export class Manager {
     if (this.cfg.showUsageInFooter === false) return;
     const text = footerText(live.turnUsage, live.turnCtx);
     if (text) reply.setUsage(text);
+  }
+
+  /** Warn at `warnAt` and at 100% (once per scope and day). */
+  private budgetAfterUsage(rec: SessionRec, record: import('./usage/ledger.js').UsageRecord): void {
+    const b = this.budgetTracker();
+    if (!b) return;
+    for (const { state, level } of b.add(record, botOf(rec.target))) {
+      const msg =
+        level === 'over'
+          ? `⛔ <b>預算已用完</b>：${escapeHtml(fmtBudget(state))}\n目前的回合會跑完，之後的新回合會暫停；管理者可傳 /budget override 解除。`
+          : `⚠️ <b>預算提醒</b>：${escapeHtml(fmtBudget(state))}`;
+      void this.tx.send(rec.target, msg).catch(() => {});
+      audit('budget.' + level, { chatId: rec.target.chatId, bot: botOf(rec.target), scope: state.scope, unit: state.unit });
+    }
   }
 
   /** Ledger summary (dashboard / `/usage`). */
@@ -1179,6 +1390,10 @@ export class Manager {
       if (rec.status !== 'active') throw new Error('session is closed');
       return this.ipcAsk(rec, req);
     }
+    if (req.op === 'perm') {
+      if (rec.status !== 'active') throw new Error('session is closed');
+      return this.ipcPerm(rec, req);
+    }
     if (req.op === 'hook') {
       const live = this.live.get(rec.id);
       if (live?.runner instanceof TmuxRunner) live.runner.onHook(req.event, req.payload as any);
@@ -1232,6 +1447,15 @@ export class Manager {
       const alive = isTmuxAgent(spec) && tmuxHasSession(tmuxName(rec));
       if (rec.turn) await this.resumeTurn(rec, alive).catch((e) => warn('resume turn', rec.id.slice(0, 8), e?.message));
       else if (alive) await this.ensureRunner(this.liveOf(rec)).catch((e) => warn('restore', rec.id, e.message));
+    }
+    // Queued /fork requests survive restarts (state.json). A tmux turn still in flight runs them when
+    // it ends; otherwise (headless processes died with the daemon) they run now.
+    for (const rec of this.store.listActive()) {
+      if (!rec.pendingForks?.length) continue;
+      const inFlight = !!this.live.get(rec.id)?.busy || (this.creds.restoredOpen(rec.id) && isTmuxAgent(this.cfg.agents[rec.agent]) && tmuxHasSession(tmuxName(rec)));
+      if (inFlight) continue;
+      log(`restore: running ${rec.pendingForks.length} queued fork(s) of ${rec.id.slice(0, 8)}`);
+      void this.afterTurn(this.liveOf(rec)).catch((e) => warn('restore forks', e?.message));
     }
   }
 
@@ -1345,11 +1569,12 @@ export class Manager {
 
   // ---------------------------------------------------------------- internals
 
-  private createSession(target: Target, cwd?: string, over?: { agent?: string; model?: string }): SessionRec {
+  private createSession(target: Target, cwd?: string, over?: { agent?: string; model?: string; effort?: string }): SessionRec {
     const key = keyOf(target);
     const agent = over?.agent && this.cfg.agents[over.agent] ? over.agent : this.prefAgent(key);
     const rec = this.store.create(target, cwd ?? this.prefCwd(key), agent);
     if (over?.model) this.store.update(rec, { model: over.model });
+    if (over?.effort) this.store.update(rec, { effort: over.effort });
     log(`session ${rec.id.slice(0, 8)} created for ${key} (${rec.agent}, ${rec.cwd})`);
     audit('session.create', { session: rec.id, chatId: target.chatId, threadId: target.threadId ?? 0, agent: rec.agent, cwd: rec.cwd });
     return rec;
@@ -1470,7 +1695,11 @@ export class Manager {
     live.lastActive = Date.now();
     if (live.rec.turn) this.store.update(live.rec, { turn: undefined });
     this.creds.endTurn(live.rec.id);
-    for (const w of live.turnWaiters?.splice(0) ?? []) w(state);
+    const waiters = live.turnWaiters?.splice(0) ?? [];
+    if (waiters.length) {
+      const text = reply?.outputText?.() ?? '';
+      for (const w of waiters) w(state, text);
+    }
     // The final screenshot first, then the final reply, so the answer is the last message.
     const shotShown = this.display.isLive(live.rec);
     await this.display.turnEnd(live.rec).catch((e) => warn('final screenshot', e?.message));
@@ -1492,7 +1721,9 @@ export class Manager {
   private runnerOpts(rec: SessionRec) {
     const env = scrubEnv(process.env);
     env.TGMUX_SESSION = rec.id;
-    env.TGMUX_SECRET = rec.secret;
+    // Short-lived credentials only (turn token file / process token); the long-lived secret stays
+    // out of the CLI's env unless `ipc.secretInEnv` asks for the old behaviour.
+    if (this.cfg.ipc?.secretInEnv === true) env.TGMUX_SECRET = rec.secret;
     env.TGMUX_SOCK = paths.sock;
     env.TGMUX_BOT = botOf(rec.target);
     if (process.env.TGMUX_HOME) env.TGMUX_HOME = process.env.TGMUX_HOME;
@@ -1502,10 +1733,12 @@ export class Manager {
     const claudeFork = !!fork && isClaudeDriver(this.cfg.agents[rec.agent]?.driver);
     // Per-session model (scheduled tasks with --model): agent option for most drivers, --model for Claude.
     const modelArgs = rec.model && isClaudeDriver(this.cfg.agents[rec.agent]?.driver) ? ['--model', rec.model] : [];
+    // Reasoning effort (scheduled task --reasoning-effort): Claude --effort; Codex reads agentOptions.reasoningEffort.
+    if (rec.effort && isClaudeDriver(this.cfg.agents[rec.agent]?.driver)) modelArgs.push('--effort', rec.effort);
     const baseArgs = [...this.cfg.extraArgs, ...modelArgs];
     return {
       command: this.cfg.agents[rec.agent]?.command ?? [],
-      agentOptions: { ...(this.cfg.agents[rec.agent]?.options ?? {}), ...(rec.model ? { model: rec.model } : {}) },
+      agentOptions: { ...(this.cfg.agents[rec.agent]?.options ?? {}), ...(rec.model ? { model: rec.model } : {}), ...(rec.effort ? { reasoningEffort: rec.effort } : {}) },
       cwd: rec.cwd,
       permissionMode: this.cfg.permissionMode,
       extraArgs: claudeFork ? [...baseArgs, '--fork-session'] : baseArgs,
@@ -1518,6 +1751,8 @@ export class Manager {
       transcriptPath: rec.transcriptPath,
       resumeOffset: this.live.get(rec.id)?.resumeOffset,
       sandbox: this.cfg.agents[rec.agent]?.sandbox,
+      // Claude tmux: PermissionRequest hook -> Telegram buttons (agent option "permissionHook": false turns it off).
+      permissionHook: (this.cfg.agents[rec.agent]?.options as any)?.permissionHook !== false,
     };
   }
 
@@ -1536,8 +1771,12 @@ export class Manager {
       ) as unknown as RunnerEvents;
       const opts = this.runnerOpts(rec);
       // Per-turn credentials: tmux panes read the rotating token file; headless processes get a per-process token.
-      if (isTmuxAgent(this.spec(rec))) opts.env.TGMUX_TURN_FILE = this.creds.prepare(rec.id);
-      else opts.env.TGMUX_TURN_TOKEN = this.creds.mintProcess(rec.id);
+      if (isTmuxAgent(this.spec(rec))) {
+        opts.env.TGMUX_TURN_FILE = this.creds.prepare(rec.id);
+        // Process token in <turn dir>/session: hooks and read-only calls between turns (rotated per launch).
+        this.creds.mintProcess(rec.id, true);
+      } else opts.env.TGMUX_TURN_TOKEN = this.creds.mintProcess(rec.id);
+      this.opencodeAskEnv(this.spec(rec), opts.env);
       const runner = this.runnerFactory(this.spec(rec), opts, ev);
       live.stopping = false;
       await runner.start();
@@ -1550,8 +1789,22 @@ export class Manager {
     return live.starting;
   }
 
+  /** OpenCode TUI: load tgmux's ask plugin for this process only (src/runners/opencode-ask.ts). */
+  private opencodeAskEnv(spec: AgentSpec, env: NodeJS.ProcessEnv): void {
+    if (spec.driver !== 'tui' || (spec.options as any)?.profile !== 'opencode' || (spec.options as any)?.askPlugin === false) return;
+    try {
+      const file = installOpencodeAskPlugin(process.execPath, [path.join(this.binDir, '..', 'dist', 'cli.js'), 'hook', 'ask-opencode']);
+      const content = opencodeConfigContent(file, env.OPENCODE_CONFIG_CONTENT);
+      if (content) env.OPENCODE_CONFIG_CONTENT = content;
+      else warn('opencode ask plugin: OPENCODE_CONFIG_CONTENT is set and not a JSON object; questions stay in the terminal');
+    } catch (e: any) {
+      warn('opencode ask plugin', e?.message);
+    }
+  }
+
   private events(live: Live): RunnerEvents {
     return {
+      title: (name) => this.onCliTitle(live, name),
       init: (cliSessionId, transcriptPath) => {
         const learned = cliSessionId !== live.rec.cliSessionId;
         if (learned || (transcriptPath && transcriptPath !== live.rec.transcriptPath)) {
@@ -1590,6 +1843,11 @@ export class Manager {
       },
       prompt: (message) => {
         void (async () => {
+          // A PermissionRequest hook may already be showing buttons for this dialog (Notification and
+          // PermissionRequest fire together); give it a moment, then skip the screen-scrape fallback.
+          await new Promise((r) => setTimeout(r, 1200));
+          const covered = [...this.asks.values()].some((a) => a.sessionId === live.rec.id && a.resolve && Date.now() - (a.openedAt ?? 0) < 10 * 60_000);
+          if (covered) return;
           const raw = (await live.runner?.capture?.(30).catch(() => '')) || '';
           // Drop divider lines; keep the question and its numbered options.
           const lines = raw.split('\n').filter((l) => l.trim() && !/^[\s─╌━═-]+$/.test(l));
@@ -1823,12 +2081,13 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 /sessions 列出這個聊天的會話（可點按鈕恢復）
 /resume [id] 恢復已關閉的會話
 /retry 重送上一則訊息
-/rename &lt;名稱&gt; 幫會話取名
+/rename &lt;名稱&gt; 幫會話取名（不帶名稱：讓 Claude 依對話自己取名）
 /restart 重新啟動 CLI（保留上下文）
 /fork &lt;任務&gt; 分叉出新會話（繼承上下文，盡量開新話題；來源忙碌時排隊）
 /forklist 列出這個會話的分叉
 /cot on|off 顯示／隱藏工具呼叫過程
 /usage 查看 token 用量
+/budget 今日預算（管理者：/budget override 解除今天的限制）
 /admin 管理者指令（使用者、配對碼、所有會話）
 
 /screenshot（/shot）傳一張終端截圖（tmux 型 agent）
@@ -1836,6 +2095,10 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 回覆上方是狀態列：狀態、agent、經過時間、目前的工具；按鈕可停止、截圖、開終端，結束後可重試
 /schedule 定時任務（/schedule list、/schedule runs &lt;id&gt;）
 /introduce 自我介紹（agent、怎麼叫我、同 daemon 的其他 bot）
+/workflow 預先定義的多步驟流程（/workflow list、/workflow run &lt;名稱&gt;）
+/context-sharing on|off 這個群組的近況共享（被叫到時補看錯過的訊息）
+/schedule claim &lt;id&gt; 認領定時任務，之後以你的身分執行
+回覆（引用）一則訊息再叫我，我會看到被引用的內容和附件
 /g [名稱] 一個需求一個專屬空間（新話題或真群組；--start 直接開工、--agents、--dir、--branch）
 /t [標題]、/tw [標題] 在這個 Forum 群組開新話題（/tw 先建 git worktree）
 /reply-mode chat|topic|group 私聊裡每則新訊息怎麼開會話

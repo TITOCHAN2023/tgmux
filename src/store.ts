@@ -44,6 +44,10 @@ export interface SessionRec {
   callerId?: number;
   /** Model override for this session (scheduled task --model); passed to the CLI at launch. */
   model?: string;
+  /** Reasoning effort (scheduled task --reasoning-effort): Claude --effort, Codex model_reasoning_effort. */
+  effort?: string;
+  /** /fork requests queued while this session was busy (persisted so a daemon restart keeps them). */
+  pendingForks?: { target: Target; task: string; at?: number }[];
   /** A turn in flight (cleared when it ends): lets a daemon restart pick the reply up again. */
   turn?: TurnState;
 }
@@ -67,6 +71,8 @@ export interface TurnState {
 export interface ChatSettings {
   /** Show tool-call lines in replies (/cot). Default true. */
   cot?: boolean;
+  /** /context-sharing on|off: overrides config groupContext.enabled for this chat (stored under the primary bot). */
+  contextSharing?: boolean;
 }
 
 export interface ChatPrefs {

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { appendPrivate, readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
-import { matches, tail, type HistoryBackend, type HistoryEvent, type HistoryQuery } from './types.js';
+import { IndexCache } from './fts.js';
+import { clampLimit, tail, type HistoryBackend, type HistoryEvent, type HistoryQuery } from './types.js';
 
 export interface Retention {
   /** Drop events older than this many days (0 = keep forever). */
@@ -14,10 +15,12 @@ export interface Retention {
  * Append-only JSONL store, one file per (bot, chat):  <dir>/<bot>/<chatId>.jsonl
  * Each line is a full event version. Reads collapse by key keeping the highest rev,
  * so edits and replays are cheap appends. A per-file key→rev index (built lazily)
- * makes appends idempotent.
+ * makes appends idempotent. Reads and full-text search go through a per-file on-disk
+ * inverted index (src/history/fts.ts), a cache that is rebuilt from the JSONL when needed.
  */
 export class LocalHistory implements HistoryBackend {
   private index = new Map<string, Map<string, number>>();
+  private fts = new IndexCache();
 
   constructor(readonly dir: string) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -110,16 +113,26 @@ export class LocalHistory implements HistoryBackend {
 
   /** Optional allow-list applied while scanning (used by the hub for token scopes). */
   async query(q: HistoryQuery, allow?: (bot: string, chatId: number) => boolean): Promise<HistoryEvent[]> {
+    return this.querySync(q, allow);
+  }
+
+  querySync(q: HistoryQuery, allow?: (bot: string, chatId: number) => boolean): HistoryEvent[] {
     const out: HistoryEvent[] = [];
+    const limit = clampLimit(q.limit);
     const bots = q.bot !== undefined ? [q.bot] : this.bots();
     for (const bot of bots) {
       const chats = q.chatId !== undefined ? [q.chatId] : this.chats(bot);
       for (const chatId of chats) {
         if (allow && !allow(bot, chatId)) continue;
-        for (const e of this.chatEvents(bot, chatId)) if (matches(e, q)) out.push(e);
+        out.push(...this.fts.of(this.fileOf(bot, chatId)).select(q, limit));
       }
     }
-    return tail(out, q.limit);
+    return tail(out, limit);
+  }
+
+  /** Persist index caches now (shutdown). */
+  flushIndex(): void {
+    this.fts.saveAll();
   }
 
   /** Rewrite each chat file keeping only the latest rev of events within retention. */
@@ -139,10 +152,13 @@ export class LocalHistory implements HistoryBackend {
         if (!evs.length) fs.unlinkSync(file);
         else writePrivateFileAtomic(file, evs.map((e) => JSON.stringify(e)).join('\n') + '\n');
         this.index.delete(file);
+        this.fts.drop(file);
       }
     }
     return { removed };
   }
 
-  async close(): Promise<void> {}
+  async close(): Promise<void> {
+    this.flushIndex();
+  }
 }

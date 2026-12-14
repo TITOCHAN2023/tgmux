@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Target } from '../store.js';
 import type { DraftOpts, PhotoOpts, SendOpts, Transport } from '../transport.js';
-import type { HistoryEvent } from './types.js';
+import type { HistoryEvent, ReplyRef } from './types.js';
 
 export interface RecorderOpts {
   bot: string;
@@ -45,8 +45,9 @@ export class RecordingTransport implements Transport {
     return `${this.o.bot}:${t.chatId}:${this.o.unstableIds ? this.run + '-' : ''}${messageId}`;
   }
 
-  private event(t: Target, key: string, text: string, messageId?: number, attachments?: string[]): HistoryEvent {
+  private event(t: Target, key: string, text: string, messageId?: number, attachments?: string[], replyTo?: number): HistoryEvent {
     const now = Date.now();
+    const rt = replyTo ?? this.replyOf.get(key);
     return {
       key,
       rev: now,
@@ -61,15 +62,23 @@ export class RecordingTransport implements Transport {
       ts: this.sentAt.get(key) ?? now,
       sessionId: this.o.sessionFor(t),
       ...(this.o.host ? { host: this.o.host } : {}),
+      ...(rt ? { replyTo: { messageId: rt } } : {}),
     };
   }
+
+  /** key -> message the bot replied to (kept for later edits of the same message). */
+  private replyOf = new Map<string, number>();
 
   async send(t: Target, html: string, opts?: SendOpts): Promise<number> {
     const id = await this.inner.send(t, html, opts);
     const key = this.keyFor(t, id);
     this.sentAt.set(key, Date.now());
     if (this.sentAt.size > 5000) this.sentAt.delete(this.sentAt.keys().next().value!);
-    this.o.record(this.event(t, key, opts?.plain ?? htmlToText(html), id));
+    if (opts?.replyTo) {
+      this.replyOf.set(key, opts.replyTo);
+      if (this.replyOf.size > 5000) this.replyOf.delete(this.replyOf.keys().next().value!);
+    }
+    this.o.record(this.event(t, key, opts?.plain ?? htmlToText(html), id, undefined, opts?.replyTo));
     return id;
   }
 
@@ -149,12 +158,16 @@ export function inboundEvent(a: {
   sessionId?: string;
   unstableIds?: boolean;
   host?: string;
+  /** Quoted message (Telegram reply_to_message). */
+  replyTo?: ReplyRef;
+  /** Edits: a higher revision of the same message (Telegram edit_date). */
+  rev?: number;
 }): HistoryEvent {
   const ts = a.ts ?? Date.now();
   const name = [a.from?.first_name, a.from?.last_name].filter(Boolean).join(' ') || undefined;
   return {
     key: a.messageId !== undefined && !a.unstableIds ? `${a.bot}:${a.target.chatId}:${a.messageId}` : `${a.bot}:${a.target.chatId}:in-${crypto.randomUUID()}`,
-    rev: ts,
+    rev: a.rev ?? ts,
     bot: a.bot,
     chatId: a.target.chatId,
     ...(a.target.threadId ? { threadId: a.target.threadId } : {}),
@@ -166,5 +179,6 @@ export function inboundEvent(a: {
     ts,
     sessionId: a.sessionId,
     ...(a.host ? { host: a.host } : {}),
+    ...(a.replyTo ? { replyTo: a.replyTo } : {}),
   };
 }
