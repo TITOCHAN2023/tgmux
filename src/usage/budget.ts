@@ -16,6 +16,7 @@
  * Overrides live in memory: a daemon restart drops them.
  */
 import type { UsageRecord } from './ledger.js';
+import { t } from '../i18n/index.js';
 
 export interface BudgetLimit {
   usd?: number;
@@ -200,7 +201,7 @@ export class BudgetTracker {
 }
 
 export function fmtBudget(st: BudgetState): string {
-  const scope = st.scope === 'chat' ? '這個聊天' : '這個 bot';
+  const scope = t(st.scope === 'chat' ? 'integrations.usage.budget.chat' : 'integrations.usage.budget.bot');
   const v = (n: number) => (st.unit === 'usd' ? `$${n.toFixed(2)}` : `${Math.round(n).toLocaleString('en-US')} tokens`);
-  return `${scope}今日 ${v(st.spent)} / ${v(st.limit)}（${Number.isFinite(st.ratio) ? Math.round(st.ratio * 100) : '∞'}%）`;
+  return t('integrations.usage.budget.line', { scope, spent: v(st.spent), limit: v(st.limit), pct: Number.isFinite(st.ratio) ? Math.round(st.ratio * 100) : '∞' });
 }

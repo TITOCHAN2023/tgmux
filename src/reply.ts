@@ -5,6 +5,7 @@ import { isRunning, isStalled, STALL_MS, statusPanel, type Phase, type StatusMod
 import type { Target } from './store.js';
 import type { Button, Transport } from './transport.js';
 import { log, warn } from './log.js';
+import { t } from './i18n/index.js';
 
 export type EndState = 'done' | 'error' | 'interrupted';
 
@@ -353,16 +354,16 @@ export class ReplyStream {
     const tips: string[] = [];
     if (this.native()) {
       // A draft has no buttons: name the commands instead.
-      if (o.shotData) tips.push('/screenshot 看目前畫面（可能卡在確認提示）');
-      if (o.restartData) tips.push('/restart 重啟 CLI（保留上下文）');
-      tips.push('/stop 停止後再 /retry 重試');
-      return `可以試試：${tips.join('、')}。`;
+      if (o.shotData) tips.push(t('core.reply.tip.cmdShot'));
+      if (o.restartData) tips.push(t('core.reply.tip.cmdRestart'));
+      tips.push(t('core.reply.tip.cmdStop'));
+      return t('core.reply.tip.try', { tips: tips.join(t('core.reply.tip.sep')) });
     }
-    if (o.shotData) tips.push('📸 看目前畫面（可能卡在確認提示）');
-    if (o.termData) tips.push('🖥 開終端處理');
-    if (o.restartData) tips.push('🔄 重啟 CLI（保留上下文）');
-    if (o.stopData) tips.push('⏹ 停止後再 🔁 重試');
-    return tips.length ? `可以試試：${tips.join('、')}。` : '';
+    if (o.shotData) tips.push(t('core.reply.tip.shot'));
+    if (o.termData) tips.push(t('core.reply.tip.term'));
+    if (o.restartData) tips.push(t('core.reply.tip.restart'));
+    if (o.stopData) tips.push(t('core.reply.tip.stop'));
+    return tips.length ? t('core.reply.tip.try', { tips: tips.join(t('core.reply.tip.sep')) }) : '';
   }
 
   /** Stalled right now (tests / status). */
@@ -395,17 +396,17 @@ export class ReplyStream {
     const o = this.opts;
     if (this.running) {
       const row: Button[] = [];
-      if (o.stopData) row.push({ text: '⏹ 停止', data: o.stopData });
-      if (o.shotData) row.push({ text: '📸 截圖', data: o.shotData });
-      if (o.termData) row.push({ text: '🖥 終端', data: o.termData });
+      if (o.stopData) row.push({ text: t('core.reply.btn.stop'), data: o.stopData });
+      if (o.shotData) row.push({ text: t('core.reply.btn.shot'), data: o.shotData });
+      if (o.termData) row.push({ text: t('core.reply.btn.term'), data: o.termData });
       const rows = row.length ? [row] : [];
-      if (o.restartData && isStalled(this.model())) rows.push([{ text: '🔄 重啟 CLI', data: o.restartData }]);
+      if (o.restartData && isStalled(this.model())) rows.push([{ text: t('core.reply.btn.restart'), data: o.restartData }]);
       return rows.length ? rows : undefined;
     }
     if (this.buttonsCleared) return this.extraButtons?.length ? this.extraButtons : undefined;
     const row: Button[] = [];
-    if (o.retryData) row.push({ text: '🔁 重試', data: o.retryData });
-    if (o.shotData) row.push({ text: '📸 截圖', data: o.shotData });
+    if (o.retryData) row.push({ text: t('core.reply.btn.retry'), data: o.retryData });
+    if (o.shotData) row.push({ text: t('core.reply.btn.shot'), data: o.shotData });
     const rows = [...(this.extraButtons ?? []), ...(row.length ? [row] : [])];
     return rows.length ? rows : undefined;
   }
@@ -422,7 +423,7 @@ export class ReplyStream {
     const bodies = raw ? splitBody(raw) : [''];
     const footer = this.footer();
     const lastBody = bodies[bodies.length - 1];
-    const lastHtml = lastBody ? mdToHtml(lastBody) : this.running ? '' : '<i>（沒有文字輸出）</i>';
+    const lastHtml = lastBody ? mdToHtml(lastBody) : this.running ? '' : t('core.reply.noTextHtml');
     const pages = bodies.slice(0, -1).map((b) => mdToHtml(b));
     const budget = TG_MAX - lastHtml.length - footer.length - 8;
     const panel = statusPanel(this.model(), budget);
@@ -442,7 +443,7 @@ export class ReplyStream {
     const footer = this.footer();
     const pages = bodies.slice(0, -1);
     let last = bodies[bodies.length - 1];
-    if (!last && !this.running) last = '*（沒有文字輸出）*';
+    if (!last && !this.running) last = t('core.reply.noTextMd');
     const budget = Math.max(500, RICH_MAX - last.length - footer.length - 200);
     const panel = panelToRich(statusPanel(this.model(), Math.min(budget, 6000)));
     pages.push([panel, last, footer ? panelToRich(footer) : ''].filter(Boolean).join('\n\n'));
@@ -512,9 +513,9 @@ export class ReplyStream {
       const panel = panelToRich(statusPanel({ ...m, thinking: '' }, 3000));
       let think = '';
       if (this.phase === 'thinking' || this.phase === 'tool') {
-        const t = m.showTools ? (this.thinking ?? '').replace(/\s+/g, ' ').trim() : '';
-        const tail = t.length > 400 ? '…' + t.slice(-399) : t;
-        think = `<tg-thinking>${escapeHtml(tail || '思考中…')}</tg-thinking>`;
+        const th = m.showTools ? (this.thinking ?? '').replace(/\s+/g, ' ').trim() : '';
+        const tail = th.length > 400 ? '…' + th.slice(-399) : th;
+        think = `<tg-thinking>${escapeHtml(tail || t('core.reply.thinking'))}</tg-thinking>`;
       }
       return [panel, think, body].filter(Boolean).join('\n\n');
     }

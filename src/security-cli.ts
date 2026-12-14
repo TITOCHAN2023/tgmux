@@ -8,6 +8,7 @@ import { serveHub } from './hub/server.js';
 import { TokenStore, type TokenScope } from './hub/tokens.js';
 import { callIpc } from './ipc.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
+import { t as tr } from './i18n/index.js';
 
 /** `tgmux history ...` — inside a session; reads only that session's chat/topic via the daemon. */
 export async function historyCmd(args: string[]): Promise<number> {
@@ -106,7 +107,7 @@ export async function hubCmd(args: string[]): Promise<number> {
       const { token, rec } = store.create(name, scope);
       audit('hub.token_create', { tokenId: rec.id, name, scope });
       console.log(`token id: ${rec.id}\nscope:    bots=${scope.bots.join(',')} chats=${scope.chats.join(',')} ${scope.read ? 'read' : ''}${scope.read && scope.write ? '+' : ''}${scope.write ? 'write' : ''}`);
-      console.log(`\n${token}\n\n這是唯一一次顯示這個 token，請存到 daemon 機器上（例如 hub.tokenFile，權限 600）。`);
+      console.log(`\n${token}\n\n${tr('integrations.security.hubTokenOnce')}`);
       return 0;
     }
     if (sub2 === 'list') {
@@ -146,7 +147,7 @@ export async function secretCmd(args: string[]): Promise<number> {
   if (sub === 'list') {
     const rows = s.list();
     console.log(`key: ${s.keyLocation()}`);
-    if (fs.existsSync(s.backupFile) || fs.existsSync(s.backupKeyFile)) console.log('注意：有上次 rekey 留下的備份（secrets.*.rekey-backup），代表上次沒有完成；再執行一次 tgmux secret rekey。');
+    if (fs.existsSync(s.backupFile) || fs.existsSync(s.backupKeyFile)) console.log(tr('integrations.security.rekeyBackup'));
     if (!rows.length) console.log('no secrets');
     for (const r of rows) console.log(`${r.name.padEnd(20)} ${r.updatedAt}`);
     return 0;
@@ -165,26 +166,26 @@ export async function secretCmd(args: string[]): Promise<number> {
   if (sub === 'rekey') {
     const r = s.rekey();
     audit('secret.rekey', { count: r.count, source: r.source });
-    console.log(`已用新的主金鑰重新加密 ${r.count} 筆機敏資料（金鑰位置：${s.keyLocation()}）。`);
-    if (r.source === 'env') console.log('重要：daemon 下次啟動前，請把 TGMUX_MASTER_KEY 換成 TGMUX_NEW_MASTER_KEY 的值，然後移除 TGMUX_NEW_MASTER_KEY。');
-    console.log('執行中的 daemon 仍持有舊金鑰：請 tgmux restart。');
+    console.log(tr('integrations.security.rekeyed', { n: r.count, location: s.keyLocation() }));
+    if (r.source === 'env') console.log(tr('integrations.security.rekeyEnv'));
+    console.log(tr('integrations.security.rekeyRestart'));
     return 0;
   }
   if (sub === 'backend') {
     if (!name) {
       const kc = s.keychain();
-      console.log(`目前：${s.keyLocation()}`);
-      console.log(`系統 keychain：${kc ? kc.name : '找不到（Linux 需要 secret-tool，例如 apt install libsecret-tools；macOS 內建 security）'}`);
+      console.log(tr('integrations.security.backendCurrent', { location: s.keyLocation() }));
+      console.log(tr('integrations.security.backendKeychain', { name: kc ? kc.name : tr('integrations.security.noKeychain') }));
       return 0;
     }
     if (name !== 'keychain' && name !== 'file') {
-      console.error('用法：tgmux secret backend [keychain|file]');
+      console.error(tr('integrations.security.backendUsage'));
       return 1;
     }
     const r = s.setBackend(name);
     if (r.moved) audit('secret.backend', { backend: name, keychain: r.keychain });
-    console.log(r.moved ? `主金鑰已移到 ${s.keyLocation()}。執行中的 daemon 請 tgmux restart。` : `主金鑰已經在 ${s.keyLocation()}。`);
-    if (r.moved && name === 'keychain') console.log('提醒：keychain 通常要登入桌面工作階段（D-Bus／已解鎖的 keyring）才讀得到；無頭主機或 systemd 服務可能讀不到，請先確認 tgmux restart 後能正常啟動。');
+    console.log(r.moved ? tr('integrations.security.backendMoved', { location: s.keyLocation() }) : tr('integrations.security.backendAlready', { location: s.keyLocation() }));
+    if (r.moved && name === 'keychain') console.log(tr('integrations.security.keychainNote'));
     return 0;
   }
   if (sub === 'rm' && name) {

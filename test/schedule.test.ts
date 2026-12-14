@@ -9,6 +9,9 @@ import { handleScheduleIpc, parseScheduleArgv, telegramSchedule } from '../src/s
 import { Scheduler, type FireOpts, type Schedule } from '../src/schedule/scheduler.ts';
 import { parseDuration, parseSpec, parseTimeOfDay, splitSpecPrompt } from '../src/schedule/spec.ts';
 import type { SessionRec } from '../src/store.ts';
+import { withLocale } from '../src/i18n/index.ts';
+import { setTargetLocaleResolver } from '../src/i18n/resolve.ts';
+import { formatResult } from '../src/schedule/commands.ts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-sched-'));
 setAuditDir(tmp());
@@ -306,4 +309,43 @@ test('/schedule in Telegram: add, list, keyword silent, manage only own chat', a
   assert.match(await telegramSchedule(t, `暫停 ${s.id}`, sch), /已暫停/);
   assert.match(await telegramSchedule(t, 'blah blah', sch), /看不懂/);
   assert.match(await telegramSchedule(t, `remove ${s.id}`, sch), /已刪除/);
+});
+
+test('English: /schedule replies, list, errors, English spec forms, and fires in the chat locale', async () => {
+  const cjk = /[\u3400-\u9fff\uff00-\uffef\u3000-\u303f]/;
+  const now = Date.parse('2026-12-14T00:00:00Z');
+  // English spec forms (Chinese forms keep working, see above).
+  assert.equal((parseSpec('daily 9:00', now, TPE) as any).cron, '0 9 * * *');
+  assert.equal((parseSpec('weekdays at 18:30', now, TPE) as any).cron, '30 18 * * 1-5');
+  assert.equal(iso((parseSpec('tomorrow 9:00', now, TPE) as any).at), '2026-12-15T01:00:00.000Z');
+  assert.deepEqual(splitSpecPrompt('daily 9:00 check the service', now, TPE), { spec: 'daily 9:00', prompt: 'check the service' });
+
+  const h = harness('2026-12-14T00:00:00Z');
+  const sch = h.mk();
+  const t = { chatId: 9, bot: 'main' };
+  await withLocale('en', async () => {
+    const out = await telegramSchedule(t, 'daily 9:00 check the service', sch, 42);
+    assert.match(out, /^Created schedule [0-9a-f]{8} \(cron 0 9 \* \* \*\)\nNext run: 2026-12-14 09:00 \(Asia\/Taipei\)/);
+    assert.ok(!cjk.test(out), out);
+    const list = await telegramSchedule(t, '', sch);
+    assert.match(list, /<b>Schedules<\/b>[\s\S]*enabled[\s\S]*Next: 2026-12-14 09:00/);
+    assert.ok(!cjk.test(list.replace(/<code>\/schedule daily[^<]*<\/code>/, '')), list);
+    const bad = await telegramSchedule(t, 'blah blah', sch);
+    assert.match(bad, /Unrecognized time: blah[\s\S]*Supported time formats/);
+    assert.ok(!cjk.test(bad), bad);
+    assert.throws(() => sch.add({ target: t, spec: '0 9 * * *', prompt: 'x', deadline: '1d' }), /--deadline \/ --retry-every only work with --until-done/);
+    assert.match(formatResult('runs', { schedule: sch.view(sch.all()[0]), runs: [], tz: TPE }), /^Runs of [0-9a-f]{8} \(newest first, time zone Asia\/Taipei\)\nNo runs yet\.$/);
+  });
+
+  // A timer fire runs in the chat's locale, not the process default (zh-TW in tests).
+  setTargetLocaleResolver((tg) => (tg.chatId === 9 ? 'en' : 'zh-TW'));
+  try {
+    h.set('2026-12-14T01:00:10Z');
+    await sch.tick();
+    assert.equal(h.fired.length, 1);
+    assert.match(h.fired[0].o.prompt, /^\[Scheduled task [0-9a-f]{8}, run #1\]\ncheck the service$/);
+    assert.match(h.fired[0].o.notice!, /^⏰ Schedule <code>/);
+  } finally {
+    setTargetLocaleResolver(undefined);
+  }
 });

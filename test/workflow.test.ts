@@ -137,7 +137,7 @@ function harness(defs: Record<string, unknown>, script: Record<string, (prompt: 
     dir: path.join(dir, 'wf'),
     runsDir: path.join(dir, 'runs'),
     deliver: async (target: Target, text: string, o: any) => {
-      const node = text.match(/節點 ([\w-]+)/)![1];
+      const node = text.match(/(?:節點|· node) ([\w-]+)/)![1];
       sent.push({ target, text, o, node });
       calls[node] = (calls[node] ?? 0) + 1;
       const r = script[node]?.(text, calls[node]) ?? { output: `${node} ok` };
@@ -743,4 +743,47 @@ test('dashboard routes: list, run detail (viewer redaction), node log, actions, 
   assert.deepEqual(fs.readdirSync(h.deps.dir).sort(), ['demo.json', 'g.json', 'new2.json']);
   const saved = await call('POST', `/api/workflows/runs/${id}/save`, 'admin', { name: 'from-run' });
   assert.match(saved.message, /from-run/);
+});
+
+// ---------------------------------------------------------------- English
+
+test('i18n: English validation, summaries, commands; engine texts follow the chat locale', async () => {
+  const { withLocale } = await import('../src/i18n/index.ts');
+  const { setTargetLocaleResolver } = await import('../src/i18n/resolve.ts');
+  const cjk = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
+  withLocale('en', () => {
+    assert.throws(() => parseWorkflowText(JSON.stringify({ steps: [{ id: 'a' }] }), 'demo'), /must have exactly one of prompt or send/);
+    assert.throws(() => parseWorkflowText(JSON.stringify({ nodes: [{ id: 'a', prompt: 'x', depends: ['zz'] }] }), 'x'), /is not a node at the same level/);
+    assert.throws(() => resolveParams(parseWorkflowText(JSON.stringify(WF1), 'demo'), {}), /Missing parameter focus/);
+    const sum = describeDef(parseWorkflowText(JSON.stringify(WF1), 'demo'));
+    assert.match(sum, /Params: repo=\. focus \(required\)/);
+    assert.doesNotMatch(sum, cjk);
+    assert.match(checkResult({ ok: { type: 'boolean' } }, undefined)!, /No JSON result block/);
+    assert.throws(() => parseWorkflowArgv(['run']), /Usage: tgmux workflow run <name>/);
+  });
+  const h = harness({ g: { nodes: [{ id: 'draft', prompt: 'write' }, { id: 'post', depends: ['draft'], send: 'POST {{nodes.draft.output}}', gate: true }] } });
+  setTargetLocaleResolver((t) => (t.chatId === -6 ? 'en' : 'zh-TW'));
+  try {
+    // Started from a zh-TW context, but the chat is English: everything posted there is English.
+    const run = await h.eng.start({ name: 'g', target: { chatId: -6, bot: 'main' }, startedBy: host });
+    await h.until(() => h.node(run.id, 'post').status === 'gate' && !!h.node(run.id, 'post').gate?.messageId);
+    assert.match(h.sent[0].text, /^\[Workflow g \(run \w+\) · node draft\. Your final reply/);
+    const gate = h.card(/Approval needed/)!;
+    assert.deepEqual(gate.buttons!.flat().map((b: any) => b.text), ['✅ Approve', '❌ Reject', '✏️ Edit']);
+    assert.equal(await withLocale('en', () => h.eng.onCallback(`wf:ap:${run.id}:post:0`, 7)), 'Approved post');
+    const end = await h.waitEnd(run.id);
+    assert.equal(end.status, 'ok');
+    const board = h.edits.filter((e) => e.id === h.msgs[0].id).at(-1)!.html;
+    assert.match(board, /Workflow <b>g<\/b> \(run <code>\w+<\/code>\) — done/);
+    for (const m of [...h.msgs.map((x) => x.html), ...h.edits.map((x) => x.html), ...h.sent.map((x) => x.text)]) assert.doesNotMatch(m, cjk, m);
+    for (const e of end.events) if (e.text) assert.doesNotMatch(e.text, cjk, e.text);
+  } finally {
+    setTargetLocaleResolver(undefined);
+  }
+  const ctx = { engine: h.eng, drafts: { list: () => [] } as any, dir: path.join(h.dir, 'empty') };
+  const out = await withLocale('en', () => telegramWorkflow({ chatId: -6, bot: 'main' }, 'list', ctx, 1));
+  assert.match(out, /Workflow library[\s\S]*The library is empty/);
+  assert.doesNotMatch(out, cjk);
+  assert.match(await withLocale('en', () => telegramWorkflow({ chatId: -6, bot: 'main' }, 'runs', ctx, 1)), /g {2}done/);
+  assert.match(await withLocale('en', () => telegramWorkflow({ chatId: -7, bot: 'main' }, 'runs', ctx, 1)), /No workflow runs in this chat yet/);
 });

@@ -11,16 +11,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { t } from '../i18n/index.js';
 
 export const BOARD_MAX = 256 * 1024;
 
-export const BOARD_TEMPLATE = `# 當前狀態
-## 專案目標
-## 組織方式
-## 核心方案
-## 關鍵進展
-## 下一步
-`;
+/** Initial content of a new board (in the caller's locale). */
+export function boardTemplate(): string {
+  return t('chat.whiteboard.template');
+}
 
 export class WhiteboardError extends Error {
   constructor(
@@ -96,7 +94,7 @@ export class WhiteboardStore {
   }
 
   private boardDir(id: string): string {
-    if (!ID_RE.test(id)) throw new WhiteboardError(`白板 id 格式錯誤：${id}`, 'bad_id');
+    if (!ID_RE.test(id)) throw new WhiteboardError(t('chat.whiteboard.badId', { id }), 'bad_id');
     return path.join(this.dir, id);
   }
 
@@ -129,7 +127,7 @@ export class WhiteboardStore {
   current(scope: { chatId?: number; dir?: string; bot?: string }, create: boolean): BoardMeta | undefined {
     const idx = this.index();
     const key = scope.chatId !== undefined ? String(scope.chatId) : scope.dir ? path.resolve(scope.dir) : undefined;
-    if (!key) throw new WhiteboardError('沒有可用的聊天或目錄', 'not_found');
+    if (!key) throw new WhiteboardError(t('chat.whiteboard.noScope'), 'not_found');
     const id = scope.chatId !== undefined ? idx.chats[key] : idx.dirs[key];
     const m = id ? this.meta(id) : undefined;
     if (m) return m;
@@ -139,7 +137,7 @@ export class WhiteboardStore {
 
   create(o: { id?: string; title?: string; chatId?: number; dir?: string; bot?: string } = {}): BoardMeta {
     const id = o.id ?? `wb_${crypto.randomBytes(6).toString('hex')}`;
-    if (this.meta(id)) throw new WhiteboardError(`白板 ${id} 已經存在`, 'bad_id');
+    if (this.meta(id)) throw new WhiteboardError(t('chat.whiteboard.exists', { id }), 'bad_id');
     const now = stamp();
     const meta: BoardMeta = {
       id,
@@ -150,7 +148,7 @@ export class WhiteboardStore {
       createdAt: now,
       updatedAt: now,
     };
-    atomicWrite(path.join(this.boardDir(id), 'board.md'), BOARD_TEMPLATE);
+    atomicWrite(path.join(this.boardDir(id), 'board.md'), boardTemplate());
     atomicWrite(path.join(this.boardDir(id), 'meta.json'), JSON.stringify(meta, null, 1) + '\n');
     const idx = this.index();
     if (o.chatId !== undefined) idx.chats[String(o.chatId)] = id;
@@ -161,20 +159,20 @@ export class WhiteboardStore {
 
   read(id: string): { id: string; updatedAt: string; content: string } {
     const m = this.meta(id);
-    if (!m) throw new WhiteboardError(`找不到白板 ${id}`, 'not_found');
+    if (!m) throw new WhiteboardError(t('chat.whiteboard.notFoundId', { id }), 'not_found');
     return { id, updatedAt: m.updatedAt, content: fs.readFileSync(path.join(this.boardDir(id), 'board.md'), 'utf8') };
   }
 
   /** Replace the whole board. `expectedUpdatedAt`: refuse when someone wrote it since (whiteboard_cas_mismatch). */
   write(id: string, content: string, expectedUpdatedAt?: string): { id: string; updatedAt: string } {
-    if (!content.trim()) throw new WhiteboardError('內容是空的，拒絕寫入（避免清空共用白板）', 'empty');
-    if (Buffer.byteLength(content) > BOARD_MAX) throw new WhiteboardError(`白板內容超過 ${BOARD_MAX / 1024} KiB`, 'too_large');
+    if (!content.trim()) throw new WhiteboardError(t('chat.whiteboard.empty'), 'empty');
+    if (Buffer.byteLength(content) > BOARD_MAX) throw new WhiteboardError(t('chat.whiteboard.tooLarge', { kib: BOARD_MAX / 1024 }), 'too_large');
     const dir = this.boardDir(id);
     return this.locked(dir, () => {
       const m = this.meta(id);
-      if (!m) throw new WhiteboardError(`找不到白板 ${id}`, 'not_found');
+      if (!m) throw new WhiteboardError(t('chat.whiteboard.notFoundId', { id }), 'not_found');
       if (expectedUpdatedAt && expectedUpdatedAt !== m.updatedAt) {
-        throw new WhiteboardError(`whiteboard_cas_mismatch：白板在 ${m.updatedAt} 被改過；請重新讀取、融合後再寫回`, 'cas_mismatch');
+        throw new WhiteboardError(t('chat.whiteboard.casMismatch', { at: m.updatedAt }), 'cas_mismatch');
       }
       atomicWrite(path.join(dir, 'board.md'), content.endsWith('\n') ? content : content + '\n');
       const next = { ...m, updatedAt: stamp() };
@@ -221,7 +219,7 @@ export class WhiteboardStore {
           fs.rmSync(lock, { force: true });
           continue;
         }
-        if (Date.now() - t0 > 5000) throw new WhiteboardError('白板正被另一個寫入佔用，請稍後再試', 'locked');
+        if (Date.now() - t0 > 5000) throw new WhiteboardError(t('chat.whiteboard.locked'), 'locked');
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
       }
     }
@@ -235,5 +233,5 @@ export class WhiteboardStore {
 
 /** The per-turn hint (id and commands only, never the content or the file path). */
 export function whiteboardHint(id: string): string {
-  return `<whiteboard id="${id}">本群共用白板（專案目前狀態的快照）。接手或需要上下文時先讀：tgmux whiteboard read --json；更新時先讀、融合，再整篇寫回：tgmux whiteboard update --expected-updated-at <updatedAt> --content-file <檔>（衝突時重讀再融合）。不要寫入密鑰或個人隱私。</whiteboard>`;
+  return t('chat.whiteboard.hint', { id });
 }

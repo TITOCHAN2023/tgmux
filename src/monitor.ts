@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import { tmux } from './runners/tmux.js';
+import { t } from './i18n/index.js';
 
 export interface MonitorConfig {
   memPercent?: number;
@@ -80,9 +81,9 @@ export function thresholds(cfg?: MonitorConfig): { memPercent: number; loadPerCp
 /** Pure overload rule (tests). */
 export function overloadReasons(s: Pick<MonitorSnapshot, 'host'>, th: { memPercent: number; loadPerCpu: number }): string[] {
   const out: string[] = [];
-  if (s.host.memUsedPercent >= th.memPercent) out.push(`記憶體使用 ${s.host.memUsedPercent.toFixed(0)}%（門檻 ${th.memPercent}%）`);
+  if (s.host.memUsedPercent >= th.memPercent) out.push(t('core.monitor.mem', { pct: s.host.memUsedPercent.toFixed(0), limit: th.memPercent }));
   const perCpu = s.host.load[0] / Math.max(1, s.host.cpus);
-  if (perCpu >= th.loadPerCpu) out.push(`1 分鐘負載 ${s.host.load[0].toFixed(2)}（${s.host.cpus} 核，門檻每核 ${th.loadPerCpu}）`);
+  if (perCpu >= th.loadPerCpu) out.push(t('core.monitor.load', { load: s.host.load[0].toFixed(2), cpus: s.host.cpus, limit: th.loadPerCpu }));
   return out;
 }
 
@@ -152,7 +153,7 @@ export class OverloadWatcher {
     if (this.alerting && now - this.lastAlert < (this.o.cooldownMs ?? 30 * 60_000)) return false;
     this.alerting = true;
     this.lastAlert = now;
-    await this.o.notify(`⚠️ 主機 ${s.host.hostname} 負載過高：\n${s.overload.join('\n')}\n進行中會話 ${s.sessions.active}（執行中 ${s.sessions.busy}）。`);
+    await this.o.notify(t('core.monitor.alert', { host: s.host.hostname, reasons: s.overload.join('\n'), active: s.sessions.active, busy: s.sessions.busy }));
     return true;
   }
 }

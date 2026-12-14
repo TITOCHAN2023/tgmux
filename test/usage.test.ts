@@ -48,6 +48,16 @@ test('deltaOf sanitizes; footerText never estimates', () => {
   assert.equal(footerText(undefined, { used: 12_345 }), '上下文 12k');
 });
 
+test('english: footer and summary table', async () => {
+  const { withLocale } = await import('../src/i18n/index.ts');
+  withLocale('en', () => {
+    assert.equal(footerText({ inputTokens: 1000, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 }, { used: 50_000, window: 200_000 }), 'in 1.0k · out 20 · context 50k/200k (25%)');
+    const table = formatSummary(summarize([], 'chat', { invalid: 1 }));
+    assert.match(table, /Turns[\s\S]*Total[\s\S]*1 invalid line was skipped/);
+    assert.doesNotMatch(table, /[　-鿿＀-￯]/);
+  });
+});
+
 test('tgmux usage CLI', () => {
   const d = dir();
   const l = new UsageLedger(d);

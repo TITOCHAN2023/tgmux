@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Bot, GrammyError } from 'grammy';
 import { proxyAgent } from './tg.js';
+import { t } from './i18n/index.js';
 
 /** Absolute path of `cmd` on PATH (or `cmd` itself if it is a path and executable). */
 export function findExecutable(cmd: string, envPath = process.env.PATH || ''): string | undefined {
@@ -74,7 +75,7 @@ export async function checkBotToken(token: string, timeoutSeconds = 15): Promise
 
 export function proxyDescription(): string {
   const p = process.env.TGMUX_PROXY || process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY;
-  if (!p) return '未設定 proxy';
+  if (!p) return t('core.probe.noProxy');
   // Hide credentials in proxy URLs.
   return `proxy ${p.replace(/\/\/[^@/]*@/, '//***@')}`;
 }

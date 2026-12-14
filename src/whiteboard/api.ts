@@ -1,6 +1,7 @@
 /** Dashboard API for whiteboards: GET /api/whiteboards, GET /api/whiteboards/:id, POST /api/whiteboards/:id/delete. */
 import { audit } from '../audit.js';
 import { ApiError, registerRoutes } from '../dashboard/routes.js';
+import { t } from '../i18n/index.js';
 import type { WhiteboardStore } from './store.js';
 
 export function registerWhiteboardRoutes(store: WhiteboardStore): void {
@@ -13,7 +14,7 @@ export function registerWhiteboardRoutes(store: WhiteboardStore): void {
         try {
           return { ...store.meta(c.params.id), ...store.read(c.params.id) };
         } catch (e: any) {
-          throw new ApiError(404, e?.message || '找不到白板');
+          throw new ApiError(404, e?.message || t('chat.whiteboard.notFound'));
         }
       },
     },
@@ -25,7 +26,7 @@ export function registerWhiteboardRoutes(store: WhiteboardStore): void {
         try {
           ok = store.remove(c.params.id);
         } catch {}
-        if (!ok) throw new ApiError(404, '找不到白板');
+        if (!ok) throw new ApiError(404, t('chat.whiteboard.notFound'));
         audit('whiteboard.delete', { id: c.params.id, by: c.who.userId ? `tg:${c.who.userId}` : 'dashboard' });
         return { ok: true };
       },

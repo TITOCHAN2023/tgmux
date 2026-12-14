@@ -6,6 +6,8 @@
  */
 
 /** Thresholds offered in the UI, in hours (0 = every eligible session). Same set as botmux. */
+import { t } from '../i18n/index.js';
+
 export const IDLE_CLEANUP_HOURS = [1, 24, 72, 168, 336, 720, 0] as const;
 export type IdleCleanupHours = (typeof IDLE_CLEANUP_HOURS)[number];
 
@@ -57,7 +59,7 @@ export async function cleanupIdle<T extends CleanupRow>(rows: T[], hours: IdleCl
     }
     try {
       const ok = await close(r.id);
-      results.push(ok ? { id: r.id, ok } : { id: r.id, ok, error: '會話已不在進行中' });
+      results.push(ok ? { id: r.id, ok } : { id: r.id, ok, error: t('dashboard.cleanup.notActive') });
     } catch (e: any) {
       results.push({ id: r.id, ok: false, error: String(e?.message || e) });
     }

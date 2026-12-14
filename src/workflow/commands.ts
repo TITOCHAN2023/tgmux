@@ -1,31 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { currentLocale, t } from '../i18n/index.js';
 import { escapeHtml } from '../render.js';
 import type { SessionRec, Target } from '../store.js';
-import { describeDef, fmtDur, NODE_LABEL, RUN_LABEL } from './board.js';
+import { describeDef, fmtDur, nodeLabel, runLabel } from './board.js';
 import type { DraftService } from './draft.js';
 import type { WorkflowEngine, WorkflowRun } from './engine.js';
 import { defToJson, deleteWorkflow, listWorkflows, loadWorkflow, loadWorkflowRaw, NAME_RE, parseWorkflowText, saveWorkflow, WorkflowError, type WorkflowListing } from './spec.js';
 
-export const WORKFLOW_USAGE = `tgmux workflow list                                 流程庫（$TGMUX_HOME/workflows/*.json）
-tgmux workflow show <name>                          顯示定義與流程圖摘要
-tgmux workflow validate <file.json>                 檢查定義檔（不需要 daemon）
-tgmux workflow run <name> [--param k=v]... [--input "文字"]
-                   [--chat ID [--thread ID] [--bot NAME]]   (會話外使用時必填 --chat)
-tgmux workflow new "<目標>" [--chat ID ...]          即興流程：agent 釐清需求、編排草稿，使用者按鈕確認後執行
-tgmux workflow draft [<draftId>] --file spec.json   (agent 用) 送出草稿定義；也可用 --stdin
-tgmux workflow status [<runId>] [--json]           執行狀態（預設最近一次）
-tgmux workflow runs [--limit N] [--json]           執行紀錄
-tgmux workflow cancel <runId>
-tgmux workflow approve|reject <runId> <node> [--option N]   人工關卡
-tgmux workflow edit <runId> <node> "<修改內容>"      關卡核准前修改
-tgmux workflow retry <runId> [--node ID]            重試受阻／失敗的節點（失敗的 run 會重新開始）
-tgmux workflow skip <runId> <node>                  略過受阻的節點
-tgmux workflow grant <runId> [--node ID]            迴圈追加 1 輪／准許回溯 +1
-tgmux workflow save <runId|last|draftId> <name> [--overwrite]   把流程存到流程庫
-tgmux workflow clone <name> <newName>
-tgmux workflow delete <name>
-Telegram：/workflow list、/workflow run <name> [k=v ...] [輸入]、/workflow new <目標>、/workflow status [runId]、/workflow runs、/workflow cancel <runId>、/workflow save <runId|last> <名稱>`;
+/** Usage of `tgmux workflow` (and `/workflow help`), in the current locale. */
+export function workflowUsage(): string {
+  return t('workflow.cmd.usage');
+}
 
 export type WorkflowAction =
   | 'list'
@@ -93,7 +79,7 @@ export function parseWorkflowArgv(argv: string[]): Omit<WorkflowIpcReq, 'op' | '
     const a = rest[i];
     const val = () => {
       const v = rest[++i];
-      if (v === undefined) throw new WorkflowError(`${a} 需要一個值`);
+      if (v === undefined) throw new WorkflowError(t('workflow.cmd.needsValue', { flag: a }));
       return v;
     };
     if (a === '--json') r.json = true;
@@ -102,22 +88,22 @@ export function parseWorkflowArgv(argv: string[]): Omit<WorkflowIpcReq, 'op' | '
     else if (a === '--param' || a === '-p') {
       const kv = val();
       const m = kv.match(/^([\w-]+)=([\s\S]*)$/);
-      if (!m) throw new WorkflowError(`--param 要寫成 key=value：${kv}`);
+      if (!m) throw new WorkflowError(t('workflow.cmd.paramFormat', { kv }));
       params[m[1]] = m[2];
     } else if (a === '--input') r.input = val();
     else if (a === '--file') r.file = val();
     else if (a === '--node') r.node = val();
     else if (a === '--chat' || a === '--thread' || a === '--limit' || a === '--option') {
       const n = Number(val());
-      if (!Number.isSafeInteger(n)) throw new WorkflowError(`${a} 要是整數`);
+      if (!Number.isSafeInteger(n)) throw new WorkflowError(t('workflow.cmd.integer', { flag: a }));
       r[a === '--chat' ? 'chatId' : a === '--thread' ? 'threadId' : a === '--limit' ? 'limit' : 'option'] = n;
     } else if (a === '--bot') r.bot = val();
-    else if (a.startsWith('--')) throw new WorkflowError(`未知選項 ${a}\n\n${WORKFLOW_USAGE}`);
+    else if (a.startsWith('--')) throw new WorkflowError(t('workflow.cmd.unknownOption', { flag: a, usage: workflowUsage() }));
     else pos.push(a);
   }
   if (Object.keys(params).length) r.params = params;
   const need = (n: number, usage: string) => {
-    if (pos.length < n) throw new WorkflowError(`用法：tgmux workflow ${usage}`);
+    if (pos.length < n) throw new WorkflowError(t('workflow.cmd.usageLine', { usage }));
   };
   switch (action) {
     case 'list':
@@ -143,12 +129,12 @@ export function parseWorkflowArgv(argv: string[]): Omit<WorkflowIpcReq, 'op' | '
       r.file = pos[0];
       break;
     case 'new':
-      need(1, 'new "<目標>"');
+      need(1, t('workflow.cmd.usageNewArg'));
       r.text = pos.join(' ');
       break;
     case 'draft':
       if (pos[0]) r.id = pos[0];
-      if (!r.file && !r.stdin) throw new WorkflowError('用法：tgmux workflow draft [<draftId>] --file spec.json（或 --stdin）');
+      if (!r.file && !r.stdin) throw new WorkflowError(t('workflow.cmd.usageDraft'));
       break;
     case 'approve':
     case 'reject':
@@ -159,7 +145,7 @@ export function parseWorkflowArgv(argv: string[]): Omit<WorkflowIpcReq, 'op' | '
       r.node = pos[1];
       break;
     case 'edit':
-      need(3, 'edit <runId> <node> "<修改內容>"');
+      need(3, t('workflow.cmd.usageEditArg'));
       r.id = pos[0];
       r.node = pos[1];
       r.text = pos.slice(2).join(' ');
@@ -181,7 +167,7 @@ export function parseWorkflowArgv(argv: string[]): Omit<WorkflowIpcReq, 'op' | '
       r.to = pos[1];
       break;
     default:
-      throw new WorkflowError(WORKFLOW_USAGE);
+      throw new WorkflowError(workflowUsage());
   }
   return r;
 }
@@ -198,7 +184,7 @@ const LIBRARY_WRITES = new Set(['save', 'clone', 'delete']);
 
 /** Save the definition a run used (or a draft's) into the library. */
 export async function saveFrom(c: WorkflowCtx, ref: string, name: string, o: { overwrite?: boolean; visible?: (r: WorkflowRun) => boolean } = {}): Promise<string> {
-  if (!NAME_RE.test(name)) throw new WorkflowError(`名稱只能用小寫英數、- 和 _：${name}`);
+  if (!NAME_RE.test(name)) throw new WorkflowError(t('workflow.err.nameInvalid', { name }));
   let run: WorkflowRun | undefined;
   if (ref === 'last') run = c.engine.list(o.visible, 1)[0];
   else {
@@ -213,13 +199,13 @@ export async function saveFrom(c: WorkflowCtx, ref: string, name: string, o: { o
     try {
       return await c.drafts.saveDraft(ref, name, o);
     } catch (e) {
-      if (ref === 'last') throw new WorkflowError('還沒有 workflow 執行紀錄');
+      if (ref === 'last') throw new WorkflowError(t('workflow.err.noRuns'));
       throw e;
     }
   }
-  if (run.status === 'running') throw new WorkflowError(`run ${run.id} 還在執行；結束後再存`);
+  if (run.status === 'running') throw new WorkflowError(t('workflow.cmd.stillRunning', { id: run.id }));
   saveWorkflow(c.dir, name, defToJson(run.def), o);
-  return `已把 run ${run.id} 的流程存成「${name}」：/workflow run ${name}`;
+  return t('workflow.cmd.savedRun', { id: run.id, name });
 }
 
 /**
@@ -230,24 +216,24 @@ export async function handleWorkflowIpc(req: WorkflowIpcReq, c: WorkflowCtx, cal
   const { engine: eng, dir } = c;
   const rec = caller.rec;
   const visible = (r: WorkflowRun) => !rec || sameChat(r.target, rec);
-  const by = rec ? `會話 ${rec.id.slice(0, 8)}` : '主機';
+  const by = rec ? t('workflow.by.session', { id: rec.id.slice(0, 8) }) : t('workflow.by.host');
   const userId = caller.userId;
   const where = (): Target => {
     if (rec) {
-      if (req.chatId !== undefined || req.bot !== undefined) throw new WorkflowError('--chat / --bot 只能在主機上（會話外）使用');
+      if (req.chatId !== undefined || req.bot !== undefined) throw new WorkflowError(t('workflow.cmd.chatHostOnly'));
       return { ...rec.target };
     }
-    if (!Number.isSafeInteger(req.chatId)) throw new WorkflowError('在會話外使用時要用 --chat <聊天 ID> 指定位置');
+    if (!Number.isSafeInteger(req.chatId)) throw new WorkflowError(t('workflow.cmd.needChat'));
     return { chatId: req.chatId!, ...(req.threadId ? { threadId: req.threadId } : {}), bot: req.bot || primaryBot };
   };
   const runOf = (id: unknown) => {
     const run = eng.get(String(id ?? ''));
-    if (!visible(run)) throw new WorkflowError(`找不到 run：${id}`);
+    if (!visible(run)) throw new WorkflowError(t('workflow.err.runNotFound', { id: String(id) }), 'not_found');
     return run;
   };
   const startedBy = rec ? { via: 'session' as const, sessionId: rec.id, ...(userId ? { userId } : {}) } : { via: 'host' as const };
   // The library is the host's: a session submits drafts, it does not write definitions.
-  if (rec && LIBRARY_WRITES.has(req.action)) throw new WorkflowError('流程庫只能在主機、Telegram 或管理後台修改（會話請用 tgmux workflow draft 送草稿）');
+  if (rec && LIBRARY_WRITES.has(req.action)) throw new WorkflowError(t('workflow.cmd.libraryHostOnly'));
   switch (req.action) {
     case 'list':
       return { workflows: listWorkflows(dir) };
@@ -265,8 +251,8 @@ export async function handleWorkflowIpc(req: WorkflowIpcReq, c: WorkflowCtx, cal
     }
     case 'draft': {
       const dr = req.id ? c.drafts.get(req.id) : rec ? c.drafts.latestFor(rec.target) : undefined;
-      if (!dr) throw new WorkflowError('找不到進行中的草稿；指定草稿 ID：tgmux workflow draft <id> --file …');
-      if (rec && !sameChat(dr.target, rec)) throw new WorkflowError(`找不到草稿：${req.id}`);
+      if (!dr) throw new WorkflowError(t('workflow.cmd.noOpenDraft'), 'not_found');
+      if (rec && !sameChat(dr.target, rec)) throw new WorkflowError(t('workflow.err.draftNotFound', { id: String(req.id) }), 'not_found');
       const r = await c.drafts.submit(dr.id, String(req.spec ?? ''));
       return { draft: r.draft, summary: r.summary };
     }
@@ -274,7 +260,7 @@ export async function handleWorkflowIpc(req: WorkflowIpcReq, c: WorkflowCtx, cal
       return { drafts: c.drafts.list((d) => !rec || sameChat(d.target, rec)).slice(0, 20) };
     case 'status': {
       const run = req.id ? runOf(req.id) : eng.list(visible, 1)[0];
-      if (!run) throw new WorkflowError('還沒有 workflow 執行紀錄');
+      if (!run) throw new WorkflowError(t('workflow.err.noRuns'));
       return { run };
     }
     case 'runs':
@@ -300,11 +286,11 @@ export async function handleWorkflowIpc(req: WorkflowIpcReq, c: WorkflowCtx, cal
     case 'clone': {
       const to = String(req.to ?? '');
       saveWorkflow(dir, to, loadWorkflowRaw(dir, String(req.name ?? '')));
-      return { message: `已複製成「${to}」` };
+      return { message: t('workflow.cmd.cloned', { name: to }) };
     }
     case 'delete':
       deleteWorkflow(dir, String(req.name ?? ''));
-      return { message: `已刪除「${req.name}」` };
+      return { message: t('workflow.cmd.deleted', { name: String(req.name) }) };
     default:
       throw new WorkflowError('unknown workflow action');
   }
@@ -318,39 +304,44 @@ function sanitizeParams(p: unknown): Record<string, string> {
 }
 
 export function formatListing(ws: WorkflowListing[], dir: string): string {
-  if (!ws.length) return `流程庫是空的。把定義檔放在 ${dir}/<名稱>.json（格式見 README「Workflow」），或用 /workflow new <目標> 讓 agent 起草。`;
+  if (!ws.length) return t('workflow.cmd.libraryEmpty', { dir });
   return ws
     .map((w) =>
       w.error
         ? `${w.name}  ⚠️ ${w.error}`
-        : `${w.name}  ${w.nodes} 個節點${w.version === 1 ? '（v1）' : ''}${w.gates ? ` · ${w.gates} 個關卡` : ''}${w.loops ? ` · ${w.loops} 個迴圈` : ''}${w.params?.length ? `  參數：${w.params.join(', ')}` : ''}${w.description ? `\n   ${w.description}` : ''}`,
+        : `${t('workflow.cmd.listNodes', { name: w.name, n: w.nodes ?? 0 })}${w.version === 1 ? t('workflow.cmd.listV1') : ''}${w.gates ? t('workflow.cmd.listGates', { n: w.gates }) : ''}${w.loops ? t('workflow.cmd.listLoops', { n: w.loops }) : ''}${w.params?.length ? t('workflow.cmd.paramsLine', { list: w.params.join(', ') }) : ''}${w.description ? `\n   ${w.description}` : ''}`,
     )
     .join('\n');
 }
 
 export function formatRun(r: WorkflowRun, detail = true): string {
-  const head = `${r.id}  ${r.workflow}  ${RUN_LABEL[r.status]}  ${new Date(r.startedAt).toISOString().slice(0, 16).replace('T', ' ')}${r.finishedAt ? `  ${fmtDur(r.finishedAt - r.startedAt)}` : ''}  ${r.target.chatId}${r.target.threadId ? '/' + r.target.threadId : ''}`;
+  const head = `${r.id}  ${r.workflow}  ${runLabel(r.status)}  ${new Date(r.startedAt).toISOString().slice(0, 16).replace('T', ' ')}${r.finishedAt ? `  ${fmtDur(r.finishedAt - r.startedAt)}` : ''}  ${r.target.chatId}${r.target.threadId ? '/' + r.target.threadId : ''}`;
   if (!detail) return head + (r.reason ? `\n   ${r.reason}` : '');
   const nodes = r.nodes.map((s) => {
     const d = s.startedAt && s.finishedAt ? `  ${fmtDur(s.finishedAt - s.startedAt)}` : '';
-    const it = s.maxIterations ? `  第 ${s.iteration}/${s.maxIterations} 輪` : '';
+    const it = s.maxIterations ? t('workflow.cmd.round', { i: s.iteration, max: s.maxIterations }) : '';
     const why = s.status === 'blocked' ? s.block?.reason : s.error;
     const out = s.output ? `\n${s.loop ? '    ' : ''}            → ${s.output.replace(/\s+/g, ' ').slice(0, 200)}` : '';
-    return `${s.loop ? '    ' : ''}  ${NODE_LABEL[s.status].padEnd(4, '　')} ${s.id}${s.bot ? ` (${s.bot})` : ''}${s.choice ? ` → ${s.choice}` : ''}${it}${d}${why ? `  ${why}` : ''}${out}`;
+    return `${s.loop ? '    ' : ''}  ${padLabel(nodeLabel(s.status))} ${s.id}${s.bot ? ` (${s.bot})` : ''}${s.choice ? ` → ${s.choice}` : ''}${it}${d}${why ? `  ${why}` : ''}${out}`;
   });
-  return [head, ...(Object.keys(r.params).length ? [`  參數：${Object.entries(r.params).map(([k, v]) => `${k}=${v}`).join(' ')}`] : []), ...nodes, r.reason ? `  ${r.reason}` : ''].filter(Boolean).join('\n');
+  return [head, ...(Object.keys(r.params).length ? [t('workflow.cmd.paramsLine', { list: Object.entries(r.params).map(([k, v]) => `${k}=${v}`).join(' ') })] : []), ...nodes, r.reason ? `  ${r.reason}` : ''].filter(Boolean).join('\n');
+}
+
+/** Status column: zh-TW pads with full-width spaces (4 wide), English with spaces. */
+function padLabel(label: string): string {
+  return currentLocale() === 'en' ? label.padEnd(9, ' ') : label.padEnd(4, '\u3000');
 }
 
 export function formatWorkflowResult(action: string, res: any, dir: string): string {
   if (action === 'list') return formatListing(res.workflows, dir);
   if (action === 'show') return `${res.summary}\n\n${JSON.stringify(res.workflow, null, 2)}`;
-  if (action === 'run') return `已開始 workflow ${res.run.workflow}（run ${res.run.id}）。狀態：tgmux workflow status ${res.run.id}`;
-  if (action === 'new') return `已建立草稿 ${res.draft.id}；agent 會在聊天室裡釐清需求並編排流程。`;
+  if (action === 'run') return t('workflow.cmd.started', { name: res.run.workflow, id: res.run.id });
+  if (action === 'new') return t('workflow.cmd.draftCreated', { id: res.draft.id });
   if (action === 'draft') return res.summary;
-  if (action === 'drafts') return res.drafts.length ? res.drafts.map((d: any) => `${d.id}  ${d.status}  ${d.name ?? ''}  ${d.goal.replace(/\s+/g, ' ').slice(0, 60)}`).join('\n') : '沒有草稿。';
+  if (action === 'drafts') return res.drafts.length ? res.drafts.map((d: any) => `${d.id}  ${d.status}  ${d.name ?? ''}  ${d.goal.replace(/\s+/g, ' ').slice(0, 60)}`).join('\n') : t('workflow.cmd.noDrafts');
   if (action === 'status') return formatRun(res.run);
-  if (action === 'runs') return res.runs.length ? res.runs.map((r: WorkflowRun) => formatRun(r, false)).join('\n') : '還沒有 workflow 執行紀錄。';
-  if (action === 'cancel') return `已取消 run ${res.run.id}`;
+  if (action === 'runs') return res.runs.length ? res.runs.map((r: WorkflowRun) => formatRun(r, false)).join('\n') : t('workflow.cmd.noRunsDot');
+  if (action === 'cancel') return t('workflow.cmd.cancelledRun', { id: res.run.id });
   return res.message ?? 'ok';
 }
 
@@ -360,7 +351,7 @@ export async function workflowClient(
   io: { call: (req: Record<string, unknown>) => Promise<any>; sessionAuth: () => Record<string, unknown>; dir: () => string; readStdin: () => Promise<string> },
 ): Promise<number> {
   if (!args.length || args.includes('--help') || args.includes('-h')) {
-    console.log(WORKFLOW_USAGE);
+    console.log(workflowUsage());
     return args.length ? 0 : 1;
   }
   let req: ReturnType<typeof parseWorkflowArgv>;
@@ -376,10 +367,10 @@ export async function workflowClient(
     const name = path.basename(f).replace(/\.json$/, '').toLowerCase();
     try {
       const def = parseWorkflowText(fs.readFileSync(f, 'utf8'), NAME_RE.test(name) ? name : 'workflow');
-      console.log(`OK：${def.name}（v${def.version}）\n${describeDef(def)}`);
+      console.log(t('workflow.cmd.validateOk', { name: def.name, version: def.version, summary: describeDef(def) }));
       return 0;
     } catch (e: any) {
-      console.error(`${f}：${e?.message || e}`);
+      console.error(t('workflow.cmd.fileError', { file: f, error: e?.message || String(e) }));
       return 1;
     }
   }
@@ -387,7 +378,7 @@ export async function workflowClient(
     try {
       (rest as any).spec = stdin ? await io.readStdin() : fs.readFileSync(path.resolve(file!), 'utf8');
     } catch (e: any) {
-      console.error(`讀不到定義：${e?.message || e}`);
+      console.error(t('workflow.cmd.readFail', { error: e?.message || String(e) }));
       return 1;
     }
   }
@@ -427,30 +418,30 @@ export async function telegramWorkflow(target: Target, arg: string, c: WorkflowC
   const w = (i: number) => words[i]?.word;
   const restFrom = (i: number) => (i < words.length ? text.slice(i ? words[i - 1].end : 0).trim() : '');
   const runOf = (id?: string) => {
-    if (!id) throw new WorkflowError('要指定 runId');
+    if (!id) throw new WorkflowError(t('workflow.cmd.runIdRequired'));
     const run = eng.get(id);
-    if (!inChat(run)) throw new WorkflowError(`找不到 run：${id}`);
+    if (!inChat(run)) throw new WorkflowError(t('workflow.err.runNotFound', { id: String(id) }), 'not_found');
     return run;
   };
   const o = { userId };
   try {
-    if (LIBRARY_WRITES.has(sub) && c.canWriteLibrary && !c.canWriteLibrary(userId, target.bot)) return '只有管理者能修改流程庫';
+    if (LIBRARY_WRITES.has(sub) && c.canWriteLibrary && !c.canWriteLibrary(userId, target.bot)) return t('workflow.cmd.adminOnly');
     switch (sub) {
       case 'list':
       case 'ls':
       case '列表':
-        return `<b>Workflow 流程庫</b>\n<pre>${escapeHtml(formatListing(listWorkflows(dir), dir))}</pre>\n執行：/workflow run &lt;名稱&gt; [參數=值 ...] [輸入文字]\n即興：/workflow new &lt;目標&gt;`;
+        return t('workflow.cmd.tgList', { listing: escapeHtml(formatListing(listWorkflows(dir), dir)) });
       case 'help':
-        return escapeHtml(WORKFLOW_USAGE);
+        return escapeHtml(workflowUsage());
       case 'show': {
-        if (!w(1)) return '用法：/workflow show &lt;名稱&gt;';
+        if (!w(1)) return t('workflow.cmd.tgUsageShow');
         const def = loadWorkflow(dir, w(1)!);
         return `<b>${escapeHtml(def.name)}</b>\n<pre>${escapeHtml(describeDef(def).slice(0, 3500))}</pre>`;
       }
       case 'run':
       case '執行':
       case '执行': {
-        if (!w(1)) return '用法：/workflow run &lt;名稱&gt; [參數=值 ...] [輸入文字]';
+        if (!w(1)) return t('workflow.cmd.tgUsageRun');
         const params: Record<string, string> = {};
         let i = 2;
         for (; i < words.length; i++) {
@@ -460,37 +451,37 @@ export async function telegramWorkflow(target: Target, arg: string, c: WorkflowC
         }
         const input = restFrom(i);
         const run = await eng.start({ name: w(1)!, target, params, input, startedBy: { via: 'telegram', userId } });
-        return run.target.threadId !== target.threadId ? `已在新話題開始 workflow ${escapeHtml(run.workflow)}（run <code>${run.id}</code>）` : '';
+        return run.target.threadId !== target.threadId ? t('workflow.cmd.tgStartedInTopic', { name: escapeHtml(run.workflow), id: run.id }) : '';
       }
       case 'new':
       case '新增':
       case 'new:implicit': {
         const goal = sub === 'new:implicit' ? text : restFrom(1);
-        if (!goal) return '用法：/workflow new &lt;目標&gt;（例如：/workflow new 調研三家競品的定價，整理成對比表）';
+        if (!goal) return t('workflow.cmd.tgUsageNew');
         await c.drafts.create({ goal, target, createdBy: { via: 'telegram', userId } });
         return '';
       }
       case 'drafts': {
         const ds = c.drafts.list((d) => d.target.chatId === target.chatId).slice(0, 10);
-        return ds.length ? `<pre>${escapeHtml(ds.map((d) => `${d.id}  ${d.status}  ${d.name ?? ''}  ${d.goal.replace(/\s+/g, ' ').slice(0, 50)}`).join('\n'))}</pre>` : '這個聊天室沒有草稿。';
+        return ds.length ? `<pre>${escapeHtml(ds.map((d) => `${d.id}  ${d.status}  ${d.name ?? ''}  ${d.goal.replace(/\s+/g, ' ').slice(0, 50)}`).join('\n'))}</pre>` : t('workflow.cmd.tgNoDrafts');
       }
       case 'status':
       case '狀態': {
         const run = w(1) ? runOf(w(1)) : eng.list(inChat, 1)[0];
-        if (!run) return '這個聊天室還沒有 workflow 執行紀錄。';
+        if (!run) return t('workflow.cmd.tgNoRuns');
         return `<pre>${escapeHtml(formatRun(run).slice(0, 3800))}</pre>`;
       }
       case 'runs':
       case '紀錄': {
         const runs = eng.list(inChat, 10);
-        return runs.length ? `<pre>${escapeHtml(runs.map((r) => formatRun(r, false)).join('\n'))}</pre>` : '這個聊天室還沒有 workflow 執行紀錄。';
+        return runs.length ? `<pre>${escapeHtml(runs.map((r) => formatRun(r, false)).join('\n'))}</pre>` : t('workflow.cmd.tgNoRuns');
       }
       case 'cancel':
       case '取消': {
-        if (!w(1)) return '用法：/workflow cancel &lt;runId&gt;';
+        if (!w(1)) return t('workflow.cmd.tgUsageCancel');
         const run = runOf(w(1));
-        await eng.cancel(run.id, `使用者 ${userId}`);
-        return `已取消 run <code>${run.id}</code>`;
+        await eng.cancel(run.id, t('workflow.by.user', { id: userId }));
+        return t('workflow.cmd.tgCancelled', { id: run.id });
       }
       case 'approve':
         return escapeHtml(await eng.approve(runOf(w(1)).id, w(2) ?? '', { ...o, option: Number(w(3)) || 0 }));
@@ -507,21 +498,21 @@ export async function telegramWorkflow(target: Target, arg: string, c: WorkflowC
       case 'grant':
         return escapeHtml(await eng.grant(runOf(w(1)).id, w(2), o));
       case 'save': {
-        if (!w(1) || !w(2)) return '用法：/workflow save &lt;runId|last|草稿ID&gt; &lt;名稱&gt; [--overwrite]';
+        if (!w(1) || !w(2)) return t('workflow.cmd.tgUsageSave');
         return escapeHtml(await saveFrom(c, w(1)!, w(2)!, { overwrite: w(3) === '--overwrite', visible: inChat }));
       }
       case 'clone': {
-        if (!w(1) || !w(2)) return '用法：/workflow clone &lt;名稱&gt; &lt;新名稱&gt;';
+        if (!w(1) || !w(2)) return t('workflow.cmd.tgUsageClone');
         saveWorkflow(dir, w(2)!, loadWorkflowRaw(dir, w(1)!));
-        return `已複製成「${escapeHtml(w(2)!)}」`;
+        return t('workflow.cmd.cloned', { name: escapeHtml(w(2)!) });
       }
       case 'delete': {
-        if (!w(1)) return '用法：/workflow delete &lt;名稱&gt;';
+        if (!w(1)) return t('workflow.cmd.tgUsageDelete');
         deleteWorkflow(dir, w(1)!);
-        return `已刪除「${escapeHtml(w(1)!)}」`;
+        return t('workflow.cmd.deleted', { name: escapeHtml(w(1)!) });
       }
     }
-    return escapeHtml(`看不懂：${sub}\n\n${WORKFLOW_USAGE}`);
+    return escapeHtml(t('workflow.cmd.unknownSub', { sub, usage: workflowUsage() }));
   } catch (e: any) {
     return escapeHtml(e?.message || String(e));
   }

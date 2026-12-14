@@ -362,7 +362,7 @@ test('telegram: voice message → transcribe hook → prompt; my_chat_member →
   try {
     const { runTelegram } = await import('../src/tg.ts');
     const inbound: any[] = [];
-    const manager: any = { hasSession: () => false, onMessage: async (m: any) => void inbound.push(m), command: async () => undefined, onButton: async () => '', onDraftStopped: async () => {} };
+    const manager: any = { hasSession: () => false, onMessage: async (m: any) => void inbound.push(m), command: async () => undefined, onButton: async () => '', onDraftStopped: async () => {}, localeFor: () => 'zh-TW' };
     const trans: any[] = [];
     const stop = await runTelegram({ allowedUsers: [7], agents: {}, defaultAgent: 'x' } as any, '555:TOKEN', () => manager, {
       bot: { name: 'main', ownIds: () => new Set([555]) },

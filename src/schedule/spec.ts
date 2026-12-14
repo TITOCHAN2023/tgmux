@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.js';
 import { instantOf, isCron, nextCron, parseCron, wallOf } from './cron.js';
 
 /** How a schedule fires. `every` is a fixed interval anchored at `anchor`. */
@@ -8,15 +9,10 @@ export type Rule =
   /** No timer: the task only runs on message triggers (`--on-message`), `run`, or the dashboard. */
   | { kind: 'trigger' };
 
-export const SPEC_EXAMPLES = `支援的時間寫法：
-  0 9 * * 1-5            cron（5 欄：分 時 日 月 星期），依設定的時區
-  @daily / @hourly       cron 巨集
-  every 30m / every 2h   固定間隔（能整除 60 分 / 24 時的會對齊整點）
-  30m / in 2h / 1d       多久之後，執行一次
-  2026-12-31T09:00       指定時間執行一次（不帶時區時用設定的時區；可加 +08:00）
-  每天9:00 / 每日17:50 / 每天9點30分 / 工作日每天9:00
-  每週一10:00 / 每月1號9:00 / 每小時 / 每2小時 / 每30分鐘
-  30分鐘後 / 2小時後 / 明天9:00 / 今天18:00`;
+/** Supported time formats (shown with parse errors and usage). Evaluated at call time (locale). */
+export function specExamples(): string {
+  return t('automation.schedule.spec.examples');
+}
 
 const UNIT_MS: Record<string, number> = { s: 1e3, m: 60e3, h: 3600e3, d: 86400e3, w: 604800e3 };
 
@@ -69,7 +65,7 @@ const WEEKDAY: Record<string, number> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3
 /** Parse a schedule spec. Throws (with examples) when it is not understood. */
 export function parseSpec(spec: string, now: number, tz: string): Rule {
   const s = spec.trim().replace(/\s+/g, ' ');
-  if (!s) throw new Error(`缺少時間。\n${SPEC_EXAMPLES}`);
+  if (!s) throw new Error(t('automation.schedule.spec.missingTime', { examples: specExamples() }));
 
   if (isCron(s)) {
     nextCron(parseCron(s), now, tz); // throws if it never fires
@@ -80,7 +76,7 @@ export function parseSpec(spec: string, now: number, tz: string): Rule {
   const every = s.match(/^every (.+)$/i);
   if (every) {
     const ms = parseDuration(every[1]);
-    if (!ms) throw new Error(`看不懂的間隔：${every[1]}\n${SPEC_EXAMPLES}`);
+    if (!ms) throw new Error(t('automation.schedule.spec.badIntervalEx', { value: every[1], examples: specExamples() }));
     return intervalRule(ms, now);
   }
 
@@ -94,7 +90,7 @@ export function parseSpec(spec: string, now: number, tz: string): Rule {
   // ISO date / date-time
   if (/^\d{4}-\d{2}-\d{2}([ T]\d{1,2}:\d{2}(:\d{2})?)?(Z|[+-]\d{2}:?\d{2})?$/.test(s)) {
     const at = parseIsoInZone(s, tz);
-    if (at <= now) throw new Error(`時間已經過了：${s}`);
+    if (at <= now) throw new Error(t('automation.schedule.spec.past', { value: s }));
     return { kind: 'once', at };
   }
 
@@ -109,10 +105,10 @@ export function parseSpec(spec: string, now: number, tz: string): Rule {
   }
 
   // 今天/明天/後天 HH:MM, or bare HH:MM (next occurrence)
-  if ((m = c.match(/^(今天|今日|明天|明日|後天|后天)?(.+)$/))) {
+  if ((m = c.match(/^(今天|今日|明天|明日|後天|后天|today|tomorrow)?(.+)$/i))) {
     const tod = parseTimeOfDay(m[2]);
     if (tod) {
-      const add = !m[1] ? 0 : /今/.test(m[1]) ? 0 : /明/.test(m[1]) ? 1 : 2;
+      const add = !m[1] ? 0 : /今|today/i.test(m[1]) ? 0 : /明|tomorrow/i.test(m[1]) ? 1 : 2;
       const w = wallOf(now, tz);
       const base = new Date(Date.UTC(w.y, w.mo - 1, w.d + add));
       let at = instantOf(base.getUTCFullYear(), base.getUTCMonth() + 1, base.getUTCDate(), tod.h, tod.mi, tz);
@@ -120,8 +116,8 @@ export function parseSpec(spec: string, now: number, tz: string): Rule {
         const b2 = new Date(Date.UTC(w.y, w.mo - 1, w.d + 1));
         at = instantOf(b2.getUTCFullYear(), b2.getUTCMonth() + 1, b2.getUTCDate(), tod.h, tod.mi, tz);
       }
-      if (at === undefined) throw new Error(`這個時間在 ${tz} 不存在（夏令時間）：${s}`);
-      if (at <= now) throw new Error(`時間已經過了：${s}`);
+      if (at === undefined) throw new Error(t('automation.schedule.spec.dstGap', { tz, value: s }));
+      if (at <= now) throw new Error(t('automation.schedule.spec.past', { value: s }));
       return { kind: 'once', at };
     }
   }
@@ -130,7 +126,7 @@ export function parseSpec(spec: string, now: number, tz: string): Rule {
   if ((m = c.match(new RegExp(`^每(?:${N}個?|${N}个)?(小時|小时|分鐘|分钟)$`)))) {
     const raw = m[1] ?? m[2];
     const n = raw ? num(raw) : 1;
-    if (!n) throw new Error(`看不懂的間隔：${s}`);
+    if (!n) throw new Error(t('automation.schedule.spec.badInterval', { value: s }));
     return intervalRule(n * (/分/.test(m[3]) ? 60e3 : 3600e3), now);
   }
 
@@ -138,6 +134,12 @@ export function parseSpec(spec: string, now: number, tz: string): Rule {
   if ((m = c.match(/^(每天|每日|工作日每天|工作日每日|每個工作日|每个工作日|每工作日|工作日)(.+)$/))) {
     const tod = parseTimeOfDay(m[2]);
     if (tod) return cronRule(`${tod.mi} ${tod.h} * * ${/工作日/.test(m[1]) ? '1-5' : '*'}`, now, tz);
+  }
+
+  // daily 9:00 / weekdays 9:00 (English forms of the above)
+  if ((m = c.match(/^(daily|everyday|weekdays)(?:at)?(\d.*)$/i))) {
+    const tod = parseTimeOfDay(m[2]);
+    if (tod) return cronRule(`${tod.mi} ${tod.h} * * ${/weekdays/i.test(m[1]) ? '1-5' : '*'}`, now, tz);
   }
 
   // 每週X / 每周X / 每星期X + 時間
@@ -153,7 +155,7 @@ export function parseSpec(spec: string, now: number, tz: string): Rule {
     if (d && d <= 31 && tod) return cronRule(`${tod.mi} ${tod.h} ${d} * *`, now, tz);
   }
 
-  throw new Error(`看不懂的時間：${spec}\n${SPEC_EXAMPLES}`);
+  throw new Error(t('automation.schedule.spec.badTimeEx', { value: spec, examples: specExamples() }));
 }
 
 function cronRule(expr: string, now: number, tz: string): Rule {
@@ -163,7 +165,7 @@ function cronRule(expr: string, now: number, tz: string): Rule {
 
 /** Intervals that divide an hour / a day are aligned to the clock (as cron); others anchor at `now`. */
 function intervalRule(ms: number, now: number): Rule {
-  if (ms < 60e3) throw new Error('間隔至少 1 分鐘');
+  if (ms < 60e3) throw new Error(t('automation.schedule.spec.minInterval'));
   const min = ms / 60e3;
   if (Number.isInteger(min) && min < 60 && 60 % min === 0) return { kind: 'cron', cron: min === 1 ? '* * * * *' : `*/${min} * * * *` };
   const h = ms / 3600e3;
@@ -174,14 +176,14 @@ function intervalRule(ms: number, now: number): Rule {
 /** ISO date-time; without an explicit offset it is read as wall time in `tz`. */
 export function parseIsoInZone(s: string, tz: string): number {
   if (/(Z|[+-]\d{2}:?\d{2})$/.test(s)) {
-    const t = Date.parse(s.replace(' ', 'T'));
-    if (!Number.isFinite(t)) throw new Error(`看不懂的時間：${s}`);
-    return t;
+    const ms = Date.parse(s.replace(' ', 'T'));
+    if (!Number.isFinite(ms)) throw new Error(t('automation.schedule.spec.badTime', { value: s }));
+    return ms;
   }
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?/);
-  if (!m) throw new Error(`看不懂的時間：${s}`);
+  if (!m) throw new Error(t('automation.schedule.spec.badTime', { value: s }));
   const at = instantOf(+m[1], +m[2], +m[3], m[4] ? +m[4] : 0, m[5] ? +m[5] : 0, tz);
-  if (at === undefined) throw new Error(`這個時間在 ${tz} 不存在：${s}`);
+  if (at === undefined) throw new Error(t('automation.schedule.spec.noSuchTime', { tz, value: s }));
   return at;
 }
 
@@ -190,7 +192,7 @@ export function parseDeadline(s: string, now: number, tz: string): number {
   const d = parseDuration(s);
   if (d) return now + d;
   const r = parseSpec(s, now, tz);
-  if (r.kind !== 'once') throw new Error(`截止時間要是一個時間點：${s}`);
+  if (r.kind !== 'once') throw new Error(t('automation.schedule.spec.deadlineNotPoint', { value: s }));
   return r.at;
 }
 
@@ -207,9 +209,9 @@ export function nextAfter(rule: Rule, after: number, tz: string): number | undef
 
 export function describeRule(rule: Rule): string {
   if (rule.kind === 'cron') return `cron ${rule.cron}`;
-  if (rule.kind === 'every') return `每 ${formatDuration(rule.everyMs)}`;
-  if (rule.kind === 'trigger') return '只由訊息觸發';
-  return '一次性';
+  if (rule.kind === 'every') return t('automation.schedule.rule.every', { d: formatDuration(rule.everyMs) });
+  if (rule.kind === 'trigger') return t('automation.schedule.rule.trigger');
+  return t('automation.schedule.rule.once');
 }
 
 /**
@@ -218,20 +220,20 @@ export function describeRule(rule: Rule): string {
  * Chinese spec may run straight into the prompt ("每日17:50幫我看新聞").
  */
 export function splitSpecPrompt(text: string, now: number, tz: string): { spec: string; prompt: string } {
-  const t = text.trim();
-  const q = t.match(/^["“「']([^"”」']+)["”」']\s*([\s\S]*)$/);
+  const txt = text.trim();
+  const q = txt.match(/^["“「']([^"”」']+)["”」']\s*([\s\S]*)$/);
   if (q) {
     parseSpec(q[1], now, tz);
     return { spec: q[1], prompt: q[2].trim() };
   }
-  const words = [...t.matchAll(/\S+/g)];
+  const words = [...txt.matchAll(/\S+/g)];
   for (const n of [5, 2, 1]) {
     if (words.length < n) continue;
     const spec = words.slice(0, n).map((w) => w[0]).join(' ');
     try {
       parseSpec(spec, now, tz);
       const end = words[n - 1].index! + words[n - 1][0].length;
-      return { spec, prompt: t.slice(end).trim() };
+      return { spec, prompt: txt.slice(end).trim() };
     } catch {}
   }
   const first = words[0]?.[0] ?? '';
@@ -239,10 +241,10 @@ export function splitSpecPrompt(text: string, now: number, tz: string): { spec: 
     const spec = first.slice(0, i);
     try {
       parseSpec(spec, now, tz);
-      return { spec, prompt: t.slice(i).trim() };
+      return { spec, prompt: txt.slice(i).trim() };
     } catch {}
   }
   // Re-throw the error for the whole first word, with examples.
   parseSpec(first, now, tz);
-  throw new Error(`看不懂的時間：${first}\n${SPEC_EXAMPLES}`);
+  throw new Error(t('automation.schedule.spec.badTimeEx', { value: first, examples: specExamples() }));
 }

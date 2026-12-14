@@ -5,6 +5,9 @@ import { isRichUnsupported, panelToRich, richSafeMarkdown, richState } from '../
 import { isSubtask, PHASE_LABEL, runningSubtasks, statusHeader, statusPanel, STALL_MS, type StatusModel } from '../src/status.ts';
 import type { Target } from '../src/store.ts';
 import type { SendOpts, Transport } from '../src/transport.ts';
+import { withLocale } from '../src/i18n/index.ts';
+import { BUILTIN_AGENTS } from '../src/config.ts';
+import { introduceText } from '../src/introduce.ts';
 
 const T: Target = { chatId: 5 };
 
@@ -222,4 +225,31 @@ test('telegram transport: rich sends use sendRichMessage / editMessageText rich_
     server.closeAllConnections();
     server.close();
   }
+});
+
+// ---------------------------------------------------------------- English (i18n)
+
+const CJK_RE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]/;
+
+test('en: status header, tool timeline, reply placeholders and built-in agent descriptions are English', () => {
+  withLocale('en', () => {
+    assert.equal(PHASE_LABEL.tool, '🔵 Running tools');
+    const h = statusHeader(model({ phase: 'tool', stalledMs: 185_000, tools: [{ s: 'Bash: sleep 999' }] }));
+    assert.match(h, /^<b>⚠️ No progress for a while<\/b> · last action 3m ago · claude/);
+    assert.match(statusHeader(model({ phase: 'done', tools: [{ s: 'a', ok: true }] })), /1 tool$/);
+    assert.match(statusHeader(model({ phase: 'done', tools: [{ s: 'a', ok: true }, { s: 'b', ok: true }] })), /2 tools$/);
+    const tools = Array.from({ length: 9 }, (_, i) => ({ s: `Bash: t${i}`, ok: i !== 0 }));
+    const panel = statusPanel(model({ phase: 'done', tools }), 4000);
+    assert.match(panel, /…3 more tools \(1 failed\)/);
+    assert.doesNotMatch(panel, CJK_RE);
+    const rs = new ReplyStream(new MemTx(), T, { intervalMs: 10 } as any);
+    assert.doesNotMatch(rs.pages().join(''), CJK_RE);
+    assert.equal(BUILTIN_AGENTS['claude-headless'].description, 'Claude Code (stream-json, no terminal)');
+    const intro = introduceText({ name: 'main', username: 'mybot', agent: 'claude', agentDescription: BUILTIN_AGENTS.claude.description, cwd: '/w', group: true, canReadAll: false, groupContext: true, peers: [] });
+    assert.match(intro, /What I can do/);
+    assert.doesNotMatch(intro, CJK_RE);
+  });
+  // The zh-TW text comes back outside the English context.
+  assert.equal(PHASE_LABEL.tool, '🔵 執行工具');
+  assert.equal(BUILTIN_AGENTS.claude.description, 'Claude Code（tmux TUI）');
 });

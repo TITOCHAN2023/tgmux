@@ -10,6 +10,7 @@ import type { Config } from './config.js';
 import type { SessionView } from './manager.js';
 import { formatCode, mintPairingCode, PAIR_TTL_MS, updateConfigFile } from './pairing.js';
 import { escapeHtml } from './render.js';
+import { t } from './i18n/index.js';
 import type { Target } from './store.js';
 
 /**
@@ -38,14 +39,10 @@ export interface AdminCaller {
   bot?: string;
 }
 
-export const ADMIN_HELP = `<b>/admin</b>（僅限管理者）
-/admin users 列出允許的使用者
-/admin pair 產生配對碼（私訊給你）
-/admin revoke &lt;userId&gt; 移除使用者
-/admin promote &lt;userId&gt; 設為管理者
-/admin demote &lt;userId&gt; 取消管理者
-/admin sessions 所有聊天的進行中會話
-/admin kill &lt;會話 id&gt; 關閉任一會話`;
+/** /admin usage (in the caller's locale). */
+export function adminHelp(): string {
+  return t('chat.admin.help');
+}
 
 type AccessCfg = Pick<Config, 'admins' | 'allowedUsers'> & { bots?: Config['bots'] };
 
@@ -94,7 +91,7 @@ export async function adminCommand(deps: AdminDeps, who: AdminCaller, arg: strin
   const bot = who.bot;
   if (!isAdmin(deps.cfg, who.userId, bot)) {
     audit('admin.denied', { userId: who.userId, cmd, chatId: who.target.chatId, ...(bot ? { bot } : {}) });
-    return hasOwnAdmins(deps.cfg, bot) ? `只有這個 bot 的管理者（config.json 的 bots[].admins）可以使用 /admin。` : '只有管理者（config.json 的 admins）可以使用 /admin。';
+    return hasOwnAdmins(deps.cfg, bot) ? t('chat.admin.deniedBot') : t('chat.admin.denied');
   }
   const cfg = deps.cfg;
   // A bot with its own admin list only manages its own sessions.
@@ -105,62 +102,62 @@ export async function adminCommand(deps: AdminDeps, who: AdminCaller, arg: strin
       audit('admin.users', { userId: who.userId });
       const allowed = allowedFor(cfg, bot);
       const admins = adminsFor(cfg, bot);
-      const lines = [`<b>允許的使用者</b>（${allowed.length}）${scoped || botEntry(cfg, bot)?.allowedUsers ? ` · bot <code>${escapeHtml(bot!)}</code>` : ''}`];
-      for (const u of allowed) lines.push(`${admins.includes(u) ? '★' : '•'} <code>${u}</code>${admins.includes(u) ? ' 管理者' : ''}${u === who.userId ? '（你）' : ''}`);
+      const lines = [t('chat.admin.users.title', { n: allowed.length, bot: scoped || botEntry(cfg, bot)?.allowedUsers ? ` · bot <code>${escapeHtml(bot!)}</code>` : '' })];
+      for (const u of allowed) lines.push(`${admins.includes(u) ? '★' : '•'} <code>${u}</code>${admins.includes(u) ? t('chat.admin.users.admin') : ''}${u === who.userId ? t('chat.admin.users.you') : ''}`);
       const strays = admins.filter((a) => !allowed.includes(a));
-      if (strays.length) lines.push(`<i>在 admins 但不在允許名單：${strays.join(', ')}</i>`);
-      if (scoped) lines.push('<i>這個 bot 有自己的管理者名單（bots[].admins）。</i>');
+      if (strays.length) lines.push(t('chat.admin.users.strays', { ids: strays.join(', ') }));
+      if (scoped) lines.push(t('chat.admin.users.scoped'));
       for (const b of cfg.bots ?? []) {
-        if (b.allowedUsers && String(b.name).toLowerCase() !== (bot ?? '').toLowerCase()) lines.push(`bot <code>${escapeHtml(b.name)}</code> 自己的名單：${b.allowedUsers.join(', ') || '（空）'}`);
-        if (Array.isArray(b.admins) && String(b.name).toLowerCase() !== (bot ?? '').toLowerCase()) lines.push(`bot <code>${escapeHtml(b.name)}</code> 自己的管理者：${b.admins.join(', ') || '（空）'}`);
+        if (b.allowedUsers && String(b.name).toLowerCase() !== (bot ?? '').toLowerCase()) lines.push(t('chat.admin.users.botList', { bot: escapeHtml(b.name), ids: b.allowedUsers.join(', ') || t('chat.admin.users.empty') }));
+        if (Array.isArray(b.admins) && String(b.name).toLowerCase() !== (bot ?? '').toLowerCase()) lines.push(t('chat.admin.users.botAdmins', { bot: escapeHtml(b.name), ids: b.admins.join(', ') || t('chat.admin.users.empty') }));
       }
       return lines.join('\n');
     }
     case 'pair': {
       const { code, expiresAt } = mintPairingCode(deps.now?.() ?? Date.now(), PAIR_TTL_MS);
       audit('admin.pair', { userId: who.userId, expiresAt });
-      const html = `🔑 配對碼：<code>${formatCode(code)}</code>\n${Math.round(PAIR_TTL_MS / 60_000)} 分鐘內有效、只能用一次（舊的配對碼已失效）。\n請要加入的人私訊 bot：<code>/pair ${formatCode(code)}</code>`;
+      const html = t('chat.admin.pair.html', { code: formatCode(code), min: Math.round(PAIR_TTL_MS / 60_000) });
       if (who.isPrivate) return html;
       try {
         await deps.dm(who.userId, html);
-        return '已私訊你配對碼（不會發在群組裡）。';
+        return t('chat.admin.pair.sentDm');
       } catch {
-        return '無法私訊你：請先私訊我一次（傳 /start），再回來用 /admin pair。配對碼不會發在群組裡。';
+        return t('chat.admin.pair.cannotDm');
       }
     }
     case 'revoke':
     case 'promote':
     case 'demote': {
       const uid = parseUserId(rest[0]);
-      if (!uid) return `用法：/admin ${cmd} &lt;userId&gt;`;
+      if (!uid) return t('chat.admin.usageUid', { cmd });
       return changeAccess(deps, who, cmd, uid);
     }
     case 'sessions': {
       audit('admin.sessions', { userId: who.userId });
       const all = mySessions();
-      if (!all.length) return '目前沒有進行中的會話。';
-      const lines = [`<b>所有進行中的會話</b>（${all.length}）`];
+      if (!all.length) return t('chat.admin.sessions.none');
+      const lines = [t('chat.admin.sessions.title', { n: all.length })];
       for (const s of all.slice(0, 40)) {
-        const where = `${s.target.bot ? `${escapeHtml(s.target.bot)} · ` : ''}聊天 <code>${s.target.chatId}</code>${s.target.threadId ? ` 話題 ${s.target.threadId}` : ''}`;
-        const st = s.status === 'busy' ? '執行中' : s.status === 'idle' ? '閒置' : '未啟動';
-        lines.push(`• <code>${s.id.slice(0, 8)}</code> ${escapeHtml(s.title || '（未命名）')}\n   ${escapeHtml(s.agent)} · ${where} · ${st}`);
+        const where = `${s.target.bot ? `${escapeHtml(s.target.bot)} · ` : ''}${t('chat.admin.sessions.where', { chat: s.target.chatId, topic: s.target.threadId ? t('chat.admin.sessions.topic', { id: s.target.threadId }) : '' })}`;
+        const st = s.status === 'busy' ? t('chat.admin.sessions.busy') : s.status === 'idle' ? t('chat.admin.sessions.idle') : t('chat.admin.sessions.notStarted');
+        lines.push(`• <code>${s.id.slice(0, 8)}</code> ${escapeHtml(s.title || t('chat.admin.sessions.untitled'))}\n   ${escapeHtml(s.agent)} · ${where} · ${st}`);
       }
-      if (all.length > 40) lines.push(`<i>只列前 40 個；完整清單看管理後台或主機上的 tgmux list。</i>`);
-      lines.push('<i>/admin kill &lt;id&gt; 關閉其中一個。</i>');
+      if (all.length > 40) lines.push(t('chat.admin.sessions.more'));
+      lines.push(t('chat.admin.sessions.killHint'));
       return lines.join('\n');
     }
     case 'kill': {
       const want = (rest[0] ?? '').toLowerCase();
-      if (!/^[0-9a-f-]{4,36}$/.test(want)) return '用法：/admin kill &lt;會話 id 前綴&gt;';
+      if (!/^[0-9a-f-]{4,36}$/.test(want)) return t('chat.admin.kill.usage');
       const hits = mySessions().filter((s) => s.id.startsWith(want));
-      if (!hits.length) return `沒有進行中的會話符合 <code>${escapeHtml(want)}</code>。`;
-      if (hits.length > 1) return `有 ${hits.length} 個會話符合 <code>${escapeHtml(want)}</code>，請多打幾個字。`;
+      if (!hits.length) return t('chat.admin.kill.noMatch', { id: escapeHtml(want) });
+      if (hits.length > 1) return t('chat.admin.kill.ambiguous', { n: hits.length, id: escapeHtml(want) });
       const ok = await deps.closeById(hits[0].id);
       audit('admin.kill', { userId: who.userId, session: hits[0].id, ok });
-      return ok ? `已關閉會話 <code>${hits[0].id.slice(0, 8)}</code>（聊天 ${hits[0].target.chatId}）。` : '關閉失敗（會話可能已經結束）。';
+      return ok ? t('chat.admin.kill.ok', { id: hits[0].id.slice(0, 8), chat: hits[0].target.chatId }) : t('chat.admin.kill.failed');
     }
     default:
-      return ADMIN_HELP;
+      return adminHelp();
   }
 }
 
@@ -171,19 +168,19 @@ function changeAccess(deps: AdminDeps, who: AdminCaller, cmd: 'revoke' | 'promot
   const own = hasOwnAdmins(cfg, bot);
   const admins = adminsFor(cfg, bot);
   const allowed = allowedFor(cfg, bot);
-  if (cmd === 'revoke' && uid === who.userId) return '不能移除自己。要退出請由另一位管理者操作。';
-  if ((cmd === 'revoke' || cmd === 'demote') && admins.includes(uid) && admins.length <= 1) return '這是最後一位管理者，不能移除或取消。請先 /admin promote 另一位。';
-  if (cmd === 'promote' && !allowed.includes(uid)) return `<code>${uid}</code> 不在允許名單。請先讓對方配對（/admin pair），再設為管理者。`;
-  if (cmd === 'promote' && admins.includes(uid)) return `<code>${uid}</code> 已經是管理者。`;
-  if (cmd === 'demote' && !admins.includes(uid)) return `<code>${uid}</code> 不是管理者。`;
-  if (cmd === 'revoke' && !cfg.allowedUsers.includes(uid) && !cfg.admins.includes(uid) && !(cfg.bots ?? []).some((b) => b.allowedUsers?.includes(uid) || b.admins?.includes(uid))) return `<code>${uid}</code> 本來就不在允許名單。`;
+  if (cmd === 'revoke' && uid === who.userId) return t('chat.admin.access.self');
+  if ((cmd === 'revoke' || cmd === 'demote') && admins.includes(uid) && admins.length <= 1) return t('chat.admin.access.lastAdmin');
+  if (cmd === 'promote' && !allowed.includes(uid)) return t('chat.admin.access.notAllowed', { uid });
+  if (cmd === 'promote' && admins.includes(uid)) return t('chat.admin.access.alreadyAdmin', { uid });
+  if (cmd === 'demote' && !admins.includes(uid)) return t('chat.admin.access.notAdmin', { uid });
+  if (cmd === 'revoke' && !cfg.allowedUsers.includes(uid) && !cfg.admins.includes(uid) && !(cfg.bots ?? []).some((b) => b.allowedUsers?.includes(uid) || b.admins?.includes(uid))) return t('chat.admin.access.notListed', { uid });
 
   const sameBot = (b: any) => !!bot && b && String(b.name ?? '').toLowerCase() === bot.toLowerCase();
   // Persist first (atomic); only then change the live config.
   updateConfigFile((raw) => {
     if (cmd !== 'revoke' && own) {
       const entry = (Array.isArray(raw.bots) ? raw.bots : []).find(sameBot);
-      if (!entry) throw new Error(`config.json 找不到 bot「${bot}」`);
+      if (!entry) throw new Error(t('chat.admin.access.noBot', { bot }));
       const a = nums(entry.admins);
       entry.admins = cmd === 'promote' ? (a.includes(uid) ? a : [...a, uid]) : a.filter((x) => x !== uid);
       return;
@@ -217,10 +214,10 @@ function changeAccess(deps: AdminDeps, who: AdminCaller, cmd: 'revoke' | 'promot
   }
   accessEvents.emit('admins');
   audit(`admin.${cmd}`, { userId: who.userId, target: uid, ...(own && cmd !== 'revoke' ? { bot } : {}) });
-  const where = own && cmd !== 'revoke' ? `（bot <code>${escapeHtml(bot!)}</code>）` : '';
+  const where = own && cmd !== 'revoke' ? t('chat.admin.access.where', { bot: escapeHtml(bot!) }) : '';
   return cmd === 'revoke'
-    ? `已移除 <code>${uid}</code>：立即生效，對方的訊息會被拒絕（既有會話保留，可用 /admin kill 關閉）。`
+    ? t('chat.admin.access.revoked', { uid })
     : cmd === 'promote'
-      ? `已將 <code>${uid}</code> 設為管理者${where}。`
-      : `已取消 <code>${uid}</code> 的管理者身分${where}。`;
+      ? t('chat.admin.access.promoted', { uid, where })
+      : t('chat.admin.access.demoted', { uid, where });
 }

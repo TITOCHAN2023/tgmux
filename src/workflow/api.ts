@@ -1,4 +1,5 @@
 import { audit } from '../audit.js';
+import { t } from '../i18n/index.js';
 import { ApiError, type RouteContext, type RouteRegistry } from '../dashboard/routes.js';
 import { describeDef } from './board.js';
 import { saveFrom, type WorkflowCtx } from './commands.js';
@@ -37,8 +38,8 @@ const SECRET_NODE_FIELDS = ['prompt', 'send', 'abortMessage', 'cwd'] as const;
 function redactDef(def: WorkflowDef): WorkflowDef {
   const strip = (n: NodeDef): NodeDef => {
     const c: any = { ...n };
-    for (const k of SECRET_NODE_FIELDS) if (c[k] !== undefined) c[k] = '（僅管理者可見）';
-    if (c.gate && typeof c.gate === 'object' && c.gate.prompt) c.gate = { ...c.gate, prompt: '（僅管理者可見）' };
+    for (const k of SECRET_NODE_FIELDS) if (c[k] !== undefined) c[k] = t('workflow.api.adminOnly');
+    if (c.gate && typeof c.gate === 'object' && c.gate.prompt) c.gate = { ...c.gate, prompt: t('workflow.api.adminOnly') };
     if (c.body) c.body = c.body.map(strip);
     return c;
   };
@@ -50,8 +51,8 @@ function redactNode(n: NodeRun): NodeRun {
     ...n,
     output: undefined,
     result: undefined,
-    error: n.error ? '（僅管理者可見）' : undefined,
-    block: n.block ? { kind: n.block.kind, reason: '（僅管理者可見）' } : undefined,
+    error: n.error ? t('workflow.api.adminOnly') : undefined,
+    block: n.block ? { kind: n.block.kind, reason: t('workflow.api.adminOnly') } : undefined,
     gate: n.gate ? { decision: n.gate.decision, at: n.gate.at } : undefined,
     revisitNote: undefined,
     prev: undefined,
@@ -65,23 +66,23 @@ export function runView(r: WorkflowRun, admin: boolean): WorkflowRun {
   return {
     ...r,
     params: Object.fromEntries(Object.keys(r.params).map((k) => [k, '…'])),
-    input: r.input ? '（僅管理者可見）' : '',
+    input: r.input ? t('workflow.api.adminOnly') : '',
     def: redactDef(r.def),
     nodes: r.nodes.map(redactNode),
     events: r.events.map((e) => ({ at: e.at, kind: e.kind, node: e.node })),
-    reason: r.reason ? '（僅管理者可見）' : undefined,
+    reason: r.reason ? t('workflow.api.adminOnly') : undefined,
   };
 }
 
 const isAdmin = (c: RouteContext) => c.who.role !== 'viewer';
-const who = (c: RouteContext) => (c.who.userId ? `Dashboard 使用者 ${c.who.userId}` : 'Dashboard');
+const who = (c: RouteContext) => (c.who.userId ? t('workflow.api.dashboardUser', { id: c.who.userId }) : 'Dashboard');
 
 function wrap<T>(fn: (c: RouteContext) => T | Promise<T>): (c: RouteContext) => Promise<T> {
   return async (c) => {
     try {
       return await fn(c);
     } catch (e: any) {
-      if (e instanceof WorkflowError) throw new ApiError(/找不到/.test(e.message) ? 404 : 400, e.message);
+      if (e instanceof WorkflowError) throw new ApiError(e.code === 'not_found' ? 404 : 400, e.message);
       throw e;
     }
   };
@@ -109,7 +110,7 @@ export function registerWorkflowRoutes(reg: RouteRegistry, ctx: WorkflowCtx & { 
       role: 'viewer',
       handler: (c) => ({
         dir: isAdmin(c) ? ctx.dir : undefined,
-        workflows: listWorkflows(ctx.dir).map((w) => (isAdmin(c) ? w : { ...w, error: w.error ? '定義有誤' : undefined })),
+        workflows: listWorkflows(ctx.dir).map((w) => (isAdmin(c) ? w : { ...w, error: w.error ? t('workflow.api.defInvalid') : undefined })),
         runs: eng.list(undefined, 100).map(summary),
         drafts: isAdmin(c) ? ctx.drafts.list().slice(0, 20).map((d) => ({ id: d.id, status: d.status, name: d.name, goal: d.goal.slice(0, 200), revisions: d.revisions, runId: d.runId, updatedAt: d.updatedAt, target: d.target })) : [],
         bots: ctx.bots(),
@@ -131,7 +132,7 @@ export function registerWorkflowRoutes(reg: RouteRegistry, ctx: WorkflowCtx & { 
         return { node: n, def: allNodes(r.def).find((x) => x.id === n.id), events: r.events.filter((e) => e.node === n.id) };
       }),
     },
-    act('cancel', async (r, _c, o) => (await eng.cancel(r.id, o.by), '已取消')),
+    act('cancel', async (r, _c, o) => (await eng.cancel(r.id, o.by), t('workflow.msg.cancelled'))),
     act('retry', (r, c, o) => eng.retry(r.id, c.body?.node ? node(c) : undefined, o)),
     act('skip', (r, c, o) => eng.skip(r.id, node(c), o)),
     act('accept', (r, c, o) => eng.accept(r.id, node(c), o)),
@@ -147,11 +148,11 @@ export function registerWorkflowRoutes(reg: RouteRegistry, ctx: WorkflowCtx & { 
       handler: wrap(async (c) => {
         const b = c.body ?? {};
         const chatId = Number(b.chatId);
-        if (!Number.isSafeInteger(chatId) || !chatId) throw new ApiError(400, '請填聊天室 ID', { field: 'chatId' });
+        if (!Number.isSafeInteger(chatId) || !chatId) throw new ApiError(400, t('workflow.api.chatIdRequired'), { field: 'chatId' });
         const threadId = b.threadId ? Number(b.threadId) : undefined;
-        if (threadId !== undefined && !Number.isSafeInteger(threadId)) throw new ApiError(400, '話題 ID 不合法', { field: 'threadId' });
+        if (threadId !== undefined && !Number.isSafeInteger(threadId)) throw new ApiError(400, t('workflow.api.threadInvalid'), { field: 'threadId' });
         const bot = b.bot ? String(b.bot) : ctx.primaryBot;
-        if (!ctx.bots().includes(bot)) throw new ApiError(400, `沒有 bot：${bot}`, { field: 'bot' });
+        if (!ctx.bots().includes(bot)) throw new ApiError(400, t('workflow.api.noBot', { bot }), { field: 'bot' });
         const params: Record<string, string> = {};
         for (const [k, v] of Object.entries(b.params ?? {})) if (typeof v === 'string' && v !== '') params[k] = v;
         const r = await eng.start({ name: String(b.name ?? ''), target: { chatId, ...(threadId ? { threadId } : {}), bot }, params, input: typeof b.input === 'string' ? b.input : undefined, startedBy: { via: 'dashboard', ...(c.who.userId ? { userId: c.who.userId } : {}) } });
@@ -235,7 +236,7 @@ export function registerWorkflowRoutes(reg: RouteRegistry, ctx: WorkflowCtx & { 
 }
 
 function stripName(def: unknown): unknown {
-  if (!def || typeof def !== 'object' || Array.isArray(def)) throw new WorkflowError('定義要是 JSON 物件');
+  if (!def || typeof def !== 'object' || Array.isArray(def)) throw new WorkflowError(t('workflow.err.defObject'));
   const { name: _n, ...rest } = def as any;
   return rest;
 }

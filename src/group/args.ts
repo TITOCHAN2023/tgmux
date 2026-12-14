@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.js';
 import type { GroupBackendKind, GroupCreationDefaults, PrivateReplyMode } from './types.js';
 
 /** Parsed `/g` (and `/t`, `/tw`) arguments. */
@@ -35,7 +36,7 @@ const FLAGS: Record<string, Flag> = {
     key: 'agents',
     apply(bag, v) {
       const refs = v.split(',').map((x) => x.trim());
-      if (refs.some((x) => !x)) throw new Error('--agents 要用逗號分隔 bot 名稱（例如 --agents codex,review）');
+      if (refs.some((x) => !x)) throw new Error(t('automation.group.args.agentsComma'));
       bag.agents = refs;
     },
   },
@@ -79,10 +80,10 @@ export function parseGroupArgs(raw: string, defaults: GroupCreationDefaults = {}
     }
     const f = FLAGS[name];
     if (!f || !(boundary(next) || next === '=')) continue;
-    if (seen.has(f.key)) throw new Error(`選項重複：--${name}`);
+    if (seen.has(f.key)) throw new Error(t('automation.group.args.duplicate', { name }));
     seen.add(f.key);
     if (f.kind === 'switch') {
-      if (next === '=') throw new Error(`--${name} 不需要值`);
+      if (next === '=') throw new Error(t('automation.group.args.noValue', { name }));
       f.apply(bag);
       cut.push([start, nameEnd]);
       continue;
@@ -94,17 +95,17 @@ export function parseGroupArgs(raw: string, defaults: GroupCreationDefaults = {}
       end = nameEnd + 1 + rawValue.length;
     } else {
       const vm = line.slice(nameEnd).match(/^([ \t]+)("[^"]*"|'[^']*'|(?!--)\S+)/);
-      if (!vm) throw new Error(`--${name} 缺少值`);
+      if (!vm) throw new Error(t('automation.group.args.missingValue', { name }));
       rawValue = vm[2];
       end = nameEnd + vm[0].length;
     }
-    if (!boundary(line.charAt(end))) throw new Error(`--${name} 的值格式不對`);
+    if (!boundary(line.charAt(end))) throw new Error(t('automation.group.args.badValue', { name }));
     let value = rawValue;
     if (value.startsWith('"') || value.startsWith("'")) {
-      if (value.length < 2 || value.at(-1) !== value[0]) throw new Error(`--${name} 的引號沒有關閉`);
+      if (value.length < 2 || value.at(-1) !== value[0]) throw new Error(t('automation.group.args.unclosedQuote', { name }));
       value = value.slice(1, -1);
     }
-    if (!value.trim()) throw new Error(`--${name} 缺少值`);
+    if (!value.trim()) throw new Error(t('automation.group.args.missingValue', { name }));
     f.apply(bag, value.trim());
     cut.push([start, end]);
     scanner.lastIndex = end;
@@ -134,30 +135,30 @@ export function parseGroupArgs(raw: string, defaults: GroupCreationDefaults = {}
 /** Validate `bots[].groupCreation` from config.json. */
 export function parseGroupCreationDefaults(v: unknown): GroupCreationDefaults {
   if (v === undefined || v === null) return {};
-  if (typeof v !== 'object' || Array.isArray(v)) throw new Error('groupCreation 必須是物件');
+  if (typeof v !== 'object' || Array.isArray(v)) throw new Error(t('automation.group.cfg.notObject'));
   const o = v as Record<string, unknown>;
   for (const k of Object.keys(o)) {
-    if (!['agents', 'autoStart', 'dir', 'backend', 'privateReplyMode'].includes(k)) throw new Error(`groupCreation 不認得的欄位：${k}`);
+    if (!['agents', 'autoStart', 'dir', 'backend', 'privateReplyMode'].includes(k)) throw new Error(t('automation.group.cfg.unknownField', { field: k }));
   }
   const out: GroupCreationDefaults = {};
   if (o.agents !== undefined) {
-    if (!Array.isArray(o.agents) || o.agents.some((x) => typeof x !== 'string' || !x.trim())) throw new Error('groupCreation.agents 必須是 bot 名稱陣列');
+    if (!Array.isArray(o.agents) || o.agents.some((x) => typeof x !== 'string' || !x.trim())) throw new Error(t('automation.group.cfg.agents'));
     out.agents = [...new Set((o.agents as string[]).map((x) => x.trim()))];
   }
   if (o.autoStart !== undefined) {
-    if (typeof o.autoStart !== 'boolean') throw new Error('groupCreation.autoStart 必須是 true 或 false');
+    if (typeof o.autoStart !== 'boolean') throw new Error(t('automation.group.cfg.autoStart'));
     out.autoStart = o.autoStart;
   }
   if (o.dir !== undefined) {
-    if (typeof o.dir !== 'string' || !o.dir.trim()) throw new Error('groupCreation.dir 必須是路徑');
+    if (typeof o.dir !== 'string' || !o.dir.trim()) throw new Error(t('automation.group.cfg.dir'));
     out.dir = o.dir.trim();
   }
   if (o.backend !== undefined) {
-    if (!['topic', 'mtproto', 'auto'].includes(o.backend as string)) throw new Error('groupCreation.backend 必須是 topic、mtproto 或 auto');
+    if (!['topic', 'mtproto', 'auto'].includes(o.backend as string)) throw new Error(t('automation.group.cfg.backend'));
     out.backend = o.backend as GroupCreationDefaults['backend'];
   }
   if (o.privateReplyMode !== undefined) {
-    if (!isReplyMode(o.privateReplyMode)) throw new Error('groupCreation.privateReplyMode 必須是 chat、topic 或 group');
+    if (!isReplyMode(o.privateReplyMode)) throw new Error(t('automation.group.cfg.replyMode'));
     out.privateReplyMode = o.privateReplyMode;
   }
   return out;
@@ -181,7 +182,7 @@ const COLOR_VALUES = Object.values(TOPIC_COLORS);
 /** Resolve a color option (name, number, "auto") to one of Telegram's values; `seed` picks the auto color. */
 export function topicColor(v: number | string | undefined, seed: number): number {
   if (typeof v === 'number') {
-    if (!COLOR_VALUES.includes(v)) throw new Error(`話題顏色只能是 ${Object.keys(TOPIC_COLORS).join('、')}`);
+    if (!COLOR_VALUES.includes(v)) throw new Error(t('automation.group.args.badColor', { colors: Object.keys(TOPIC_COLORS).join(t('automation.group.listSep')) }));
     return v;
   }
   const s = (v ?? 'auto').trim().toLowerCase();
@@ -189,5 +190,5 @@ export function topicColor(v: number | string | undefined, seed: number): number
   if (TOPIC_COLORS[s] !== undefined) return TOPIC_COLORS[s];
   const n = Number(s.startsWith('#') ? `0x${s.slice(1)}` : s);
   if (COLOR_VALUES.includes(n)) return n;
-  throw new Error(`話題顏色只能是 ${Object.keys(TOPIC_COLORS).join('、')} 或 auto`);
+  throw new Error(t('automation.group.args.badColorAuto', { colors: Object.keys(TOPIC_COLORS).join(t('automation.group.listSep')) }));
 }

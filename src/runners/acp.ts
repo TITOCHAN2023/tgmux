@@ -5,12 +5,13 @@ import { sandboxArgv } from './sandbox.js';
 import type { Runner, RunnerEvents, RunnerOptions } from './types.js';
 import { AcpUsage } from './usage.js';
 import { STOP_GRACE_MS, stopChild } from './child.js';
+import { t, type MessageKey } from '../i18n/index.js';
 
-const KIND_LABEL: Record<string, string> = {
-  allow_once: '✅ 允許',
-  allow_always: '✅ 一律允許',
-  reject_once: '❌ 拒絕',
-  reject_always: '❌ 一律拒絕',
+const KIND_LABEL: Record<string, MessageKey> = {
+  allow_once: 'core.runners.perm.allow',
+  allow_always: 'core.runners.perm.allowAlways',
+  reject_once: 'core.runners.perm.reject',
+  reject_always: 'core.runners.perm.rejectAlways',
 };
 
 /**
@@ -121,7 +122,7 @@ export class AcpRunner implements Runner {
       this.ev.permission({
         id,
         title,
-        options: options.map((o) => ({ id: o.optionId, label: KIND_LABEL[o.kind] ?? o.name })),
+        options: options.map((o) => ({ id: o.optionId, label: KIND_LABEL[o.kind] ? t(KIND_LABEL[o.kind]) : o.name })),
       });
     });
   }

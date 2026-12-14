@@ -1,6 +1,7 @@
 // 監控室 (botmux monitor room): several session terminals side by side (read-only).
 // The list lives in this browser (localStorage); add sessions from 會話 → 選取 → 加入監控室.
 import { api, el, head, act } from '../core.js';
+import { t } from '../i18n.js';
 
 const KEY = 'tgmux-room';
 let ui;
@@ -29,24 +30,24 @@ function remove(id) {
 
 export default {
   id: 'monitor-room',
-  title: '監控室',
-  group: '分析',
+  get title() { return t('nav.monitor-room'); },
+  group: 'analytics',
   role: 'admin',
   interval: 10000,
   mount(root) {
-    ui = { h: head('監控室', el('button', { class: 'link', text: '清空', onclick: () => (localStorage.setItem(KEY, '[]'), (shown = ''), this.load()) })), grid: el('div', { class: 'room' }) };
+    ui = { h: head(t('nav.monitor-room'), el('button', { class: 'link', text: t('monitorRoom.clear'), onclick: () => (localStorage.setItem(KEY, '[]'), (shown = ''), this.load()) })), grid: el('div', { class: 'room' }) };
     root.append(ui.h, ui.grid);
   },
   async load() {
     const { sessions } = await api('/api/sessions/board');
     const live = new Set(sessions.filter((s) => s.tmux).map((s) => s.id));
     const ids = roomIds().filter((id) => live.has(id));
-    ui.h.meta.textContent = ids.length ? `${ids.length} 個終端（唯讀）` : '';
+    ui.h.meta.textContent = ids.length ? t('monitorRoom.count', { n: ids.length }) : '';
     const key = ids.join(',');
     if (key === shown) return;
     shown = key;
     if (!ids.length) {
-      ui.grid.replaceChildren(el('p', { class: 'muted', text: '監控室是空的。到「會話」切到表格視圖，選取會話後按「加入監控室」。' }));
+      ui.grid.replaceChildren(el('p', { class: 'muted', text: t('monitorRoom.empty') }));
       return;
     }
     const cells = [];
@@ -56,8 +57,8 @@ export default {
       const [p, frag] = (r?.path || '').split('#');
       cells.push(
         el('div', { class: 'room-cell' },
-          el('div', { class: 'room-head' }, el('a', { href: `#workbench:${id}`, text: s.title || id.slice(0, 8) }), el('span', { class: 'muted small', text: ` ${s.agent}` }), el('button', { class: 'link', text: '移除', onclick: () => (remove(id), this.load()) })),
-          r ? el('iframe', { src: `${p}?embed=1#${frag}`, class: 'term-frame', title: s.title || id }) : el('p', { class: 'muted small', text: '無法開啟終端' }),
+          el('div', { class: 'room-head' }, el('a', { href: `#workbench:${id}`, text: s.title || id.slice(0, 8) }), el('span', { class: 'muted small', text: ` ${s.agent}` }), el('button', { class: 'link', text: t('monitorRoom.remove'), onclick: () => (remove(id), this.load()) })),
+          r ? el('iframe', { src: `${p}?embed=1#${frag}`, class: 'term-frame', title: s.title || id }) : el('p', { class: 'muted small', text: t('monitorRoom.openFailed') }),
         ),
       );
     }

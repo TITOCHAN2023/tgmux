@@ -11,6 +11,7 @@ import { probeEncoders, which } from '../voice/encode.js';
 import { asrReady, synthesize, transcribe, ttsReady, type VoiceConfig } from '../voice/engines.js';
 import { ApiTokenStore, readHostToken } from './tokens.js';
 import { ConnectorStore, connectorView, readCallLogs, type Connector } from './webhook.js';
+import { t } from '../i18n/index.js';
 
 /** `tgmux api|session|webhook|hooks|voice|skills|prompt|upgrade` (package C command line). */
 
@@ -57,8 +58,8 @@ export function apiCmd(args: string[]): number {
     const chats = list(f.chats, '*').map((c) => (c === '*' ? '*' : Number(c)));
     if (chats.some((c) => c !== '*' && !Number.isSafeInteger(c))) return (console.error('--chats: numbers or *'), 2);
     const { token, rec } = store.create(name, { bots: list(f.bots, '*'), chats: chats as (number | '*')[], trigger: !f['read-only'], ...(f.admin ? { admin: true } : {}) });
-    console.log(`token（只顯示這一次，請妥善保存）：\n${token}\n\nid ${rec.id}  bots=${rec.scope.bots.join(',')}  chats=${rec.scope.chats.join(',')}${rec.scope.trigger ? '' : '  read-only'}${rec.scope.admin ? '  admin' : ''}`);
-    console.log(`用法：curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:<dashboard port>/api/trigger …`);
+    console.log(`${t('integrations.api.token.created', { token })}\n\nid ${rec.id}  bots=${rec.scope.bots.join(',')}  chats=${rec.scope.chats.join(',')}${rec.scope.trigger ? '' : '  read-only'}${rec.scope.admin ? '  admin' : ''}`);
+    console.log(t('integrations.api.token.usage'));
     return 0;
   }
   if (sub2 === 'list' || sub2 === 'ls' || !sub2) {
@@ -90,7 +91,7 @@ const SESSION_USAGE = `tgmux session — headless sessions (no chat), driven fro
 
 Exit codes: 0 completed (result: also running), 1 failed / interrupted / not found / timeout, 2 usage.`;
 
-const DEFAULT_SUMMARY = '請總結到目前為止的工作，給接手的人看：做了什麼、關鍵結論和證據、還沒解決的問題、建議的下一步。';
+const defaultSummary = () => t('integrations.api.session.defaultSummary');
 
 async function hostCall(req: Record<string, unknown>, timeoutMs = 60_000): Promise<any> {
   const host = readHostToken(paths.run);
@@ -183,7 +184,7 @@ export async function sessionCmd(args: string[]): Promise<number> {
         const sid = pos[0];
         const chatId = Number(s(f['chat-id']) ?? s(f.chat));
         if (!sid || !Number.isSafeInteger(chatId)) return (console.error(`tgmux session ${sub} <id> --chat-id <chatId> …`), 2);
-        const summary = sub === 'publish' ? (s(f['summary-prompt-file']) ? fs.readFileSync(s(f['summary-prompt-file'])!, 'utf8') : (s(f['summary-prompt']) ?? DEFAULT_SUMMARY)) : undefined;
+        const summary = sub === 'publish' ? (s(f['summary-prompt-file']) ? fs.readFileSync(s(f['summary-prompt-file'])!, 'utf8') : (s(f['summary-prompt']) ?? defaultSummary())) : undefined;
         const threadId = s(f['thread-id']) ? Number(s(f['thread-id'])) : undefined;
         const r = await hostCall({ action: 'bind', sessionId: sid, bind: { chatId, threadId, topic: !!f.topic || (sub === 'publish' && !threadId && !!s(f.name)), title: s(f.title) ?? s(f.name), replay: s(f.replay) === 'none' ? 'none' : 'latest', ...(summary !== undefined ? { summary } : {}) } });
         if (json) console.log(JSON.stringify(r, null, 2));
@@ -240,9 +241,9 @@ export function webhookCmd(args: string[]): number {
           },
           setSecret,
         );
-        console.log(`已建立 ${connector.id}（${connector.name}）`);
-        if (connector.verify.mode === 'token') console.log(`URL（含令牌，只顯示這一次）：\n  <dashboard>/webhook/${connector.id}/${secret}`);
-        else console.log(`HMAC 金鑰（只顯示這一次）：${secret}\nURL：<dashboard>/webhook/${connector.id}\n簽名：x-tgmux-signature: sha256=HMAC_SHA256(key, "<x-tgmux-timestamp>.<raw body>")，另帶 x-tgmux-timestamp、x-tgmux-nonce`);
+        console.log(t('integrations.api.webhook.created', { id: connector.id, name: connector.name }));
+        if (connector.verify.mode === 'token') console.log(t('integrations.api.webhook.tokenUrl', { id: connector.id, secret }));
+        else console.log(t('integrations.api.webhook.hmac', { id: connector.id, secret }));
         return 0;
       }
       case 'list':
@@ -259,7 +260,7 @@ export function webhookCmd(args: string[]): number {
         return store.remove(pos[0]) ? (console.log(`removed ${pos[0]}`), 0) : (console.error('no such connector'), 1);
       case 'rotate': {
         const { connector, secret } = store.update(pos[0], { rotateSecret: true }, setSecret);
-        console.log(connector.verify.mode === 'token' ? `新 URL（只顯示這一次）：<dashboard>/webhook/${connector.id}/${secret}` : `新 HMAC 金鑰（只顯示這一次）：${secret}`);
+        console.log(connector.verify.mode === 'token' ? t('integrations.api.webhook.newUrl', { id: connector.id, secret }) : t('integrations.api.webhook.newHmac', { secret }));
         return 0;
       }
       case 'enable':
@@ -272,7 +273,7 @@ export function webhookCmd(args: string[]): number {
         const r = readCallLogs(path.join(apiDir(), 'webhook-logs'), { id: pos[0], ok: f.failed ? false : undefined, since, limit: Number(s(f.n)) || 50 });
         if (f.json) console.log(JSON.stringify(r, null, 2));
         else {
-          console.log(`共 ${r.stats.total} 次，成功 ${r.stats.ok}${r.stats.p95Ms !== undefined ? `，P95 ${r.stats.p95Ms} ms` : ''}`);
+          console.log(t('integrations.api.webhook.stats', { total: r.stats.total, ok: r.stats.ok, p95: r.stats.p95Ms !== undefined ? t('integrations.api.webhook.p95', { ms: r.stats.p95Ms }) : '' }));
           for (const l of r.logs) console.log(`${l.at}  ${l.connectorId}  ${l.status}  ${l.ms}ms  ${l.errorCode ?? ''}  ${l.triggerId ?? ''}`);
         }
         return 0;
@@ -310,7 +311,7 @@ export async function hooksCmd(args: string[]): Promise<number> {
       const r = await engine.run(h, JSON.stringify(payload), name);
       console.log(`${h.sync ? 'sync ' : 'async'} ${h.kind === 'http' ? h.spec.url : h.argv.join(' ')} → ${r.spawnError ?? (r.timedOut ? 'timeout' : `exit ${r.code}`)} (${r.ms} ms)${r.stdout.trim() ? `\n  stdout: ${r.stdout.trim().slice(0, 300)}` : ''}${r.stderr.trim() ? `\n  stderr: ${r.stderr.trim().slice(0, 300)}` : ''}`);
     }
-    if (!n) console.log(`沒有 ${name} 的 hook`);
+    if (!n) console.log(t('integrations.api.hooks.none', { name }));
     return 0;
   }
   if (sub && sub !== 'list') {
@@ -319,7 +320,7 @@ export async function hooksCmd(args: string[]): Promise<number> {
   }
   console.log(`events: ${EVENT_NAMES.join(', ')}`);
   for (const h of hooks) console.log(`${h.id}  ${h.spec.event}  ${h.spec.enabled === false ? 'off  ' : ''}${h.sync ? `sync(onError=${h.spec.onError ?? 'allow'})` : 'async'}  ${h.timeoutMs}ms  ${h.kind === 'http' ? h.spec.url : h.argv.join(' ')}`);
-  if (!hooks.length) console.log(`（沒有 hook；設定檔：${path.join(paths.home, 'hooks.json')}）`);
+  if (!hooks.length) console.log(t('integrations.api.hooks.empty', { file: path.join(paths.home, 'hooks.json') }));
   return 0;
 }
 
@@ -368,12 +369,18 @@ export async function voiceCmd(args: string[]): Promise<number> {
       case 'status':
       case undefined: {
         const caps = await probeEncoders();
-        console.log(`TTS：${ttsReady(cfg) ?? `${cfg!.engine}（可用 /tts）`}`);
-        console.log(`ASR：${asrReady(cfg?.asr) ?? `${cfg!.asr!.engine ?? 'openai'}`}`);
-        console.log(`ffmpeg：${caps.ffmpeg ?? '找不到'}${caps.ffmpeg ? `（opus 編碼器：${caps.opus ?? '無，語音會用 MP3'}；mp3：${caps.mp3 ? '有' : '無'}）` : ''}`);
-        console.log(`opusenc：${caps.opusenc ?? '找不到'}`);
-        for (const b of ['edge-tts', 'piper', 'espeak-ng', 'whisper-cli']) console.log(`${b}：${which(b) ?? '找不到'}`);
-        console.log(`金鑰：voice-tts-key ${secret('voice-tts-key') ? '已設定' : '未設定'}，voice-asr-key ${secret('voice-asr-key') ? '已設定' : '未設定'}`);
+        const line = (name: string, value: string) => console.log(t('integrations.api.voice.line', { name, value }));
+        const nf = t('integrations.api.voice.notFound');
+        const isSet = (k: string) => t(secret(k) ? 'integrations.api.voice.set' : 'integrations.api.voice.unset');
+        line('TTS', ttsReady(cfg) ?? t('integrations.api.voice.ttsReady', { engine: cfg!.engine }));
+        line('ASR', asrReady(cfg?.asr) ?? `${cfg!.asr!.engine ?? 'openai'}`);
+        line(
+          'ffmpeg',
+          `${caps.ffmpeg ?? nf}${caps.ffmpeg ? t('integrations.api.voice.ffmpegDetail', { opus: caps.opus ?? t('integrations.api.voice.noOpus'), mp3: t(caps.mp3 ? 'integrations.api.voice.yes' : 'integrations.api.voice.no') }) : ''}`,
+        );
+        line('opusenc', caps.opusenc ?? nf);
+        for (const b of ['edge-tts', 'piper', 'espeak-ng', 'whisper-cli']) line(b, which(b) ?? nf);
+        console.log(t('integrations.api.voice.keys', { tts: isSet('voice-tts-key'), asr: isSet('voice-asr-key') }));
         return 0;
       }
       case 'tts': {
@@ -385,13 +392,13 @@ export async function voiceCmd(args: string[]): Promise<number> {
         if (engine === 'command') next.command = cmdArgv(s(f.command));
         if (f['key-stdin']) secrets().set('voice-tts-key', readStdin().trim());
         writeConfigKey('voice', next);
-        console.log(`已寫入 voice（${engine}）。${ttsReady(next) ?? '可用'}；重新啟動 daemon 後生效。`);
+        console.log(t('integrations.api.voice.ttsWritten', { engine, status: ttsReady(next) ?? t('integrations.api.voice.ready') }));
         return 0;
       }
       case 'asr': {
         if (pos[0] === 'disable') {
           writeConfigKey('voice', cfg ? { ...cfg, asr: undefined } : undefined);
-          console.log('已關閉語音識別');
+          console.log(t('integrations.api.voice.asrDisabled'));
           return 0;
         }
         const engine = (s(f.engine) ?? 'openai') as NonNullable<VoiceConfig['asr']>['engine'];
@@ -401,17 +408,17 @@ export async function voiceCmd(args: string[]): Promise<number> {
         if (engine === 'command') asr.command = cmdArgv(s(f.command));
         if (f['key-stdin']) secrets().set('voice-asr-key', readStdin().trim());
         writeConfigKey('voice', { ...(cfg ?? {}), asr });
-        console.log(`已寫入 voice.asr（${engine}）。${asrReady(asr) ?? '可用'}；重新啟動 daemon 後生效。`);
+        console.log(t('integrations.api.voice.asrWritten', { engine, status: asrReady(asr) ?? t('integrations.api.voice.ready') }));
         return 0;
       }
       case 'disable':
         if (pos[0] === 'asr') writeConfigKey('voice', cfg ? { ...cfg, asr: undefined } : undefined);
         else writeConfigKey('voice', undefined);
-        console.log(pos[0] === 'asr' ? '已關閉語音識別' : '已刪除 voice 設定');
+        console.log(t(pos[0] === 'asr' ? 'integrations.api.voice.asrDisabled' : 'integrations.api.voice.removed'));
         return 0;
       case 'test-tts': {
         const out = s(f.out);
-        if (!pos[0] || !out || !cfg) return (console.error('tgmux voice test-tts "text" --out FILE（需先設定 voice）'), 2);
+        if (!pos[0] || !out || !cfg) return (console.error(t('integrations.api.voice.testTtsUsage')), 2);
         const dir = fs.mkdtempSync(path.join(paths.run, 'tts-'));
         const audio = await synthesize(pos[0], cfg, dir, { secret });
         const { toVoiceFile } = await import('../voice/encode.js');
@@ -422,7 +429,7 @@ export async function voiceCmd(args: string[]): Promise<number> {
         return 0;
       }
       case 'test-asr': {
-        if (!pos[0] || !cfg?.asr) return (console.error('tgmux voice test-asr FILE（需先設定 voice.asr）'), 2);
+        if (!pos[0] || !cfg?.asr) return (console.error(t('integrations.api.voice.testAsrUsage')), 2);
         console.log(await transcribe(pos[0], cfg.asr, { secret }));
         return 0;
       }
@@ -540,15 +547,15 @@ export function upgradeCmd(args: string[], root: string): number {
       if (git) {
         execFileSync('git', ['-C', root, 'fetch', '--quiet'], { stdio: 'ignore', timeout: 60_000 });
         const behind = execFileSync('git', ['-C', root, 'rev-list', '--count', 'HEAD..@{u}'], { encoding: 'utf8' }).trim();
-        console.log(Number(behind) ? `落後上游 ${behind} 個 commit；執行 tgmux upgrade 更新` : '已是最新');
+        console.log(Number(behind) ? t('integrations.api.upgrade.behind', { n: Number(behind) }) : t('integrations.api.upgrade.upToDate'));
       } else {
         const cur = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
         const latest = execFileSync('npm', ['view', 'tgmux', 'version'], { encoding: 'utf8', timeout: 60_000 }).trim();
-        console.log(latest && latest !== cur ? `目前 ${cur}，最新 ${latest}；執行 tgmux upgrade 更新` : `已是最新（${cur}）`);
+        console.log(latest && latest !== cur ? t('integrations.api.upgrade.newer', { cur, latest }) : t('integrations.api.upgrade.upToDateVersion', { cur }));
       }
       return 0;
     } catch (e: any) {
-      console.error(`檢查失敗：${e?.message || e}`);
+      console.error(t('integrations.api.upgrade.checkFailed', { error: e?.message || e }));
       return 1;
     }
   }
@@ -562,6 +569,6 @@ export function upgradeCmd(args: string[], root: string): number {
     const r = spawnSync(c[0], c.slice(1), { stdio: 'inherit' });
     if (r.status !== 0) return (console.error(`failed: ${c.join(' ')}`), 1);
   }
-  console.log('更新完成；執行 tgmux restart 讓 daemon 換到新版本。');
+  console.log(t('integrations.api.upgrade.done'));
   return 0;
 }

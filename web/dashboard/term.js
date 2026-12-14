@@ -1,4 +1,9 @@
-'use strict';
+// ES module: loads the UI language first (same choice as the dashboard: localStorage, cookie, browser).
+import { applyI18n, initialLocale, t, useLocale } from './i18n.js';
+
+await useLocale(initialLocale(/(?:^|;\s*)tgmux_lang=([^;]+)/.exec(document.cookie)?.[1]));
+applyI18n();
+
 (() => {
   const $ = (id) => document.getElementById(id);
   const sid = location.pathname.split('/').pop();
@@ -145,20 +150,20 @@
   let closedFor = '';
 
   const REASONS = {
-    unauthorized: '尚未登入。從管理後台開啟，或在聊天室用 /term 取得連結。',
-    invalid_link: '終端連結無效或已輪換。回聊天室用 /term 重新取得。',
-    expired: '連結已過期或登入已失效。回聊天室用 /term 重新取得。',
-    session_closed: '這個會話已關閉。',
-    no_terminal: '這個會話目前沒有運作中的 tmux 終端（CLI 可能已結束）。在聊天室傳一則訊息會重新啟動。',
-    auth_timeout: '連線逾時。',
+    unauthorized: t('term.reason.unauthorized'),
+    invalid_link: t('term.reason.invalidLink'),
+    expired: t('term.reason.expired'),
+    session_closed: t('term.reason.sessionClosed'),
+    no_terminal: t('term.reason.noTerminal'),
+    auth_timeout: t('term.reason.authTimeout'),
   };
 
   function setMode(w, why) {
     writable = w;
-    $('mode').textContent = w ? '可寫' : '唯讀';
+    $('mode').textContent = w ? t('term.mode.writable') : t('term.mode.readonly');
     $('mode').classList.toggle('writable', w);
     $('controls').hidden = !w;
-    if (!w && why === 'expired') $('status').textContent = '可寫連結已過期，已切換為唯讀。';
+    if (!w && why === 'expired') $('status').textContent = t('term.expiredReadonly');
   }
 
   function connect() {
@@ -168,7 +173,7 @@
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'hello') {
-        $('title').textContent = `會話 ${msg.session}`;
+        $('title').textContent = t('term.sessionTitle', { session: msg.session });
         exp = msg.exp || 0;
         setMode(!!msg.writable);
         $('status').textContent = '';
@@ -183,13 +188,13 @@
     };
     ws.onclose = (ev) => {
       setMode(false);
-      $('mode').textContent = '已中斷';
+      $('mode').textContent = t('term.mode.disconnected');
       const reason = closedFor || ev.reason;
       if (REASONS[reason]) {
         $('status').textContent = REASONS[reason];
         return;
       }
-      $('status').textContent = '連線中斷，3 秒後重試…';
+      $('status').textContent = t('term.retrying');
       setTimeout(connect, 3000);
     };
   }
@@ -197,7 +202,7 @@
   setInterval(() => {
     if (!exp || !writable) { $('expiry').textContent = ''; return; }
     const left = Math.max(0, Math.floor((exp - Date.now()) / 1000));
-    $('expiry').textContent = `可寫連結剩 ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    $('expiry').textContent = t('term.expiry', { left: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` });
   }, 1000);
 
   // ------------------------------------------------------------ input

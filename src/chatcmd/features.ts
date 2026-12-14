@@ -26,7 +26,9 @@ import type { HistoryEvent, HistoryQuery } from '../history/types.js';
 import { log, warn } from '../log.js';
 import { isClaudeDriver, type Manager } from '../manager.js';
 import { updateConfigFile } from '../pairing.js';
-import { ProjectStore, PROJECT_PROTOCOL, renderProject, TASK_STATUS, workerNote, type Project, type TaskStatus } from '../project/store.js';
+import { ProjectStore, projectProtocol, renderProject, TASK_STATUS, workerNote, type Project, type TaskStatus } from '../project/store.js';
+import { t as tr } from '../i18n/index.js';
+import { withTargetLocale } from '../i18n/resolve.js';
 import { escapeHtml } from '../render.js';
 import type { ReplyStream } from '../reply.js';
 import { roleCommand } from '../roles/commands.js';
@@ -194,9 +196,9 @@ export class ChatFeatures {
     if (r.text && r.inject === 'every') out.push(roleBlock(r.text));
     if (this.whiteboards.enabled() && rec.target.chatId < 0) {
       const b = this.whiteboards.current({ chatId: rec.target.chatId }, false);
-      out.push(b ? whiteboardHint(b.id) : '<whiteboard>本群可以建立共用白板記錄專案目前狀態：tgmux whiteboard current --create；之後 tgmux whiteboard read / update。</whiteboard>');
+      out.push(b ? whiteboardHint(b.id) : tr('chat.f.whiteboardOffer'));
     }
-    if (this.d.store.chatSettings(rec.target.chatId, bot).projectMode) out.push(PROJECT_PROTOCOL);
+    if (this.d.store.chatSettings(rec.target.chatId, bot).projectMode) out.push(projectProtocol());
     return out.length ? out.join('\n') : undefined;
   }
 
@@ -242,7 +244,7 @@ export class ChatFeatures {
         const t = setTimeout(() => {
           if (!this.d.manager.isBusy(rec.id)) return void this.reminders.delete(rec.id);
           events.emit('session.requires_attention', { ...whereOf(rec, bot), reason: 'long_task', message: `turn running for ${n * min} min` });
-          void this.d.tx.send(rec.target, `⏳ 這個回合已經跑了 ${n * min} 分鐘，還在進行中。要中斷請按狀態卡的 ⏹ 或傳 /stop。`).catch(() => {});
+          void this.d.tx.send(rec.target, tr('chat.f.longTask', { min: n * min })).catch(() => {});
           if (n < 6) fire(n + 1);
         }, min * 60_000);
         t.unref?.();
@@ -278,7 +280,7 @@ export class ChatFeatures {
       const k = `${bot}/${rec.target.chatId}`;
       if (!this.pinWarned.has(k)) {
         this.pinWarned.add(k);
-        await this.d.tx.send(rec.target, '<i>沒辦法置頂狀態卡：bot 需要是群組管理員並有「置頂訊息」權限。/card pin off 可關閉。</i>').catch(() => {});
+        await this.d.tx.send(rec.target, tr('chat.f.pinRefused')).catch(() => {});
       }
       log(`pin card refused in ${rec.target.chatId}: ${e?.message || e}`);
     }
@@ -308,7 +310,7 @@ export class ChatFeatures {
       const closeMin = this.d.store.chatSettings(rec.target.chatId, bot).idleCloseMinutes;
       if (closeMin && closeMin > 0 && idle > closeMin * 60_000 && !this.locked(rec.id)) {
         log(`idle close: ${rec.id.slice(0, 8)} after ${closeMin} min`);
-        await this.d.manager.closeById(rec.id, `閒置 ${closeMin} 分鐘自動`).catch(() => {});
+        await this.d.manager.closeById(rec.id, withTargetLocale(rec.target, () => tr('chat.f.idleCloseReason', { min: closeMin }))).catch(() => {});
         continue;
       }
       // Idle auto-compact (Claude): once per idle stretch, only with a big context.
@@ -365,10 +367,10 @@ export class ChatFeatures {
       passthrough: (_t, name, v) => {
         const n = name.toLowerCase();
         const off = (opt(this.cfg, bot, 'disabledPassthroughCommands') ?? []).map((x) => String(x).replace(/^\//, '').toLowerCase());
-        if (off.includes(n)) return `/${escapeHtml(n)} 已停用，不會轉給 CLI。`;
+        if (off.includes(n)) return tr('chat.f.passthroughOff', { name: escapeHtml(n) });
         if (!v.operator) {
           const allow = (opt(this.cfg, bot, 'customPassthroughCommands') ?? []).map((x) => String(x).replace(/^\//, '').toLowerCase());
-          if (!allow.includes(n)) return '這個指令會直接交給 CLI 執行，需要操作權（allowedUsers）。';
+          if (!allow.includes(n)) return tr('chat.f.passthroughNeedsOperator');
         }
         return undefined;
       },
@@ -396,17 +398,17 @@ export class ChatFeatures {
       memberUpdate: (u) => this.memberUpdate(bot, u),
       topicCreated: (t, name, fromId, operator) => this.topicCreated({ ...t, bot }, name, fromId, operator),
       menu: () => [
-        { command: 'model', description: '切換模型（按鈕選擇）' },
-        { command: 'effort', description: '思考強度' },
-        { command: 'repo', description: '選擇倉庫／worktree 開新會話' },
-        { command: 'role', description: '角色（人設）' },
-        { command: 'mention_mode', description: '群組 @ 策略' },
-        { command: 'oncall', description: '綁定 oncall 群（bind / unbind / status）' },
-        { command: 'grant', description: '授權別人和我對話' },
-        { command: 'revoke', description: '收回授權' },
-        { command: 'keys', description: '終端按鍵面板（Esc ↑ ↓ Enter Tab ^C）' },
-        { command: 'relay', description: '把你的會話轉到這裡' },
-        { command: 'quote', description: '引用其他話題當素材' },
+        { command: 'model', description: tr('chat.f.menu.model') },
+        { command: 'effort', description: tr('chat.f.menu.effort') },
+        { command: 'repo', description: tr('chat.f.menu.repo') },
+        { command: 'role', description: tr('chat.f.menu.role') },
+        { command: 'mention_mode', description: tr('chat.f.menu.mentionMode') },
+        { command: 'oncall', description: tr('chat.f.menu.oncall') },
+        { command: 'grant', description: tr('chat.f.menu.grant') },
+        { command: 'revoke', description: tr('chat.f.menu.revoke') },
+        { command: 'keys', description: tr('chat.f.menu.keys') },
+        { command: 'relay', description: tr('chat.f.menu.relay') },
+        { command: 'quote', description: tr('chat.f.menu.quote') },
       ],
     };
   }
@@ -466,7 +468,7 @@ export class ChatFeatures {
       case 'btw':
         return this.btw(t, arg);
       case 'serial':
-        return this.toggleChat(t, 'serial', arg, '群組序列處理', '執行中收到的新訊息會排隊，等這輪結束再一則一則處理。', '執行中收到的新訊息會直接併入目前的回合（預設）。');
+        return this.toggleChat(t, 'serial', arg, tr('chat.f.serial.name'), tr('chat.f.serial.on'), tr('chat.f.serial.off'));
       case 'autoclose':
         return this.autoClose(t, arg);
       case 'assistant':
@@ -476,10 +478,10 @@ export class ChatFeatures {
       case 'dismiss':
         return this.dismiss(t, c);
       case 'invite':
-        return '在 Telegram，bot 不能把人拉進群組（Bot API 沒有這個能力）。請建立邀請連結分享，或用 /g 搭配 MTProto 帳號建立的群組（/g 會自動邀請你）。';
+        return tr('chat.f.invite');
       case 'th': {
         const g = this.d.groupCommands?.t;
-        if (!g) return '這個 daemon 沒有開啟 /g 功能，無法開新話題。';
+        if (!g) return tr('chat.f.noG');
         return g(t, arg, c.userId, { messageId: c.messageId, chatType: c.chatType, isForum: c.isForum, rawText: `/t ${arg}` });
       }
     }
@@ -512,44 +514,44 @@ export class ChatFeatures {
     const cur = which === 'model' ? rec?.model ?? this.d.store.prefs(keyOf(t)).model ?? opt(this.cfg, t.bot, 'defaultModel') : rec?.effort ?? this.d.store.prefs(keyOf(t)).effort ?? opt(this.cfg, t.bot, 'defaultEffort');
     const a = arg.trim();
     if (a) return this.applyModel(t, which, a);
-    const label = which === 'model' ? '模型' : '思考強度';
-    if (!list.length) return `目前${label}：<code>${escapeHtml(cur ?? '（CLI 預設）')}</code>\n<code>${escapeHtml(id)}</code> 沒有設定可選清單（config agents.${escapeHtml(id)}.${which === 'model' ? 'models' : 'efforts'}）；直接傳 /${which} &lt;名稱&gt;。`;
+    const label = which === 'model' ? tr('chat.f.model.labelModel') : tr('chat.f.model.labelEffort');
+    if (!list.length) return tr('chat.f.model.noList', { label, cur: escapeHtml(cur ?? tr('chat.f.model.cliDefault')), id: escapeHtml(id), field: which === 'model' ? 'models' : 'efforts', which });
     const tok = this.picker({ target: t, items: list, at: this.now() });
     const btns = list.map((m, i) => ({ text: `${m === cur ? '✓ ' : ''}${m}`, data: `${which === 'model' ? 'md' : 'ef'}:${tok}:${i}` }));
     const rows: Button[][] = [];
     for (let i = 0; i < btns.length; i += 3) rows.push(btns.slice(i, i + 3));
-    rows.push([{ text: '↩️ 恢復預設', data: `${which === 'model' ? 'md' : 'ef'}:${tok}:d` }]);
-    await this.d.tx.send(t, `目前${label}：<code>${escapeHtml(cur ?? '（CLI 預設）')}</code>（${escapeHtml(id)}）\n選一個；${rec ? '會套用到目前會話' : '下一個會話開始生效'}。`, { buttons: rows });
+    rows.push([{ text: tr('chat.f.model.reset'), data: `${which === 'model' ? 'md' : 'ef'}:${tok}:d` }]);
+    await this.d.tx.send(t, tr('chat.f.model.pick', { label, cur: escapeHtml(cur ?? tr('chat.f.model.cliDefault')), id: escapeHtml(id), when: rec ? tr('chat.f.model.whenNow') : tr('chat.f.model.whenNext') }), { buttons: rows });
     return '';
   }
 
   /** Apply a model / effort to this conversation: current session (native /model in Claude tmux when idle, else restart) and the next ones. */
   private async applyModel(t: Target & { bot: string }, which: 'model' | 'effort', value: string): Promise<string> {
     const reset = ['default', 'reset', '預設'].includes(value.toLowerCase());
-    if (!reset && !/^[\w.:\[\]/-]{1,80}$/.test(value)) return '名稱只能用英數與 . : - / [ ]。';
+    if (!reset && !/^[\w.:\[\]/-]{1,80}$/.test(value)) return tr('chat.f.model.badName');
     const { spec } = this.spec(t);
     if (which === 'effort' && !reset) {
       const allowed = this.effortsFor(spec);
-      if (allowed.length && !allowed.includes(value)) return `思考強度只能是：${allowed.join(' / ')}`;
+      if (allowed.length && !allowed.includes(value)) return tr('chat.f.model.badEffort', { list: allowed.join(' / ') });
     }
     const v = reset ? undefined : value;
     this.d.store.setPrefs(keyOf(t), { [which]: v });
     const rec = this.d.manager.sessionOf(t);
     audit(`chat.${which}`, { bot: t.bot, chatId: t.chatId, value: v ?? 'default' });
-    const label = which === 'model' ? '模型' : '思考強度';
-    if (!rec) return `已設定${label}：<code>${escapeHtml(v ?? '預設')}</code>，下一個會話開始生效。`;
+    const label = which === 'model' ? tr('chat.f.model.labelModel') : tr('chat.f.model.labelEffort');
+    if (!rec) return tr('chat.f.model.setNext', { label, v: escapeHtml(v ?? tr('chat.f.model.default')) });
     // Claude in tmux: its own /model switches in place, no restart (context kept, no resume needed).
     if (which === 'model' && v && spec?.driver === 'claude-tmux' && this.d.manager.isRunning(rec.id) && !this.d.manager.isBusy(rec.id)) {
       await this.d.manager.setModel(rec, { model: v }, false);
       await this.d.manager.sendRaw(rec.id, `/model ${v}`);
-      return `已在 CLI 裡切換模型：<code>${escapeHtml(v)}</code>（Claude 原生 /model，不重啟）。`;
+      return tr('chat.f.model.switchedNative', { v: escapeHtml(v) });
     }
     if (this.d.manager.isBusy(rec.id)) {
       await this.d.manager.setModel(rec, { [which]: v ?? null }, false);
-      return `已設定${label}：<code>${escapeHtml(v ?? '預設')}</code>；回合進行中，下次 /restart 或 CLI 重新啟動時生效。`;
+      return tr('chat.f.model.setBusy', { label, v: escapeHtml(v ?? tr('chat.f.model.default')) });
     }
     const out = await this.d.manager.setModel(rec, { [which]: v ?? null }, true);
-    return `已設定${label}：<code>${escapeHtml(v ?? '預設')}</code>。${out ? `\n${out}` : '下一則訊息啟動 CLI 時生效。'}`;
+    return tr('chat.f.model.set', { label, v: escapeHtml(v ?? tr('chat.f.model.default')), out: out ? `\n${out}` : tr('chat.f.model.setLater') });
   }
 
   private async modelPin(t: Target & { bot: string }, arg: string): Promise<string> {
@@ -557,29 +559,33 @@ export class ChatFeatures {
     const rec = this.d.manager.sessionOf(t);
     if (!a.length) {
       const p = this.d.store.prefs(keyOf(t));
-      return `${rec?.modelPinned ? '📌 ' : ''}這裡的模型：<code>${escapeHtml(rec?.model ?? p.model ?? opt(this.cfg, t.bot, 'defaultModel') ?? 'CLI 預設')}</code>，思考強度：<code>${escapeHtml(rec?.effort ?? p.effort ?? opt(this.cfg, t.bot, 'defaultEffort') ?? 'CLI 預設')}</code>\n用法：/modelpin &lt;模型&gt; [思考強度] 固定在這個聊天（重啟、恢復、新會話都沿用）；/modelpin --follow-bot 改回跟隨 bot 預設`;
+      return tr('chat.f.pin.status', {
+        pinned: rec?.modelPinned ? '📌 ' : '',
+        model: escapeHtml(rec?.model ?? p.model ?? opt(this.cfg, t.bot, 'defaultModel') ?? tr('chat.f.model.cliDefaultPlain')),
+        effort: escapeHtml(rec?.effort ?? p.effort ?? opt(this.cfg, t.bot, 'defaultEffort') ?? tr('chat.f.model.cliDefaultPlain')),
+      });
     }
     if (a[0] === '--follow-bot') {
       this.d.store.setPrefs(keyOf(t), { model: undefined, effort: undefined });
       if (rec) await this.d.manager.setModel(rec, { model: opt(this.cfg, t.bot, 'defaultModel') ?? null, effort: opt(this.cfg, t.bot, 'defaultEffort') ?? null, pinned: false }, !this.d.manager.isBusy(rec.id));
-      return '已改回跟隨 bot 預設模型。';
+      return tr('chat.f.pin.followBot');
     }
     const [model, effort] = a;
-    if (!/^[\w.:\[\]/-]{1,80}$/.test(model) || (effort && !/^[\w-]{1,20}$/.test(effort))) return '用法：/modelpin &lt;模型&gt; [思考強度]';
+    if (!/^[\w.:\[\]/-]{1,80}$/.test(model) || (effort && !/^[\w-]{1,20}$/.test(effort))) return tr('chat.f.pin.usage');
     this.d.store.setPrefs(keyOf(t), { model, ...(effort ? { effort } : {}) });
     audit('chat.modelpin', { bot: t.bot, chatId: t.chatId, model, effort });
-    if (!rec) return `📌 已固定模型 <code>${escapeHtml(model)}</code>${effort ? `／${escapeHtml(effort)}` : ''}，下一個會話開始生效。`;
+    if (!rec) return tr('chat.f.pin.next', { model: escapeHtml(model), effort: effort ? tr('chat.f.pin.effort', { effort: escapeHtml(effort) }) : '' });
     const out = await this.d.manager.setModel(rec, { model, ...(effort ? { effort } : {}), pinned: true }, !this.d.manager.isBusy(rec.id));
-    return `📌 已固定模型 <code>${escapeHtml(model)}</code>${effort ? `／${escapeHtml(effort)}` : ''}（重啟、恢復都沿用）。${out ? `\n${out}` : ''}`;
+    return tr('chat.f.pin.done', { model: escapeHtml(model), effort: effort ? tr('chat.f.pin.effort', { effort: escapeHtml(effort) }) : '', out: out ? `\n${out}` : '' });
   }
 
   /** /models [model|default] [effort]: the bot's default (admins; written to config.json). */
   private async botModel(t: Target & { bot: string }, arg: string, uid: number): Promise<string> {
     const [model, effort] = arg.trim().split(/\s+/).filter(Boolean);
-    const cur = `bot 預設模型：<code>${escapeHtml(opt(this.cfg, t.bot, 'defaultModel') ?? 'CLI 預設')}</code>，思考強度：<code>${escapeHtml(opt(this.cfg, t.bot, 'defaultEffort') ?? 'CLI 預設')}</code>`;
-    if (!model) return `${cur}\n用法（管理者）：/models &lt;模型|default&gt; [思考強度]`;
-    if (!isAdmin(this.cfg, uid, t.bot)) return '只有管理者能改 bot 預設模型。';
-    if (!/^[\w.:\[\]/-]{1,80}$/.test(model) || (effort && !/^[\w-]{1,20}$/.test(effort))) return '用法：/models &lt;模型|default&gt; [思考強度]';
+    const cur = tr('chat.f.models.cur', { model: escapeHtml(opt(this.cfg, t.bot, 'defaultModel') ?? tr('chat.f.model.cliDefaultPlain')), effort: escapeHtml(opt(this.cfg, t.bot, 'defaultEffort') ?? tr('chat.f.model.cliDefaultPlain')) });
+    if (!model) return tr('chat.f.models.usageAdmin', { cur });
+    if (!isAdmin(this.cfg, uid, t.bot)) return tr('chat.f.models.adminOnly');
+    if (!/^[\w.:\[\]/-]{1,80}$/.test(model) || (effort && !/^[\w-]{1,20}$/.test(effort))) return tr('chat.f.models.usage');
     const m = model === 'default' ? undefined : model;
     const write = (o: Record<string, any>) => {
       if (m) o.defaultModel = m;
@@ -596,7 +602,7 @@ export class ChatFeatures {
     });
     write((entry ?? this.cfg) as Record<string, any>);
     audit('chat.models', { bot: t.bot, model: m ?? 'default', effort, by: uid });
-    return `已更新。${`bot 預設模型：<code>${escapeHtml(m ?? 'CLI 預設')}</code>`}；新會話生效（已固定模型的聊天不受影響）。`;
+    return tr('chat.f.models.done', { model: escapeHtml(m ?? tr('chat.f.model.cliDefaultPlain')) });
   }
 
   // ---------------------------------------------------------------- repo picker
@@ -619,7 +625,7 @@ export class ChatFeatures {
     const root = this.repoRoot(t.bot);
     if (!a) {
       const list = scanRepos(root);
-      if (!list.length) return `<code>${escapeHtml(root)}</code> 底下沒有子目錄。用 /cd &lt;路徑&gt; 指定。`;
+      if (!list.length) return tr('chat.f.repo.noDirs', { root: escapeHtml(root) });
       const tok = this.picker<RepoEntry>({ target: t, items: list, at: this.now(), page: 0, wt });
       this.pickers.set(`last:${keyOf(t)}`, this.pickers.get(tok)!);
       await this.d.tx.send(t, this.repoText(root, list, 0, wt), { buttons: this.repoRows(tok, list, 0, wt) });
@@ -630,12 +636,12 @@ export class ChatFeatures {
       const last = this.pickers.get(`last:${keyOf(t)}`) as Picker<RepoEntry> | undefined;
       const items = last?.items ?? scanRepos(root);
       dir = items[Number(a) - 1]?.path;
-      if (!dir) return `沒有第 ${a} 個；先傳 /repo 看清單。`;
+      if (!dir) return tr('chat.f.repo.noIndex', { n: a });
     } else {
       const byName = scanRepos(root).find((r) => r.name === a) ?? scanRepos(root).find((r) => r.name.toLowerCase().includes(a.toLowerCase()));
       const p = path.resolve(root, expandHome(a));
       dir = fs.existsSync(p) && fs.statSync(p).isDirectory() ? p : byName?.path;
-      if (!dir) return `找不到 ${escapeHtml(a)}（名稱、編號或路徑）。`;
+      if (!dir) return tr('chat.f.repo.notFound', { name: escapeHtml(a) });
     }
     return this.openRepo(t, dir, wt, branch);
   }
@@ -644,7 +650,7 @@ export class ChatFeatures {
     const pages = Math.ceil(list.length / REPO_PAGE);
     const slice = list.slice(page * REPO_PAGE, (page + 1) * REPO_PAGE);
     const lines = slice.map((r, i) => `${page * REPO_PAGE + i + 1}. ${r.git ? '📦' : '📁'} <code>${escapeHtml(r.name)}</code>`);
-    return `<b>${wt ? '選倉庫建 worktree' : '選擇倉庫'}</b>（<code>${escapeHtml(root)}</code>，第 ${page + 1}/${pages} 頁）\n${lines.join('\n')}\n<i>選了會切換工作目錄並開新會話；也可以傳 /repo &lt;編號|名稱|路徑&gt;、/repo wt &lt;編號|名稱&gt; [分支]。</i>`;
+    return tr('chat.f.repo.text', { title: wt ? tr('chat.f.repo.titleWt') : tr('chat.f.repo.title'), root: escapeHtml(root), page: page + 1, pages, lines: lines.join('\n') });
   }
 
   private repoRows(tok: string, list: RepoEntry[], page: number, wt: boolean): Button[][] {
@@ -652,9 +658,9 @@ export class ChatFeatures {
     const rows: Button[][] = [];
     for (let i = 0; i < slice.length; i += 2) rows.push(slice.slice(i, i + 2).map((r, j) => ({ text: `${page * REPO_PAGE + i + j + 1}. ${r.name}`.slice(0, 40), data: `rp:${tok}:${page * REPO_PAGE + i + j}` })));
     const nav: Button[] = [];
-    if (page > 0) nav.push({ text: '⬅️ 上一頁', data: `rp:${tok}:p${page - 1}` });
-    nav.push({ text: wt ? '🌿 worktree：開' : '🌿 worktree：關', data: `rp:${tok}:w` });
-    if ((page + 1) * REPO_PAGE < list.length) nav.push({ text: '下一頁 ➡️', data: `rp:${tok}:p${page + 1}` });
+    if (page > 0) nav.push({ text: tr('chat.f.repo.prev'), data: `rp:${tok}:p${page - 1}` });
+    nav.push({ text: wt ? tr('chat.f.repo.wtOn') : tr('chat.f.repo.wtOff'), data: `rp:${tok}:w` });
+    if ((page + 1) * REPO_PAGE < list.length) nav.push({ text: tr('chat.f.repo.next'), data: `rp:${tok}:p${page + 1}` });
     rows.push(nav);
     return rows;
   }
@@ -664,13 +670,13 @@ export class ChatFeatures {
     let note = '';
     if (wt) {
       const b = branch ?? autoBranchName(path.basename(dir), new Date(this.now()));
-      if (!validBranchName(b)) return `分支名稱不合法：${escapeHtml(b)}`;
+      if (!validBranchName(b)) return tr('chat.f.repo.badBranch', { b: escapeHtml(b) });
       try {
         const w = createWorktree(dir, b);
         target = w.path;
-        note = `\n🌿 worktree <code>${escapeHtml(w.path)}</code>（分支 <code>${escapeHtml(w.branch)}</code>${w.newBranch ? '，新建' : ''}）`;
+        note = tr('chat.f.repo.wtNote', { path: escapeHtml(w.path), branch: escapeHtml(w.branch), isNew: w.newBranch ? tr('chat.f.repo.wtNew') : '' });
       } catch (e: any) {
-        return escapeHtml(e instanceof WorktreeError ? e.message : `建立 worktree 失敗：${e?.message || e}`);
+        return escapeHtml(e instanceof WorktreeError ? e.message : tr('chat.f.repo.wtFailed', { msg: e?.message || e }));
       }
     }
     const out = await this.d.manager.command(t, 'cd', target);
@@ -681,25 +687,25 @@ export class ChatFeatures {
 
   private async keysPanel(t: Target & { bot: string }): Promise<string> {
     const rec = this.d.manager.sessionOf(t);
-    if (!rec) return '這裡還沒有會話。';
-    if (!this.d.manager.isRunning(rec.id) || !['claude-tmux', 'codex-tmux', 'tui'].includes(this.d.manager.driverOf(rec) ?? '')) return '終端按鍵只適用於 tmux 型的 agent（而且 CLI 要在執行中）。';
+    if (!rec) return tr('chat.f.noSession');
+    if (!this.d.manager.isRunning(rec.id) || !['claude-tmux', 'codex-tmux', 'tui'].includes(this.d.manager.driverOf(rec) ?? '')) return tr('chat.f.keys.tmuxOnly');
     const s8 = rec.id.slice(0, 8);
     this.sessionsByPrefix.set(s8, rec.id);
     const row = (ks: string[]) => ks.map((k) => ({ text: KEYS[k].label, data: `ky:${s8}:${k}` }));
-    await this.d.tx.send(t, `⌨️ <b>終端按鍵</b>（會話 <code>${s8}</code>）\n<i>直接送到 tmux：選單、權限對話框、/rewind 用得到。</i>`, { buttons: [row(['esc', 'up', 'down']), row(['enter', 'tab', 'cc'])] });
+    await this.d.tx.send(t, tr('chat.f.keys.panel', { id: s8 }), { buttons: [row(['esc', 'up', 'down']), row(['enter', 'tab', 'cc'])] });
     return '';
   }
 
   private cardCommand(t: Target & { bot: string }, arg: string): string {
     const [sub, val] = arg.trim().toLowerCase().split(/\s+/);
-    if (sub !== 'pin') return '用法：/card pin on | off | status';
-    if (t.chatId > 0) return '私聊不需要置頂狀態卡。';
+    if (sub !== 'pin') return tr('chat.f.card.usage');
+    if (t.chatId > 0) return tr('chat.f.card.private');
     const s = this.d.store.chatSettings(t.chatId, t.bot);
-    if (!val || val === 'status') return `狀態卡置頂：${this.pinOn(t.bot, t.chatId) ? '開' : '關'}（${s.cardPin === undefined ? '跟隨 bot 預設' : '本群設定'}）`;
-    if (val !== 'on' && val !== 'off' && val !== 'inherit') return '用法：/card pin on | off | status | inherit';
+    if (!val || val === 'status') return tr('chat.f.card.status', { state: this.pinOn(t.bot, t.chatId) ? tr('chat.f.card.on') : tr('chat.f.card.off'), source: s.cardPin === undefined ? tr('chat.f.card.sourceBot') : tr('chat.f.card.sourceChat') });
+    if (val !== 'on' && val !== 'off' && val !== 'inherit') return tr('chat.f.card.usageAll');
     this.d.store.setChatSettings(t.chatId, { cardPin: val === 'inherit' ? undefined : val === 'on' }, t.bot);
     this.pinWarned.delete(`${t.bot}/${t.chatId}`);
-    return `狀態卡置頂：${this.pinOn(t.bot, t.chatId) ? '開（需要 bot 是管理員並有置頂權限）' : '關'}`;
+    return tr('chat.f.card.set', { state: this.pinOn(t.bot, t.chatId) ? tr('chat.f.card.onNeedsAdmin') : tr('chat.f.card.off') });
   }
 
   // ---------------------------------------------------------------- relay / quote
@@ -714,14 +720,14 @@ export class ChatFeatures {
     const a = arg.trim();
     if (a) {
       const rec = mine.find((r) => r.id.startsWith(a));
-      if (!rec) return `找不到你的會話 ${escapeHtml(a)}。`;
+      if (!rec) return tr('chat.f.relay.notFound', { id: escapeHtml(a) });
       return this.doRelay(rec, t);
     }
-    if (here) return '這裡已經有會話；要把別的會話轉過來，先 /close 這裡的會話。';
-    if (!mine.length) return '你在這個 bot 沒有其他進行中的會話。';
+    if (here) return tr('chat.f.relay.hereBusy');
+    if (!mine.length) return tr('chat.f.relay.none');
     const tok = this.picker({ target: t, items: mine.map((r) => r.id), at: this.now() });
-    const rows = mine.map((r, i) => [{ text: `${r.title || r.lastPrompt?.slice(0, 24) || r.id.slice(0, 8)} · ${r.target.chatId > 0 ? '私聊' : `群 ${r.target.threadId ? `#${r.target.threadId}` : ''}`}`.slice(0, 60), data: `rl:${tok}:${i}` }]);
-    await this.d.tx.send(t, '<b>把哪個會話轉到這裡？</b>\n<i>同一個 CLI 行程，上下文不變；之後的回覆都會送到這裡。</i>', { buttons: rows });
+    const rows = mine.map((r, i) => [{ text: `${r.title || r.lastPrompt?.slice(0, 24) || r.id.slice(0, 8)} · ${r.target.chatId > 0 ? tr('chat.f.relay.private') : tr('chat.f.relay.group', { topic: r.target.threadId ? `#${r.target.threadId}` : '' })}`.slice(0, 60), data: `rl:${tok}:${i}` }]);
+    await this.d.tx.send(t, tr('chat.f.relay.pick'), { buttons: rows });
     return '';
   }
 
@@ -732,12 +738,12 @@ export class ChatFeatures {
     } catch (e: any) {
       return escapeHtml(e?.message || String(e));
     }
-    await this.d.tx.send(from, `<i>會話 <code>${rec.id.slice(0, 8)}</code> 已轉到別的聊天，之後的回覆不會出現在這裡。</i>`).catch(() => {});
-    return `✅ 已把會話 <code>${rec.id.slice(0, 8)}</code>${rec.title ? `「${escapeHtml(rec.title)}」` : ''}轉到這裡（同一個 CLI 行程，上下文不變）。`;
+    await this.d.tx.send(from, withTargetLocale(from, () => tr('chat.f.relay.movedAway', { id: rec.id.slice(0, 8) }))).catch(() => {});
+    return tr('chat.f.relay.done', { id: rec.id.slice(0, 8), title: rec.title ? tr('chat.f.relay.title', { title: escapeHtml(rec.title) }) : '' });
   }
 
   private async quoteCommand(t: Target & { bot: string }, arg: string, c: ChatCmdCtx): Promise<string> {
-    if (!this.d.history) return '沒有開啟訊息紀錄（history.enabled），無法引用其他話題。';
+    if (!this.d.history) return tr('chat.f.quote.noHistory');
     const botId = this.d.historyBot?.(t.bot) ?? t.bot;
     const events = await this.d.history.query({ bot: botId, chatId: t.chatId, limit: 1000 });
     const topics = new Map<number, { n: number; last: number; title: string }>();
@@ -751,16 +757,16 @@ export class ChatFeatures {
       topics.set(th, cur);
     }
     const list = [...topics.entries()].sort((a, b) => b[1].last - a[1].last).slice(0, 10);
-    if (!list.length) return '這個聊天沒有其他話題的紀錄可以引用。';
+    if (!list.length) return tr('chat.f.quote.none');
     const tok = this.picker({ target: t, items: list.map(([th]) => th), at: this.now(), extra: `${c.userId}\n${arg.trim()}` });
-    const rows = list.map(([th, v], i) => [{ text: `${th ? `#${th}` : '主聊天'} · ${v.title || '（無文字）'} · ${v.n} 則`.slice(0, 60), data: `qt:${tok}:${i}` }]);
-    await this.d.tx.send(t, `<b>引用哪個話題？</b>${arg.trim() ? `\n指示：${escapeHtml(arg.trim().slice(0, 200))}` : ''}\n<i>最近的訊息會當作素材交給這裡的會話。</i>`, { buttons: rows });
+    const rows = list.map(([th, v], i) => [{ text: tr('chat.f.quote.item', { topic: th ? `#${th}` : tr('chat.f.quote.main'), title: v.title || tr('chat.f.quote.noText'), n: v.n }).slice(0, 60), data: `qt:${tok}:${i}` }]);
+    await this.d.tx.send(t, tr('chat.f.quote.pick', { instr: arg.trim() ? tr('chat.f.quote.instr', { text: escapeHtml(arg.trim().slice(0, 200)) }) : '' }), { buttons: rows });
     return '';
   }
 
   private async deliverQuote(p: Picker<number>, idx: number, userId: number): Promise<string> {
     const th = p.items[idx];
-    if (th === undefined || !this.d.history) return '已失效';
+    if (th === undefined || !this.d.history) return tr('chat.f.expired');
     const t = p.target as Target & { bot: string };
     const botId = this.d.historyBot?.(t.bot) ?? t.bot;
     const events = await this.d.history.query({ bot: botId, chatId: t.chatId, threadId: th, limit: 80 });
@@ -768,86 +774,86 @@ export class ChatFeatures {
     let body = lines.join('\n');
     if (body.length > 20_000) body = '…\n' + body.slice(-20_000);
     const instr = (p.extra ?? '').split('\n').slice(1).join('\n').trim();
-    const text = `<tgmux_quote topic="${th || 'main'}" messages="${events.length}">\n${body}\n</tgmux_quote>\n${instr || '請閱讀上面引用的話題內容，摘要重點，之後的討論以它為參考素材。'}`;
+    const text = `<tgmux_quote topic="${th || 'main'}" messages="${events.length}">\n${body}\n</tgmux_quote>\n${instr || tr('chat.f.quote.defaultInstr')}`;
     void this.d.manager.onMessage({ target: t, text, fromId: userId }).catch((e) => warn('quote', e?.message));
-    return `已引用 ${events.length} 則訊息`;
+    return tr('chat.f.quote.done', { n: events.length });
   }
 
   // ---------------------------------------------------------------- rewind / idle compact / btw
 
   private claudeTmux(t: Target): SessionRec | string {
     const rec = this.d.manager.sessionOf(t);
-    if (!rec) return '這裡還沒有會話。';
-    if (this.d.manager.driverOf(rec) !== 'claude-tmux') return '這個指令只支援 tmux 模式的 Claude Code。';
+    if (!rec) return tr('chat.f.noSession');
+    if (this.d.manager.driverOf(rec) !== 'claude-tmux') return tr('chat.f.tmuxClaudeOnly');
     return rec;
   }
 
   private async rewind(t: Target & { bot: string }): Promise<string> {
     const rec = this.claudeTmux(t);
     if (typeof rec === 'string') return rec;
-    if (this.d.manager.isBusy(rec.id)) return '回合進行中，先 /stop 再 /rewind。';
+    if (this.d.manager.isBusy(rec.id)) return tr('chat.f.rewind.busy');
     await this.d.manager.sendRaw(rec.id, '/rewind');
     await new Promise((r) => setTimeout(r, 1200));
     await this.keysPanel(t);
     const screen = await this.d.manager.capture(rec.id, 25);
-    return screen.trim() ? `⏪ 已開啟 Claude 的 /rewind 選單，用上面的 ↑ ↓ Enter 選要回到哪一步：\n<pre>${escapeHtml(screen.trim().slice(-2500))}</pre>` : '⏪ 已開啟 Claude 的 /rewind 選單，用上面的 ↑ ↓ Enter 選要回到哪一步（/screenshot 看畫面）。';
+    return screen.trim() ? tr('chat.f.rewind.screen', { screen: escapeHtml(screen.trim().slice(-2500)) }) : tr('chat.f.rewind.noScreen');
   }
 
   private idleCompactCommand(t: Target & { bot: string }, arg: string): string {
     const rec = this.d.manager.sessionOf(t);
-    if (!rec) return '這裡還沒有會話。';
-    if (!isClaudeDriver(this.d.manager.driverOf(rec))) return '閒置自動壓縮只支援 Claude Code。';
+    if (!rec) return tr('chat.f.noSession');
+    if (!isClaudeDriver(this.d.manager.driverOf(rec))) return tr('chat.f.ic.claudeOnly');
     const a = arg.trim().toLowerCase();
     if (!a || a === 'status') {
       const m = this.idleCompact(rec);
-      return `閒置自動壓縮：${m ? `開（閒置 ${m} 分鐘、上下文 ≥ 100k 時送 /compact）` : '關'}\n用法：/idlecompact on | off | &lt;分鐘&gt;`;
+      return tr('chat.f.ic.status', { state: m ? tr('chat.f.ic.onStatus', { m }) : tr('chat.f.off') });
     }
     if (a === 'off') this.d.store.update(rec, { idleCompact: { on: false } });
     else if (a === 'on') this.d.store.update(rec, { idleCompact: { on: true, minutes: rec.idleCompact?.minutes } });
     else if (/^\d+$/.test(a) && Number(a) >= 5 && Number(a) <= 1440) this.d.store.update(rec, { idleCompact: { on: true, minutes: Number(a) } });
-    else return '用法：/idlecompact on | off | &lt;5-1440 分鐘&gt;';
+    else return tr('chat.f.ic.usage');
     const m = this.idleCompact(rec);
-    return `閒置自動壓縮：${m ? `開，閒置 ${m} 分鐘後（上下文 ≥ 100k 才壓縮，避免浪費）` : '關'}`;
+    return tr('chat.f.ic.set', { state: m ? tr('chat.f.ic.onSet', { m }) : tr('chat.f.off') });
   }
 
   private async btw(t: Target & { bot: string }, arg: string): Promise<string> {
     const rec = this.claudeTmux(t);
     if (typeof rec === 'string') return rec;
     const q = arg.trim();
-    if (!q) return '用法：/btw &lt;順便問的問題&gt;（Claude Code 原生 /btw：不打斷目前工作、不進入對話紀錄）';
+    if (!q) return tr('chat.f.btw.usage');
     await this.d.manager.sendRaw(rec.id, `/btw ${q.replace(/\s+/g, ' ')}`);
-    await this.d.tx.send(t, '💬 已順便問 Claude，約 15 秒後回報畫面上的回答…').catch(() => {});
+    await this.d.tx.send(t, tr('chat.f.btw.asked')).catch(() => {});
     setTimeout(() => {
       void (async () => {
         const screen = (await this.d.manager.capture(rec.id, 40)).trim();
-        await this.d.tx.send(t, screen ? `💬 <b>/btw</b>\n<pre>${escapeHtml(screen.slice(-3000))}</pre>\n<i>按 Esc（/keys）關掉 /btw 視窗。</i>` : '<i>/btw：沒擷取到畫面，用 /screenshot 看。</i>');
+        await this.d.tx.send(t, screen ? tr('chat.f.btw.screen', { screen: escapeHtml(screen.slice(-3000)) }) : tr('chat.f.btw.noScreen'));
       })().catch((e) => warn('btw', e?.message));
     }, 15_000).unref?.();
     return '';
   }
 
   private toggleChat(t: Target & { bot: string }, key: 'serial', arg: string, label: string, onText: string, offText: string): string {
-    if (t.chatId > 0) return '只能在群組裡設定。';
+    if (t.chatId > 0) return tr('chat.f.toggle.groupOnly');
     const a = arg.trim().toLowerCase();
     const cur = !!this.d.store.chatSettings(t.chatId, t.bot)[key];
-    if (!a || a === 'status') return `${label}：${cur ? '開' : '關'}\n${cur ? onText : offText}\n用法：/${key} on | off`;
-    if (a !== 'on' && a !== 'off') return `用法：/${key} on | off`;
+    if (!a || a === 'status') return tr('chat.f.toggle.status', { label, state: cur ? tr('chat.f.on') : tr('chat.f.off'), text: cur ? onText : offText, key });
+    if (a !== 'on' && a !== 'off') return tr('chat.f.toggle.usage', { key });
     this.d.store.setChatSettings(t.chatId, { [key]: a === 'on' || undefined }, t.bot);
-    return `${label}：${a === 'on' ? '開' : '關'}。${a === 'on' ? onText : offText}`;
+    return tr('chat.f.toggle.set', { label, state: a === 'on' ? tr('chat.f.on') : tr('chat.f.off'), text: a === 'on' ? onText : offText });
   }
 
   private autoClose(t: Target & { bot: string }, arg: string): string {
     const a = arg.trim().toLowerCase();
     const cur = this.d.store.chatSettings(t.chatId, t.bot).idleCloseMinutes;
-    if (!a || a === 'status') return `閒置自動關閉會話：${cur ? `閒置 ${cur} 分鐘` : '關'}\n用法：/autoclose &lt;分鐘&gt; | off（管理後台鎖定的會話不會被關）`;
+    if (!a || a === 'status') return tr('chat.f.ac.status', { state: cur ? tr('chat.f.ac.idle', { n: cur }) : tr('chat.f.off') });
     if (a === 'off') {
       this.d.store.setChatSettings(t.chatId, { idleCloseMinutes: undefined }, t.bot);
-      return '已關閉閒置自動關閉。';
+      return tr('chat.f.ac.off');
     }
     const n = Number(a);
-    if (!Number.isInteger(n) || n < 10 || n > 30 * 24 * 60) return '用法：/autoclose &lt;10-43200 分鐘&gt; | off';
+    if (!Number.isInteger(n) || n < 10 || n > 30 * 24 * 60) return tr('chat.f.ac.usage');
     this.d.store.setChatSettings(t.chatId, { idleCloseMinutes: n }, t.bot);
-    return `這裡的會話閒置 ${n} 分鐘後會自動關閉（紀錄保留，可 /resume）；管理後台鎖定的會話例外。`;
+    return tr('chat.f.ac.set', { n });
   }
 
   // ---------------------------------------------------------------- assistant mode
@@ -878,30 +884,30 @@ export class ChatFeatures {
   }
 
   private assistantCommand(t: Target & { bot: string }, arg: string, c: ChatCmdCtx): string {
-    if (!opt(this.cfg, t.bot, 'assistantMode')) return '這個 bot 沒有開啟助理模式（assistantMode）。';
+    if (!opt(this.cfg, t.bot, 'assistantMode')) return tr('chat.f.as.off');
     const [sub, who] = arg.trim().split(/\s+/);
     const owner = t.chatId > 0 ? t.chatId : this.d.store.chatSettings(t.chatId, t.bot).assistantOwner;
     if (!sub || sub === 'status') {
-      return `🤖 助理模式：每位主人一個獨立工作目錄，CLI 一律在檔案沙箱裡執行。\n主人：${owner ? `<code>${owner}</code>` : '（未設定：群組裡傳 /assistant claim 認領）'}${owner ? `\n目錄：<code>${escapeHtml(this.assistantDir(t.bot, t.chatId) ?? '')}</code>` : ''}`;
+      return tr('chat.f.as.status', { owner: owner ? `<code>${owner}</code>` : tr('chat.f.as.noOwner'), dir: owner ? tr('chat.f.as.dir', { dir: escapeHtml(this.assistantDir(t.bot, t.chatId) ?? '') }) : '' });
     }
     if (sub === 'claim') {
-      if (t.chatId > 0) return '私聊的主人就是你自己。';
-      if (owner && owner !== c.userId && !c.operator) return '這個群組已經有主人了。';
-      if (owner && owner !== c.userId && c.operator) return `這個群組的主人是 <code>${owner}</code>；管理者要改用 /assistant owner &lt;user id&gt;。`;
+      if (t.chatId > 0) return tr('chat.f.as.privateOwner');
+      if (owner && owner !== c.userId && !c.operator) return tr('chat.f.as.taken');
+      if (owner && owner !== c.userId && c.operator) return tr('chat.f.as.takenAdmin', { owner });
       this.d.store.setChatSettings(t.chatId, { assistantOwner: c.userId }, t.bot);
       audit('assistant.claim', { bot: t.bot, chatId: t.chatId, userId: c.userId });
-      return `✅ 你是這個群組的助理主人了，工作目錄：<code>${escapeHtml(this.assistantDir(t.bot, t.chatId) ?? '')}</code>`;
+      return tr('chat.f.as.claimed', { dir: escapeHtml(this.assistantDir(t.bot, t.chatId) ?? '') });
     }
     if (sub === 'owner') {
-      if (!c.operator) return '只有 allowedUsers 能指定主人。';
+      if (!c.operator) return tr('chat.f.as.operatorOnly');
       const uid = Number(who) || c.replyUser?.id;
-      if (!uid || t.chatId > 0) return '用法（群組）：/assistant owner &lt;user id&gt;（或回覆對方訊息）';
+      if (!uid || t.chatId > 0) return tr('chat.f.as.ownerUsage');
       this.d.store.setChatSettings(t.chatId, { assistantOwner: uid }, t.bot);
       this.d.store.clearChatCwd(t.chatId, t.bot);
       audit('assistant.owner', { bot: t.bot, chatId: t.chatId, userId: uid, by: c.userId });
-      return `✅ 主人已改為 <code>${uid}</code>；新會話用對方的工作目錄。`;
+      return tr('chat.f.as.ownerSet', { uid });
     }
-    return '用法：/assistant [status | claim | owner &lt;user id&gt;]';
+    return tr('chat.f.as.usage');
   }
 
   // ---------------------------------------------------------------- project (chat side)
@@ -911,30 +917,33 @@ export class ChatFeatures {
     const s = this.d.store.chatSettings(t.chatId, t.bot);
     const p = this.projects.get(t.chatId);
     if (!a || a === 'status') {
-      return `專案模式：${s.projectMode ? '開（我是本群的專案主控）' : '關'}${p ? `\n專案：<b>${escapeHtml(p.title)}</b>（${p.status === 'closed' ? '已完成' : '進行中'}，${p.tasks.length} 個子任務）` : ''}\n用法：/project enable | disable | status`;
+      return tr('chat.f.pj.status', {
+        state: s.projectMode ? tr('chat.f.pj.on') : tr('chat.f.off'),
+        project: p ? tr('chat.f.pj.project', { title: escapeHtml(p.title), state: p.status === 'closed' ? tr('chat.f.pj.closed') : tr('chat.f.pj.active'), n: p.tasks.length }) : '',
+      });
     }
     if (a === 'enable') {
-      if (t.chatId > 0) return '專案模式要在群組（最好是 Forum 群組）裡用。';
+      if (t.chatId > 0) return tr('chat.f.pj.groupOnly');
       this.d.store.setChatSettings(t.chatId, { projectMode: true }, t.bot);
-      return '✅ 已開啟專案模式：之後每輪我都會先看進度卡，用 tgmux project / dispatch 拆解、派工並更新置頂的進度卡。告訴我專案目標就能開始。';
+      return tr('chat.f.pj.enabled');
     }
     if (a === 'disable') {
       this.d.store.setChatSettings(t.chatId, { projectMode: undefined }, t.bot);
-      return '已關閉專案模式（進度卡保留）。';
+      return tr('chat.f.pj.disabled');
     }
     if (a === 'card') {
-      if (!p) return '這個群組還沒有專案。';
+      if (!p) return tr('chat.f.pj.none');
       void this.renderCard(p).catch((e) => warn('project card', e?.message));
       return '';
     }
-    return '用法：/project enable | disable | status | card';
+    return tr('chat.f.pj.usage');
   }
 
   /** Send or edit the project card (pinned once). */
   async renderCard(p: Project): Promise<void> {
     const bot = p.card?.bot ?? p.controller.bot;
     const target: Target = { chatId: p.chatId, bot };
-    const html = renderProject(p);
+    const html = withTargetLocale(target, () => renderProject(p));
     if (p.card) {
       try {
         await this.d.tx.edit(target, p.card.messageId, html);
@@ -972,12 +981,12 @@ export class ChatFeatures {
         p = this.projects.init(chatId, { title: String(req.title ?? ''), goal: String(req.goal ?? ''), phase: req.phase, focus: req.focus, controller: { bot, ...(rec.target.threadId ? { threadId: rec.target.threadId } : {}) } });
         this.d.store.setChatSettings(chatId, { projectMode: true }, bot);
       } else {
-        if (!p) throw new Error('這個聊天還沒有專案：先 tgmux project init --title <名> --goal <目標>');
+        if (!p) throw new Error(tr('chat.f.pj.noProject'));
         if (act === 'status') return { project: p };
         if (act === 'update') this.projects.update(p, upd);
         else if (act === 'close') this.projects.close(p, req.milestone);
         else if (act === 'resume') this.projects.resume(p, upd);
-        else throw new Error(`不認得的動作：${act}`);
+        else throw new Error(tr('chat.f.pj.unknownAction', { act }));
       }
       await this.renderCard(p!);
       audit(`project.${act}`, { bot, chatId, session: rec.id });
@@ -986,10 +995,10 @@ export class ChatFeatures {
     if (req.op === 'dispatch') {
       const p = this.projects.get(chatId);
       const to = String(req.bot ?? '');
-      if (!this.apis.has(to) && !(this.cfg.bots ?? []).some((b) => b.name === to)) throw new Error(`沒有這個 bot：${to}（tgmux bots 看名冊）`);
+      if (!this.apis.has(to) && !(this.cfg.bots ?? []).some((b) => b.name === to)) throw new Error(tr('chat.f.dispatch.noBot', { bot: to }));
       const title = String(req.title ?? '').trim().slice(0, 24);
       const task = String(req.task ?? '').trim();
-      if (!title || !task) throw new Error('用法：tgmux dispatch <bot> --title <標題> <任務說明>');
+      if (!title || !task) throw new Error(tr('chat.f.dispatch.usage'));
       let threadId: number | undefined;
       const a = this.apis.get(to);
       if (chatId < 0 && a) {
@@ -1003,31 +1012,33 @@ export class ChatFeatures {
       const t = p ? this.projects.addTask(p, { title, desc: task.slice(0, 500), bot: to, ...(threadId ? { threadId } : {}), status: 'in_progress' }) : undefined;
       if (p) await this.renderCard(p);
       const text = `${task}\n\n${p ? workerNote(title) : ''}`.trim();
-      void this.d.manager.onMessage({ target, text, auto: { notice: `📌 <b>子任務</b>：${escapeHtml(title)}（來自 ${escapeHtml(bot)}）` } }).catch((e) => warn('dispatch', e?.message));
+      void this.d.manager.onMessage({ target, text, auto: { notice: withTargetLocale(target, () => tr('chat.f.dispatch.notice', { title: escapeHtml(title), bot: escapeHtml(bot) })) } }).catch((e) => warn('dispatch', e?.message));
       audit('project.dispatch', { from: bot, to, chatId, threadId });
       return { dispatched: true, bot: to, threadId, task: t?.id };
     }
     if (req.op === 'report') {
       const p = this.projects.get(chatId);
       const status = (req.status ?? 'completed') as TaskStatus;
-      if (!TASK_STATUS[status]) throw new Error('--status 只能是 completed / blocked / failed / in_progress / pending');
+      if (!TASK_STATUS[status]) throw new Error(tr('chat.f.report.badStatus'));
       const text = String(req.text ?? '').trim();
-      if (!text) throw new Error('用法：tgmux report <結果摘要> [--status completed|blocked|failed|in_progress]');
+      if (!text) throw new Error(tr('chat.f.report.usage'));
       const task = p?.tasks.find((x) => x.bot === bot && (x.threadId ?? 0) === (rec.target.threadId ?? 0) && x.status !== 'completed') ?? p?.tasks.find((x) => x.bot === bot && (x.threadId ?? 0) === (rec.target.threadId ?? 0));
       if (p && task) {
         task.status = status;
         task.note = text.slice(0, 300);
         task.updatedAt = this.now();
-        if (status === 'blocked') p.blockers = [...p.blockers, `${task.title}：${text.slice(0, 150)}`].slice(-10);
+        if (status === 'blocked') p.blockers = [...p.blockers, tr('chat.f.report.blocker', { title: task.title, text: text.slice(0, 150) })].slice(-10);
         if (status === 'blocked' || status === 'failed') events.emit('session.requires_attention', { ...whereOf(rec, bot), reason: `task_${status}`, kind: 'project', message: `${task.title}: ${text.slice(0, 200)}` });
         this.projects.save(p);
         await this.renderCard(p);
       }
       const ctl: Target | undefined = p ? { chatId, ...(p.controller.threadId ? { threadId: p.controller.threadId } : {}), bot: p.controller.bot } : undefined;
       if (ctl && keyOf(ctl) !== keyOf(rec.target)) {
-        void this.d.manager
-          .onMessage({ target: ctl, text: `[子任務回報] ${bot}${task ? `「${task.title}」` : ''} 狀態：${TASK_STATUS[status]}\n${text}\n（已同步到進度卡；請判斷下一步並更新專案。）`, auto: { notice: `📨 <b>${escapeHtml(bot)} 回報</b>${task ? `：${escapeHtml(task.title)}` : ''}（${TASK_STATUS[status]}）` } })
-          .catch((e) => warn('report', e?.message));
+        const msg = withTargetLocale(ctl, () => ({
+          text: tr('chat.f.report.msg', { bot, task: task ? tr('chat.f.report.msgTask', { title: task.title }) : '', status: TASK_STATUS[status], text }),
+          notice: tr('chat.f.report.notice', { bot: escapeHtml(bot), task: task ? tr('chat.f.report.noticeTask', { title: escapeHtml(task.title) }) : '', status: TASK_STATUS[status] }),
+        }));
+        void this.d.manager.onMessage({ target: ctl, text: msg.text, auto: { notice: msg.notice } }).catch((e) => warn('report', e?.message));
       }
       audit('project.report', { bot, chatId, status });
       return { reported: true, task: task?.id, delivered: !!ctl };
@@ -1038,14 +1049,14 @@ export class ChatFeatures {
   // ---------------------------------------------------------------- dismiss, membership, topics
 
   private async dismiss(t: Target & { bot: string }, c: ChatCmdCtx): Promise<string> {
-    if (t.chatId > 0) return '私聊不能 /dismiss。';
+    if (t.chatId > 0) return tr('chat.f.dismiss.private');
     const a = this.apis.get(t.bot);
     let n = 0;
     for (const rec of this.d.store.listForChat(t.chatId, t.bot)) {
       if (rec.status === 'active' && (await this.d.manager.closeById(rec.id, '/dismiss').catch(() => false))) n++;
     }
     audit('chat.dismiss', { bot: t.bot, chatId: t.chatId, by: c.userId, closed: n });
-    await this.d.tx.send(t, `👋 已關閉 ${n} 個會話（紀錄保留），我先離開這個群組。`).catch(() => {});
+    await this.d.tx.send(t, tr('chat.f.dismiss.done', { n })).catch(() => {});
     if (a) await a.api.leaveChat(t.chatId).catch((e) => warn('leaveChat', e?.message));
     return '';
   }
@@ -1061,18 +1072,21 @@ export class ChatFeatures {
     const target: Target = { chatId: u.chatId, bot };
     if (opt(this.cfg, bot, 'autoStartOnGroupJoin') && u.operator) {
       await this.d.manager.command(target, 'new', '').catch((e) => warn('auto start', e?.message));
-      await this.d.tx.send(target, `👋 你好！我已經在 <code>${escapeHtml(this.d.manager.cwdFor(target))}</code> 開好會話，@ 我或回覆我的訊息就能開始。/help 看指令。`).catch(() => {});
+      await this.d.tx.send(target, withTargetLocale(target, () => tr('chat.f.join.autoStart', { dir: escapeHtml(this.d.manager.cwdFor(target)) }))).catch(() => {});
     }
     if (opt(this.cfg, bot, 'welcomeDm') !== false && u.operator) {
       const a = this.apis.get(bot);
       const mode = this.gate.mentionMode(bot, u.chatId).mode;
-      const tips = [
-        `👋 我已加入「${escapeHtml(u.title ?? String(u.chatId))}」。`,
-        `• 群組裡 ${mode === 'always' ? '@ 我或回覆我的訊息' : '直接說話'}就能叫我（/mention_mode 調整）。`,
-        a?.canReadAll === false ? '• 我開著隱私模式，只看得到 @ 和回覆；要免 @ 請在 @BotFather /setprivacy 關閉。' : '',
-        '• 讓群裡其他人也能找我：/grant（整群）或回覆某人的訊息傳 /grant。',
-        '• /oncall bind &lt;目錄&gt; 可把群組變成值班群。',
-      ].filter(Boolean);
+      // i18n: the tips go to the inviter's private chat with this bot.
+      const tips = withTargetLocale({ chatId: u.fromId, bot }, () =>
+        [
+          tr('chat.f.join.joined', { title: escapeHtml(u.title ?? String(u.chatId)) }),
+          tr('chat.f.join.call', { how: mode === 'always' ? tr('chat.f.join.callMention') : tr('chat.f.join.callDirect') }),
+          a?.canReadAll === false ? tr('chat.f.join.privacy') : '',
+          tr('chat.f.join.grant'),
+          tr('chat.f.join.oncall'),
+        ].filter(Boolean),
+      );
       await a?.api.sendMessage(u.fromId, tips.join('\n'), { parse_mode: 'HTML' }).catch(() => {});
     }
   }
@@ -1082,7 +1096,7 @@ export class ChatFeatures {
     if (!operator && !this.gate.talk(t.bot, t.chatId, fromId, false).ok) return;
     if (this.d.manager.sessionOf(t)) return;
     await this.d.manager.command(t, 'new', '').catch((e) => warn('topic auto start', e?.message));
-    await this.d.tx.send(t, `🧵 已為話題「${escapeHtml(name)}」開好會話，直接說需求就行。`).catch(() => {});
+    await this.d.tx.send(t, tr('chat.f.topic.started', { name: escapeHtml(name) })).catch(() => {});
   }
 
   // ---------------------------------------------------------------- callbacks
@@ -1118,12 +1132,12 @@ export class ChatFeatures {
       case 'ky': {
         const k = KEYS[key];
         const id = this.sessionsByPrefix.get(tok) ?? this.d.store.find(tok)?.id;
-        if (!k || !id) return { toast: '已失效' };
-        return { toast: (await this.d.manager.sendKeys(id, k.keys)) ? `已送出 ${k.label}` : 'CLI 沒有在執行' };
+        if (!k || !id) return { toast: tr('chat.f.expired') };
+        return { toast: (await this.d.manager.sendKeys(id, k.keys)) ? tr('chat.f.keys.sent', { key: k.label }) : tr('chat.f.keys.notRunning') };
       }
       case 'cb': {
         const b = (opt(this.cfg, c.bot, 'cardCommandButtons') ?? [])[Number(tok)];
-        if (!b || !c.chatId) return { toast: '已失效' };
+        if (!b || !c.chatId) return { toast: tr('chat.f.expired') };
         const target: Target = { chatId: c.chatId, ...(c.threadId ? { threadId: c.threadId } : {}), bot: c.bot };
         const line = String(b.command).trim();
         const m = line.match(/^\/([a-z_]+)\s*([\s\S]*)$/i);
@@ -1139,7 +1153,7 @@ export class ChatFeatures {
       }
     }
     const p = this.pickers.get(tok);
-    if (!p) return kind === 'md' || kind === 'ef' || kind === 'rp' || kind === 'rl' || kind === 'qt' ? { toast: '這個選單已失效，請重新叫出' } : undefined;
+    if (!p) return kind === 'md' || kind === 'ef' || kind === 'rp' || kind === 'rl' || kind === 'qt' ? { toast: tr('chat.f.menuExpired') } : undefined;
     const t = p.target as Target & { bot: string };
     switch (kind) {
       case 'md':
@@ -1150,7 +1164,7 @@ export class ChatFeatures {
         this.pickers.delete(tok);
         const out = await this.applyModel(t, which, v);
         await this.d.tx.send(t, out).catch(() => {});
-        return { toast: v === 'default' ? '恢復預設' : v };
+        return { toast: v === 'default' ? tr('chat.f.model.resetToast') : v };
       }
       case 'rp': {
         const list = p.items as RepoEntry[];
@@ -1164,22 +1178,22 @@ export class ChatFeatures {
         if (!r) return { toast: '' };
         this.pickers.delete(tok);
         const out = await this.openRepo(t, r.path, !!p.wt);
-        if (c.messageId) await this.d.tx.edit(t, c.messageId, `📦 <code>${escapeHtml(r.name)}</code>${p.wt ? '（worktree）' : ''}`).catch(() => {});
+        if (c.messageId) await this.d.tx.edit(t, c.messageId, tr('chat.f.repo.picked', { name: escapeHtml(r.name), wt: p.wt ? tr('chat.f.repo.pickedWt') : '' })).catch(() => {});
         await this.d.tx.send(t, out).catch(() => {});
         return { toast: r.name };
       }
       case 'rl': {
         const id = (p.items as string[])[Number(key)];
         const rec = id ? this.d.store.get(id) : undefined;
-        if (!rec || rec.status !== 'active') return { toast: '這個會話已關閉' };
-        if (rec.ownerId !== c.userId && rec.callerId !== c.userId && !isAdmin(this.cfg, c.userId, t.bot)) return { toast: '只能轉你自己的會話' };
+        if (!rec || rec.status !== 'active') return { toast: tr('chat.f.relay.closed') };
+        if (rec.ownerId !== c.userId && rec.callerId !== c.userId && !isAdmin(this.cfg, c.userId, t.bot)) return { toast: tr('chat.f.relay.ownOnly') };
         this.pickers.delete(tok);
         await this.d.tx.send(t, await this.doRelay(rec, t)).catch(() => {});
-        return { toast: '已轉過來' };
+        return { toast: tr('chat.f.relay.moved') };
       }
       case 'qt': {
         const by = Number((p.extra ?? '').split('\n')[0]);
-        if (by && by !== c.userId && !c.operator) return { toast: '只有叫出選單的人能選' };
+        if (by && by !== c.userId && !c.operator) return { toast: tr('chat.f.quote.pickerOnly') };
         this.pickers.delete(tok);
         return { toast: await this.deliverQuote(p as Picker<number>, Number(key), c.userId) };
       }

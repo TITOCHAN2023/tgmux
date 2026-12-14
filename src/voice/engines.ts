@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execTool, toWav16k, which, type Exec } from './encode.js';
+import { t } from '../i18n/index.js';
 
 /**
  * Pluggable speech engines.
@@ -55,23 +56,23 @@ function trimUrl(u: string): string {
 
 async function withTimeout<T>(p: (signal: AbortSignal) => Promise<T>, ms: number, what: string): Promise<T> {
   const ac = new AbortController();
-  const t = setTimeout(() => ac.abort(), ms);
+  const timer = setTimeout(() => ac.abort(), ms);
   try {
     return await p(ac.signal);
   } catch (e: any) {
-    if (ac.signal.aborted) throw new Error(`${what} 逾時（${Math.round(ms / 1000)} 秒）`);
+    if (ac.signal.aborted) throw new Error(t('core.voice.timeout', { what, s: Math.round(ms / 1000) }));
     throw e;
   } finally {
-    clearTimeout(t);
+    clearTimeout(timer);
   }
 }
 
 export function asrReady(c: AsrConfig | undefined): string | undefined {
-  if (!c?.enabled) return '未設定語音識別（tgmux voice asr …）';
+  if (!c?.enabled) return t('core.voice.asrNotSet');
   const e = c.engine ?? 'openai';
-  if (e === 'openai' && (!c.baseUrl || !c.model)) return 'voice.asr 需要 baseUrl 與 model';
-  if (e === 'whisper-cpp' && !c.whisperCpp?.model) return 'voice.asr.whisperCpp.model 未設定';
-  if (e === 'command' && !c.command?.length) return 'voice.asr.command 未設定';
+  if (e === 'openai' && (!c.baseUrl || !c.model)) return t('core.voice.asrNeedsModel');
+  if (e === 'whisper-cpp' && !c.whisperCpp?.model) return t('core.voice.whisperModelNotSet');
+  if (e === 'command' && !c.command?.length) return t('core.voice.asrCommandNotSet');
   return undefined;
 }
 
@@ -91,9 +92,9 @@ export async function transcribe(file: string, c: AsrConfig, d: EngineDeps): Pro
       if (c.language) form.append('language', c.language);
       form.append('response_format', 'json');
       const f = d.fetch ?? fetch;
-      const res = await withTimeout((signal) => f(`${trimUrl(c.baseUrl!)}/audio/transcriptions`, { method: 'POST', body: form, headers: key ? { authorization: `Bearer ${key}` } : {}, signal, redirect: 'error' }), timeoutMs, '語音識別');
+      const res = await withTimeout((signal) => f(`${trimUrl(c.baseUrl!)}/audio/transcriptions`, { method: 'POST', body: form, headers: key ? { authorization: `Bearer ${key}` } : {}, signal, redirect: 'error' }), timeoutMs, t('core.voice.asr'));
       const body = await res.text();
-      if (!res.ok) throw new Error(`語音識別服務回應 HTTP ${res.status}：${body.slice(0, 200)}`);
+      if (!res.ok) throw new Error(t('core.voice.asrHttp', { status: res.status, body: body.slice(0, 200) }));
       try {
         return String(JSON.parse(body).text ?? '').trim();
       } catch {
@@ -103,7 +104,7 @@ export async function transcribe(file: string, c: AsrConfig, d: EngineDeps): Pro
     const wav = path.join(tmp, 'in.wav');
     if (engine === 'whisper-cpp') {
       const bin = c.whisperCpp?.bin ?? which('whisper-cli') ?? which('whisper-cpp') ?? which('whisper');
-      if (!bin) throw new Error('找不到 whisper.cpp（whisper-cli）');
+      if (!bin) throw new Error(t('core.voice.noWhisper'));
       await toWav16k(file, wav, exec);
       const r = await exec(bin, ['-m', c.whisperCpp!.model, '-f', wav, '-nt', '-np', ...(c.language ? ['-l', c.language] : [])], { timeoutMs });
       return r.stdout.replace(/\s+/g, ' ').trim();
@@ -119,13 +120,13 @@ export async function transcribe(file: string, c: AsrConfig, d: EngineDeps): Pro
 }
 
 export function ttsReady(c: TtsConfig | undefined): string | undefined {
-  if (!c?.engine) return '未設定語音引擎（tgmux voice tts …）';
-  if (c.engine === 'openai' && !c.openai?.baseUrl) return 'voice.openai.baseUrl 未設定';
-  if (c.engine === 'piper' && !c.piper?.model) return 'voice.piper.model 未設定';
-  if (c.engine === 'command' && !c.command?.length) return 'voice.command 未設定';
-  if (c.engine === 'edge-tts' && !which('edge-tts')) return '找不到 edge-tts（pip install edge-tts）';
-  if (c.engine === 'espeak' && !which('espeak-ng') && !which('espeak')) return '找不到 espeak-ng';
-  if (c.engine === 'piper' && !which(c.piper!.bin ?? 'piper')) return '找不到 piper';
+  if (!c?.engine) return t('core.voice.ttsNotSet');
+  if (c.engine === 'openai' && !c.openai?.baseUrl) return t('core.voice.openaiUrlNotSet');
+  if (c.engine === 'piper' && !c.piper?.model) return t('core.voice.piperModelNotSet');
+  if (c.engine === 'command' && !c.command?.length) return t('core.voice.commandNotSet');
+  if (c.engine === 'edge-tts' && !which('edge-tts')) return t('core.voice.noEdgeTts');
+  if (c.engine === 'espeak' && !which('espeak-ng') && !which('espeak')) return t('core.voice.noEspeak');
+  if (c.engine === 'piper' && !which(c.piper!.bin ?? 'piper')) return t('core.voice.noPiper');
   return undefined;
 }
 
@@ -151,11 +152,11 @@ export async function synthesize(text: string, c: TtsConfig, dir: string, d: Eng
             redirect: 'error',
           }),
         timeoutMs,
-        '語音合成',
+        t('core.voice.tts'),
       );
-      if (!res.ok) throw new Error(`語音合成服務回應 HTTP ${res.status}：${(await res.text()).slice(0, 200)}`);
+      if (!res.ok) throw new Error(t('core.voice.ttsHttp', { status: res.status, body: (await res.text()).slice(0, 200) }));
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length < 64 || buf.length > 25 * 1024 * 1024) throw new Error(`語音合成回傳的資料大小不對（${buf.length} bytes）`);
+      if (buf.length < 64 || buf.length > 25 * 1024 * 1024) throw new Error(t('core.voice.ttsBadSize', { n: buf.length }));
       const out = path.join(dir, 'tts.mp3');
       fs.writeFileSync(out, buf, { mode: 0o600 });
       return out;
@@ -180,7 +181,7 @@ export async function synthesize(text: string, c: TtsConfig, dir: string, d: Eng
       const out = path.join(dir, 'tts.audio');
       const argv = fill(c.command!, { text, out, voice: c.speaker ?? '' });
       await exec(argv[0], argv.slice(1), { timeoutMs });
-      if (!fs.existsSync(out)) throw new Error('TTS 指令沒有寫出 {out}');
+      if (!fs.existsSync(out)) throw new Error(t('core.voice.ttsNoOut'));
       return out;
     }
   }
@@ -202,5 +203,5 @@ export function speakable(text: string, n = 5): string {
 }
 
 export function summaryPrompt(text: string): string {
-  return `把下面這則 AI 回覆壓成不超過 5 句、適合朗讀的口語摘要，只講結論。不要包含程式碼、指令、檔案路徑、網址或表格。用回覆本身的語言（中文用繁體）。只輸出摘要本身：\n\n${text.slice(0, 6000)}`;
+  return t('core.voice.summaryPrompt', { text: text.slice(0, 6000) });
 }

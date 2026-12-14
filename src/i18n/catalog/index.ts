@@ -12,8 +12,9 @@ import * as dashboard from './dashboard.js';
 import * as i18n from './i18n.js';
 import * as integrations from './integrations.js';
 import * as prompts from './prompts.js';
+import * as workflow from './workflow.js';
 
-export const AREAS = { automation, chat, cli, core, dashboard, i18n, integrations, prompts };
+export const AREAS = { automation, chat, cli, core, dashboard, i18n, integrations, prompts, workflow };
 
 export const zhTW = {
   ...automation.zhTW,
@@ -24,6 +25,7 @@ export const zhTW = {
   ...i18n.zhTW,
   ...integrations.zhTW,
   ...prompts.zhTW,
+  ...workflow.zhTW,
 };
 
 export type MessageKey = keyof typeof zhTW;
@@ -37,4 +39,5 @@ export const en: Record<MessageKey, string> = {
   ...i18n.en,
   ...integrations.en,
   ...prompts.en,
+  ...workflow.en,
 };

@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureHome, paths } from './config.js';
 import { isAlive } from './probe.js';
 import { callIpc } from './ipc.js';
+import { t } from './i18n/index.js';
 
 const DIST = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(DIST, '..');
@@ -210,7 +211,7 @@ export async function startDaemon(): Promise<number> {
   } catch {}
   const running = daemonPid();
   if (running) {
-    console.log(`tgmux 已在執行（pid ${running}）`);
+    console.log(t('cli.service.alreadyRunning', { pid: running }));
     return 0;
   }
   rotateLog();
@@ -219,30 +220,30 @@ export async function startDaemon(): Promise<number> {
   if (managedBySystemd()) {
     const r = systemctl('start', unitName());
     if (r.status !== 0) {
-      console.error(`systemctl --user start ${unitName()} 失敗：${(r.stderr || '').trim()}`);
+      console.error(t('cli.service.systemctlFailed', { cmd: `start ${unitName()}`, error: (r.stderr || '').trim() }));
       return 1;
     }
-    console.log(`已透過 systemd 啟動（${unitName()}）`);
+    console.log(t('cli.service.startedSystemd', { unit: unitName() }));
   } else {
     const fd = fs.openSync(logFile(), 'a', 0o600);
     const child = spawn(process.execPath, [CLI_JS, 'start'], { detached: true, stdio: ['ignore', fd, fd], cwd: ROOT, env: process.env });
     fs.closeSync(fd);
     childPid = child.pid;
     child.unref();
-    console.log(`已在背景啟動（pid ${childPid}），日誌：${logFile()}`);
+    console.log(t('cli.service.startedBackground', { pid: childPid, log: logFile() }));
   }
   const res = await waitReady(offset, childPid);
   if (res === 'ready') {
-    console.log('✓ 已連上 Telegram');
+    console.log(t('cli.service.connected'));
     return 0;
   }
   if (res === 'died') {
-    console.error('✗ daemon 啟動失敗，最後的日誌：');
+    console.error(t('cli.service.startFailed'));
     console.error(tailText(readFrom(offset), 20));
-    console.error('可以執行 tgmux doctor 檢查設定。');
+    console.error(t('cli.service.runDoctor'));
     return 1;
   }
-  console.log('仍在啟動中，請用 tgmux logs -f 查看進度。');
+  console.log(t('cli.service.stillStarting'));
   return 0;
 }
 
@@ -267,14 +268,14 @@ export async function waitIdle(o: { force?: boolean; waitMs?: number; pollMs?: n
   const waitMs = o.waitMs ?? 60_000;
   let rows = await busy();
   if (!rows?.length) return true;
-  out(`有 ${rows.length} 個會話正在執行回合（${rows.map((r) => `${r.id.slice(0, 8)} ${r.agent}`).join('、')}），最多等 ${Math.round(waitMs / 1000)} 秒讓它們結束（--force 不等）…`);
+  out(t('cli.service.waitBusy', { n: rows.length, list: rows.map((r) => `${r.id.slice(0, 8)} ${r.agent}`).join(t('cli.doctor.listSep')), seconds: Math.round(waitMs / 1000) }));
   const until = Date.now() + waitMs;
   while (Date.now() < until) {
     await sleep(o.pollMs ?? 2000);
     rows = await busy();
     if (!rows?.length) return true;
   }
-  out(`仍有 ${rows.length} 個會話在執行，照樣繼續（tmux 會話的回合會在重啟後接續）。`);
+  out(t('cli.service.busyContinue', { n: rows.length }));
   return false;
 }
 
@@ -284,20 +285,20 @@ export async function stopDaemon(opts: { keepMarker?: boolean; force?: boolean }
   if (!opts.keepMarker) fs.writeFileSync(stopMarker(), new Date().toISOString() + '\n', { mode: 0o600 });
   if (fs.existsSync(unitPath()) && systemdUserAvailable() && systemdState() === 'active') {
     const r = systemctl('stop', unitName());
-    if (r.status !== 0) console.error(`systemctl --user stop 失敗：${(r.stderr || '').trim()}`);
+    if (r.status !== 0) console.error(t('cli.service.systemctlFailed', { cmd: 'stop', error: (r.stderr || '').trim() }));
   }
   const pid = daemonPid();
   if (!pid) {
     try {
       fs.unlinkSync(paths.pid);
     } catch {}
-    console.log('tgmux 沒有在執行');
+    console.log(t('cli.service.notRunning'));
     return 0;
   }
   process.kill(pid, 'SIGTERM');
   for (let i = 0; i < 50 && isAlive(pid); i++) await sleep(300);
   if (isAlive(pid)) {
-    console.error(`pid ${pid} 15 秒內沒有結束，改送 SIGKILL`);
+    console.error(t('cli.service.sigkill', { pid }));
     try {
       process.kill(pid, 'SIGKILL');
     } catch {}
@@ -305,7 +306,7 @@ export async function stopDaemon(opts: { keepMarker?: boolean; force?: boolean }
   try {
     if (Number(fs.readFileSync(paths.pid, 'utf8')) === pid) fs.unlinkSync(paths.pid);
   } catch {}
-  console.log(`已停止（pid ${pid}）`);
+  console.log(t('cli.service.stopped', { pid }));
   return 0;
 }
 
@@ -318,28 +319,28 @@ export async function restartDaemon(opts: { force?: boolean } = {}): Promise<num
 export function printDaemonStatus(): boolean {
   const pid = daemonPid();
   if (pid) {
-    let since = '';
+    let since: string | undefined;
     try {
-      since = `，啟動於 ${fs.statSync(paths.pid).mtime.toLocaleString()}`;
+      since = fs.statSync(paths.pid).mtime.toLocaleString();
     } catch {}
-    console.log(`daemon：執行中（pid ${pid}${since}）`);
+    console.log(since ? t('cli.service.statusRunningSince', { pid, since }) : t('cli.service.statusRunning', { pid }));
   } else {
-    console.log(`daemon：未執行${fs.existsSync(stopMarker()) ? '（已用 tgmux stop 停止，cron 不會自動拉起）' : ''}`);
+    console.log(fs.existsSync(stopMarker()) ? t('cli.service.statusStoppedByUser') : t('cli.service.statusStopped'));
   }
-  console.log(`保活：${keepAliveDescription()}`);
-  console.log(`日誌：${logFile()}`);
+  console.log(t('cli.service.statusKeepAlive', { desc: keepAliveDescription() }));
+  console.log(t('cli.service.statusLog', { log: logFile() }));
   return !!pid;
 }
 
 export function keepAliveDescription(): string {
   if (fs.existsSync(unitPath())) {
     const sd = systemdUserAvailable();
-    if (!sd) return `systemd unit ${unitPath()}（但目前無法連到 systemd --user）`;
+    if (!sd) return t('cli.service.kaSystemdUnreachable', { unit: unitPath() });
     const enabled = (systemctl('is-enabled', unitName()).stdout || '').trim();
-    return `systemd --user ${unitName()}（${enabled || 'unknown'}，${systemdState()}）`;
+    return t('cli.service.kaSystemd', { unit: unitName(), enabled: enabled || 'unknown', state: systemdState() });
   }
-  if (cronInstalled()) return 'crontab 每 5 分鐘執行 scripts/run.sh';
-  return '未安裝（tgmux service install）';
+  if (cronInstalled()) return t('cli.doctor.keepAliveCron');
+  return t('cli.service.kaNone');
 }
 
 // ---------------------------------------------------------------- logs
@@ -347,7 +348,7 @@ export function keepAliveDescription(): string {
 export async function showLogs(n = 50, follow = false): Promise<number> {
   const file = logFile();
   if (!fs.existsSync(file)) {
-    console.error(`還沒有日誌：${file}`);
+    console.error(t('cli.service.noLog', { file }));
     if (!follow) return 1;
   }
   const size = logSize();
@@ -394,17 +395,17 @@ export function serviceInstall(o: InstallOpts = {}): number {
     }
     fs.mkdirSync(path.dirname(unitPath()), { recursive: true });
     fs.writeFileSync(unitPath(), unit, { mode: 0o644 });
-    console.log(`已寫入 ${unitPath()}`);
+    console.log(t('cli.service.wrote', { file: unitPath() }));
     for (const args of [['daemon-reload'], ['enable', unitName()]]) {
       const r = systemctl(...args);
       if (r.status !== 0) {
-        console.error(`systemctl --user ${args.join(' ')} 失敗：${(r.stderr || '').trim()}`);
+        console.error(t('cli.service.systemctlFailed', { cmd: args.join(' '), error: (r.stderr || '').trim() }));
         return 1;
       }
     }
-    console.log(`✓ 已啟用 ${unitName()}（登入後自動啟動，當掉會自動重啟）`);
-    console.log('提示：伺服器登出後也要繼續跑的話，執行一次 sudo loginctl enable-linger $USER');
-    console.log(daemonPid() ? '目前的 daemon 不是由 systemd 啟動，執行 tgmux restart 交給 systemd 管理。' : '執行 tgmux start 啟動。');
+    console.log(t('cli.service.enabled', { unit: unitName() }));
+    console.log(t('cli.service.lingerTip'));
+    console.log(daemonPid() ? t('cli.service.handOverToSystemd') : t('cli.service.runStart'));
     return 0;
   }
   const line = cronLine({ home: paths.home, node: process.execPath, runSh: RUN_SH, sock });
@@ -414,15 +415,15 @@ export function serviceInstall(o: InstallOpts = {}): number {
   }
   const existing = readCrontab();
   if (existing === undefined) {
-    console.error('找不到 crontab 指令，也沒有 systemd --user，無法安裝保活。可以自行用 scripts/run.sh 搭配其他排程工具。');
+    console.error(t('cli.service.noCron'));
     return 1;
   }
   if (!writeCrontab(cronWith(existing, line, cronMarker()))) {
-    console.error('寫入 crontab 失敗');
+    console.error(t('cli.service.crontabWriteFailed'));
     return 1;
   }
-  console.log('✓ 已加入 crontab：每 5 分鐘檢查一次，沒在跑就用 scripts/run.sh 拉起');
-  console.log(`cron 的環境很精簡：PATH（node、claude 等）和 HTTPS_PROXY 請寫在 ${path.join(paths.home, 'env')}（KEY=VALUE，每行一個）`);
+  console.log(t('cli.service.cronAdded'));
+  console.log(t('cli.service.cronEnv', { file: path.join(paths.home, 'env') }));
   return 0;
 }
 
@@ -430,24 +431,24 @@ export function serviceUninstall(o: { dryRun?: boolean } = {}): number {
   let did = false;
   if (fs.existsSync(unitPath())) {
     did = true;
-    if (o.dryRun) console.log(`會移除 ${unitPath()}`);
+    if (o.dryRun) console.log(t('cli.service.wouldRemove', { file: unitPath() }));
     else {
       if (systemdUserAvailable()) systemctl('disable', '--now', unitName());
       fs.unlinkSync(unitPath());
       if (systemdUserAvailable()) systemctl('daemon-reload');
-      console.log(`已移除 ${unitPath()}（daemon 也一併停止）`);
+      console.log(t('cli.service.removedUnit', { file: unitPath() }));
     }
   }
   const existing = readCrontab();
   if (existing && existing.split('\n').some((l) => l.trimEnd().endsWith(cronMarker()))) {
     did = true;
-    if (o.dryRun) console.log('會從 crontab 移除 tgmux 那一行');
-    else if (writeCrontab(cronWithout(existing, cronMarker()))) console.log('已從 crontab 移除');
+    if (o.dryRun) console.log(t('cli.service.wouldRemoveCron'));
+    else if (writeCrontab(cronWithout(existing, cronMarker()))) console.log(t('cli.service.removedCron'));
     else {
-      console.error('寫入 crontab 失敗');
+      console.error(t('cli.service.crontabWriteFailed'));
       return 1;
     }
   }
-  if (!did) console.log('沒有安裝保活服務');
+  if (!did) console.log(t('cli.service.nothingInstalled'));
   return 0;
 }

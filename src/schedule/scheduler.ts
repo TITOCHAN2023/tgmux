@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { audit } from '../audit.js';
+import { t } from '../i18n/index.js';
+import { withTargetLocale } from '../i18n/resolve.js';
 import { log, warn } from '../log.js';
 import { readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
 import { botOf, type Target } from '../store.js';
@@ -280,7 +282,7 @@ export class Scheduler {
         // The daemon stopped while delivering: never re-fire a regular slot; until-done retries soon.
         s.runningSince = undefined;
         s.lastResult = 'error';
-        s.lastError = 'daemon 重啟，執行被中斷';
+        s.lastError = t('automation.schedule.err.interruptedByRestart');
         s.ledger.failures++;
         s.ledger.consecutiveFailures++;
         if (s.untilDone && s.state === 'active' && s.rule.kind === 'once') s.nextRun = Math.min(s.nextRun ?? Infinity, now + 60e3);
@@ -367,10 +369,7 @@ export class Scheduler {
     const limit = s.notifyAfter ?? DEFAULT_NOTIFY_AFTER;
     if (limit > 0 && s.ledger.consecutiveFailures >= limit && !s.notifiedStreak && this.o.notify) {
       s.notifiedStreak = true;
-      const label = s.name ? `「${s.name}」` : '';
-      const text =
-        `⚠️ 定時任務 ${s.id}${label} 已連續失敗 ${s.ledger.consecutiveFailures} 次。\n最近的錯誤：${s.lastError}\n` +
-        `查看紀錄：/schedule runs ${s.id}　暫停：/schedule pause ${s.id}`;
+      const text = t('automation.schedule.notify.failures', { id: s.id, label: nameLabel(s.name), n: s.ledger.consecutiveFailures, error: s.lastError });
       void this.o.notify(s, text).catch((e) => warn(`schedule ${s.id}: notify failed`, e?.message || e));
     }
   }
@@ -382,8 +381,13 @@ export class Scheduler {
     s.notifiedStreak = undefined;
   }
 
+  /** Fire in the task chat's locale (timers run outside any Telegram update). */
+  private fire(s: Schedule, slot: number, o: { late?: boolean; final?: boolean; manual?: boolean; trigger?: RunTrigger; extra?: string }): Promise<void> {
+    return withTargetLocale(s.target, () => this.fireNow(s, slot, o));
+  }
+
   /** Persist the advance first, then check calendar and precondition, then deliver. */
-  private async fire(s: Schedule, slot: number, o: { late?: boolean; final?: boolean; manual?: boolean; trigger?: RunTrigger; extra?: string }): Promise<void> {
+  private async fireNow(s: Schedule, slot: number, o: { late?: boolean; final?: boolean; manual?: boolean; trigger?: RunTrigger; extra?: string }): Promise<void> {
     const now = this.now();
     const trigger: RunTrigger = o.trigger ?? (o.manual ? 'manual' : o.late ? 'catchup' : 'schedule');
     if (!o.manual) {
@@ -406,7 +410,7 @@ export class Scheduler {
       }
       if (!day.workday) {
         s.ledger.skipped = (s.ledger.skipped ?? 0) + 1;
-        this.runs.finish(this.runs.start(s.id, { ...runBase, status: 'running' }), 'skipped', { reason: `${day.date} 不是工作日（${day.reason}）` }, now);
+        this.runs.finish(this.runs.start(s.id, { ...runBase, status: 'running' }), 'skipped', { reason: t('automation.schedule.err.notWorkday', { date: day.date, reason: day.reason }) }, now);
         log(`schedule ${s.id}: ${day.date} is not a working day, skipped`);
         return this.save();
       }
@@ -421,7 +425,7 @@ export class Scheduler {
     if (s.precondition) {
       let r: PreconditionResult;
       try {
-        if (!this.o.precondition) throw new Error('這個 daemon 沒有啟用前置條件');
+        if (!this.o.precondition) throw new Error(t('automation.schedule.err.noPrecondition'));
         r = await this.o.precondition(s);
       } catch (e: any) {
         r = { pass: false, code: null, timedOut: false, error: String(e?.message || e), output: '', durationMs: 0 };
@@ -430,19 +434,19 @@ export class Scheduler {
       if (!r.pass) {
         s.runningSince = undefined;
         if (r.error || r.timedOut) {
-          const why = r.timedOut ? `前置條件逾時（${formatDuration(s.precondition.timeoutMs ?? DEFAULT_IF_TIMEOUT_MS)}）` : `前置條件無法執行：${r.error}`;
+          const why = r.timedOut ? t('automation.schedule.err.ifTimeout', { d: formatDuration(s.precondition.timeoutMs ?? DEFAULT_IF_TIMEOUT_MS) }) : t('automation.schedule.err.ifError', { error: r.error });
           this.runs.finish(run, 'error', { reason: why, precondition: pre }, this.now());
           this.failed(s, why);
         } else {
           s.ledger.skipped = (s.ledger.skipped ?? 0) + 1;
-          this.runs.finish(run, 'skipped', { reason: `前置條件未通過（exit ${r.code}）`, precondition: pre }, this.now());
+          this.runs.finish(run, 'skipped', { reason: t('automation.schedule.err.ifFailed', { code: r.code }), precondition: pre }, this.now());
           log(`schedule ${s.id}: precondition exit ${r.code}, skipped`);
         }
         return this.save();
       }
       this.runs.update(run, { precondition: { ...pre, ...(r.extra ? { fd3: r.extra.length } : {}) } });
       // FD 3 of the precondition is appended to the prompt (once, shared by every target).
-      if (r.extra?.trim()) preExtra = `[前置條件補充資訊（FD 3）]\n${r.extra.trim()}`;
+      if (r.extra?.trim()) preExtra = t('automation.schedule.prompt.fd3', { extra: r.extra.trim() });
     }
 
     s.ledger.runs++;
@@ -498,7 +502,7 @@ export class Scheduler {
     const bot = botOf(s.target);
     let targets: Target[];
     if (s.dm) {
-      if (!id.userId) throw new ScheduleError(`私訊投遞需要執行身分${id.lost ? `（${id.lost}）` : ''}；請用 /schedule claim ${s.id} 認領`);
+      if (!id.userId) throw new ScheduleError(id.lost ? t('automation.schedule.err.dmLostIdentity', { lost: id.lost, id: s.id }) : t('automation.schedule.err.dmNoIdentity', { id: s.id }));
       targets = [{ chatId: id.userId, bot }];
     } else targets = [s.target, ...(s.alsoTo ?? []).map((t) => ({ ...t, bot }))];
     const ok: DeliverResult[] = [];
@@ -530,16 +534,16 @@ export class Scheduler {
         ok.push((await this.o.deliver(s, one)) || { target });
       } catch (e: any) {
         if (targets.length === 1) throw e;
-        errors.push(`${target.chatId}：${String(e?.message || e).slice(0, 100)}`);
+        errors.push(t('automation.schedule.err.targetFailed', { chatId: target.chatId, error: String(e?.message || e).slice(0, 100) }));
       }
     }
-    if (!ok.length) throw new Error(`所有目標都失敗：${errors.join('；')}`);
+    if (!ok.length) throw new Error(t('automation.schedule.err.allTargetsFailed', { errors: errors.join(t('automation.schedule.sep')) }));
     const first = ok[0];
     const dones = ok.map((r) => r.done).filter((d): d is Promise<TurnEnd> => !!d);
-    const notes = [first.note, ok.length > 1 ? `共 ${ok.length} 個聊天室` : '', errors.length ? `${errors.length} 個目標失敗：${errors.join('；')}` : ''].filter(Boolean);
+    const notes = [first.note, ok.length > 1 ? t('automation.schedule.note.chats', { n: ok.length }) : '', errors.length ? t('automation.schedule.note.someFailed', { n: errors.length, errors: errors.join(t('automation.schedule.sep')) }) : ''].filter(Boolean);
     return {
       ...first,
-      ...(notes.length ? { note: notes.join('；') } : {}),
+      ...(notes.length ? { note: notes.join(t('automation.schedule.sep')) } : {}),
       ...(dones.length
         ? { done: Promise.all(dones.map((d) => d.catch(() => 'error' as const))).then((st) => (st.includes('error') ? 'error' : st.includes('interrupted') ? 'interrupted' : 'done')) }
         : {}),
@@ -552,14 +556,14 @@ export class Scheduler {
     if (!this.o.claimNotice || (s.claimNoticeAt && now - s.claimNoticeAt < DAY)) return;
     s.claimNoticeAt = now;
     this.save();
-    const text = `🔑 定時任務 ${s.id}${s.name ? `「${s.name}」` : ''} 的執行身分已失效（${why}）。\n這次沒有身分執行（私訊呼叫者、用量歸屬等功能不可用）。請有權限的人認領：/schedule claim ${s.id}`;
+    const text = t('automation.schedule.notify.claim', { id: s.id, label: nameLabel(s.name), why });
     void this.o.claimNotice(s, text).catch((e) => warn(`schedule ${s.id}: claim notice failed`, e?.message || e));
   }
 
   /** Take over the run identity. Permission checks are the caller's (commands.ts). */
   claim(ref: string, userId: number): Schedule {
     const s = this.resolve(ref);
-    if (s.state !== 'active') throw new ScheduleError(`任務已結束（${STATE_LABEL[s.state]}）`);
+    if (s.state !== 'active') throw new ScheduleError(t('automation.schedule.err.ended', { state: stateLabel(s.state) }));
     const err = this.o.checks?.creator?.(s.target, userId);
     if (err) throw new ScheduleError(err);
     s.claimedBy = { userId, at: this.now() };
@@ -593,13 +597,13 @@ export class Scheduler {
     void Promise.race([done.catch(() => 'error' as const), timeout]).then((end) => {
       clearTimeout(timer);
       if (run.status !== 'running') return;
-      if (end === 'timeout') this.runs.finish(run, 'ok', { reason: `已送出；${formatDuration(limit)} 內沒有等到回合結束` }, this.now());
+      if (end === 'timeout') this.runs.finish(run, 'ok', { reason: t('automation.schedule.run.noTurnEnd', { d: formatDuration(limit) }) }, this.now());
       else if (end === 'done') this.runs.finish(run, 'ok', {}, this.now());
-      else if (end === 'interrupted') this.runs.finish(run, 'interrupted', { reason: '回合被中斷' }, this.now());
+      else if (end === 'interrupted') this.runs.finish(run, 'interrupted', { reason: t('automation.schedule.run.interrupted') }, this.now());
       else {
-        this.runs.finish(run, 'error', { reason: '回合以錯誤結束' }, this.now());
+        this.runs.finish(run, 'error', { reason: t('automation.schedule.run.turnError') }, this.now());
         if (this.get(s.id) === s) {
-          this.failed(s, '回合以錯誤結束');
+          this.failed(s, t('automation.schedule.run.turnError'));
           this.save();
         }
       }
@@ -607,26 +611,29 @@ export class Scheduler {
   }
 
   private fireOpts(s: Schedule, o: { late?: boolean; final?: boolean; manual?: boolean; trigger?: RunTrigger; extra?: string }): FireOpts {
-    const label = s.name ? `${s.name}（${s.id}）` : s.id;
-    const how = o.trigger === 'message' ? '，訊息觸發' : o.manual ? '，手動觸發' : '';
-    const lines = [`[定時任務 ${label}，第 ${s.ledger.runs} 次執行${o.late ? '，延遲補跑' : ''}${how}]`, s.prompt];
+    const label = s.name ? t('automation.schedule.prompt.nameId', { name: s.name, id: s.id }) : s.id;
+    const how = o.trigger === 'message' ? t('automation.schedule.prompt.byMessage') : o.manual ? t('automation.schedule.prompt.byHand') : '';
+    const lines = [t('automation.schedule.prompt.header', { label, n: s.ledger.runs, late: o.late ? t('automation.schedule.prompt.late') : '', how }), s.prompt];
     if (o.extra) lines.push('', o.extra);
     if (s.untilDone) {
       lines.push(
         '',
-        `[直到完成任務：已執行 ${s.ledger.runs} 次${s.untilDone.deadline ? `，截止 ${fmtTime(s.untilDone.deadline, s.tz)}` : ''}。` +
-          (o.final
-            ? '已到截止時間，這是最後一次執行，請做收尾並回報結果。]'
-            : `確認事情做完後先執行 \`tgmux schedule done ${s.id} --note "結果說明"\` 再回覆；還沒做完就說明現況，之後會再執行。]`),
+        t('automation.schedule.prompt.untilDone', { n: s.ledger.runs, deadline: s.untilDone.deadline ? t('automation.schedule.prompt.deadline', { time: fmtTime(s.untilDone.deadline, s.tz) }) : '' }) +
+          (o.final ? t('automation.schedule.prompt.final') : t('automation.schedule.prompt.markDone', { id: s.id })),
       );
     }
-    if (s.silent) lines.push('', '[靜默任務：你的一般回覆不會送到聊天室；只有需要通知時才用 `tgmux send` 發訊息。]');
+    if (s.silent) lines.push('', t('automation.schedule.prompt.silent'));
     const now = this.now();
     return {
       prompt: lines.join('\n'),
       notice: s.silent
         ? undefined
-        : `⏰ 定時任務 <code>${s.id}</code>${s.name ? ` ${escape(s.name)}` : ''}${o.trigger === 'message' ? '（訊息觸發）' : ''}${o.final ? '（截止前最後一次）' : ''}`,
+        : t('automation.schedule.notice', {
+            id: s.id,
+            name: s.name ? ` ${escape(s.name)}` : '',
+            how: o.trigger === 'message' ? t('automation.schedule.notice.byMessage') : '',
+            final: o.final ? t('automation.schedule.notice.final') : '',
+          }),
       silent: !!s.silent,
       trigger: o.trigger ?? (o.manual ? 'manual' : o.late ? 'catchup' : 'schedule'),
       ...(s.agent ? { agent: s.agent } : {}),
@@ -655,21 +662,21 @@ export class Scheduler {
   /** Resolve an id, a unique prefix, or "self" (the schedule that last fired into `sessionId`). */
   resolve(ref: string, sessionId?: string): Schedule {
     const id = ref === 'self' && sessionId ? this.lastInSession.get(sessionId) : ref;
-    if (!id) throw new ScheduleError(ref === 'self' ? '這個會話最近沒有被定時任務觸發，請改用任務 ID。' : '缺少任務 ID');
+    if (!id) throw new ScheduleError(ref === 'self' ? t('automation.schedule.err.noSelf') : t('automation.schedule.err.missingId'));
     const exact = this.get(id);
     if (exact) return exact;
     const hits = this.list.filter((s) => s.id.startsWith(id));
     if (hits.length === 1) return hits[0];
-    throw new ScheduleError(hits.length ? `ID 前綴不唯一：${id}` : `找不到任務：${id}`);
+    throw new ScheduleError(hits.length ? t('automation.schedule.err.ambiguous', { id }) : t('automation.schedule.err.notFound', { id }));
   }
 
   add(inp: AddInput): Schedule {
     const now = this.now();
-    if (!inp.prompt.trim()) throw new ScheduleError('缺少要執行的內容（prompt）');
-    if (inp.prompt.length > 8000) throw new ScheduleError('prompt 太長（上限 8000 字）');
-    if (this.list.filter((s) => s.state === 'active').length >= MAX_SCHEDULES) throw new ScheduleError(`任務太多（上限 ${MAX_SCHEDULES}）`);
+    if (!inp.prompt.trim()) throw new ScheduleError(t('automation.schedule.err.missingPrompt'));
+    if (inp.prompt.length > 8000) throw new ScheduleError(t('automation.schedule.err.promptTooLong'));
+    if (this.list.filter((s) => s.state === 'active').length >= MAX_SCHEDULES) throw new ScheduleError(t('automation.schedule.err.tooMany', { max: MAX_SCHEDULES }));
     const spec = (inp.spec ?? '').trim();
-    if (!spec && !inp.onMessage) throw new ScheduleError('缺少時間（只靠訊息觸發的任務要加 --on-message）');
+    if (!spec && !inp.onMessage) throw new ScheduleError(t('automation.schedule.err.missingTime'));
     const rule: Rule = spec ? parseSpec(spec, now, this.tz) : { kind: 'trigger' };
     const s: Schedule = {
       id: crypto.randomBytes(4).toString('hex'),
@@ -691,12 +698,12 @@ export class Scheduler {
       if (inp.deadline) s.untilDone.deadline = parseDeadline(inp.deadline, now, this.tz);
       if (inp.retryEvery) {
         const ms = parseDuration(inp.retryEvery);
-        if (!ms || ms < 60e3) throw new ScheduleError(`看不懂的 --retry-every：${inp.retryEvery}`);
+        if (!ms || ms < 60e3) throw new ScheduleError(t('automation.schedule.err.badRetryEvery', { value: inp.retryEvery }));
         s.untilDone.retryEveryMs = ms;
       }
-      if (s.untilDone.deadline !== undefined && s.untilDone.deadline <= now) throw new ScheduleError('截止時間已經過了');
+      if (s.untilDone.deadline !== undefined && s.untilDone.deadline <= now) throw new ScheduleError(t('automation.schedule.err.deadlinePassed'));
     } else if (inp.deadline || inp.retryEvery) {
-      throw new ScheduleError('--deadline / --retry-every 只能和 --until-done 一起用');
+      throw new ScheduleError(t('automation.schedule.err.deadlineNeedsUntilDone'));
     }
     this.applyExtras(s, inp);
     s.nextRun = rule.kind === 'once' ? rule.at : this.computeNext(s, now);
@@ -710,7 +717,7 @@ export class Scheduler {
   private applyExtras(s: Schedule, x: ExtraInput): void {
     const checks = this.o.checks ?? {};
     if (x.creatorId !== undefined) {
-      if (!Number.isSafeInteger(x.creatorId) || x.creatorId <= 0) throw new ScheduleError('--creator 要是 Telegram user id');
+      if (!Number.isSafeInteger(x.creatorId) || x.creatorId <= 0) throw new ScheduleError(t('automation.schedule.err.badCreator'));
       const err = checks.creator?.(s.target, x.creatorId);
       if (err) throw new ScheduleError(err);
       s.createdBy = { ...(s.createdBy ?? { via: 'host' }), userId: x.creatorId };
@@ -719,7 +726,7 @@ export class Scheduler {
       if (x.workdays === null || x.workdays === false) s.workdays = undefined;
       else {
         const cal = x.workdays === true || x.workdays === '' ? DEFAULT_CALENDAR : String(x.workdays);
-        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(cal)) throw new ScheduleError(`日曆名稱不合法：${cal}`);
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(cal)) throw new ScheduleError(t('automation.schedule.err.badCalendar', { name: cal }));
         s.workdays = { calendar: cal };
       }
     }
@@ -735,8 +742,8 @@ export class Scheduler {
     }
     if (x.ifTimeout !== undefined) {
       const ms = parseDuration(x.ifTimeout);
-      if (!ms || ms < 1000 || ms > MAX_IF_TIMEOUT_MS) throw new ScheduleError('--if-timeout 要在 1s 到 10m 之間');
-      if (!s.precondition) throw new ScheduleError('--if-timeout 要和 --if 一起用');
+      if (!ms || ms < 1000 || ms > MAX_IF_TIMEOUT_MS) throw new ScheduleError(t('automation.schedule.err.ifTimeoutRange'));
+      if (!s.precondition) throw new ScheduleError(t('automation.schedule.err.ifTimeoutNeedsIf'));
       s.precondition.timeoutMs = ms;
     }
     if (x.newTopic !== undefined) s.newTopic = x.newTopic || undefined;
@@ -750,11 +757,11 @@ export class Scheduler {
     }
     if (x.model !== undefined) {
       const m = x.model?.trim();
-      if (m && !/^[\w.:/@+-]{1,100}$/.test(m)) throw new ScheduleError(`模型名稱不合法：${m}`);
+      if (m && !/^[\w.:/@+-]{1,100}$/.test(m)) throw new ScheduleError(t('automation.schedule.err.badModel', { model: m }));
       s.model = m || undefined;
     }
     if (x.notifyAfter !== undefined) {
-      if (!Number.isInteger(x.notifyAfter) || x.notifyAfter < 0 || x.notifyAfter > 100) throw new ScheduleError('--notify-failures 要是 0 到 100 的整數（0 = 不通知）');
+      if (!Number.isInteger(x.notifyAfter) || x.notifyAfter < 0 || x.notifyAfter > 100) throw new ScheduleError(t('automation.schedule.err.notifyRange'));
       s.notifyAfter = x.notifyAfter;
       s.notifiedStreak = undefined;
     }
@@ -762,12 +769,12 @@ export class Scheduler {
       if (x.onMessage === null) s.onMessage = undefined;
       else {
         const pattern = String(x.onMessage.pattern ?? '');
-        if (!pattern.trim()) throw new ScheduleError('--on-message 需要一個正規表示式');
-        if (pattern.length > MAX_PATTERN) throw new ScheduleError(`--on-message 太長（上限 ${MAX_PATTERN} 字）`);
+        if (!pattern.trim()) throw new ScheduleError(t('automation.schedule.err.onMessageEmpty'));
+        if (pattern.length > MAX_PATTERN) throw new ScheduleError(t('automation.schedule.err.onMessageTooLong', { max: MAX_PATTERN }));
         try {
           new RegExp(pattern, 'i');
         } catch (e: any) {
-          throw new ScheduleError(`--on-message 不是合法的正規表示式：${e?.message || e}`);
+          throw new ScheduleError(t('automation.schedule.err.onMessageBad', { error: e?.message || e }));
         }
         const fromBot = x.onMessage.fromBot?.trim() || undefined;
         if (fromBot) {
@@ -775,11 +782,11 @@ export class Scheduler {
           if (err) throw new ScheduleError(err);
         }
         const perHour = x.onMessage.maxPerHour ?? DEFAULT_TRIGGER_PER_HOUR;
-        if (!Number.isInteger(perHour) || perHour < 1 || perHour > MAX_TRIGGER_PER_HOUR) throw new ScheduleError(`--max-per-hour 要在 1 到 ${MAX_TRIGGER_PER_HOUR} 之間`);
+        if (!Number.isInteger(perHour) || perHour < 1 || perHour > MAX_TRIGGER_PER_HOUR) throw new ScheduleError(t('automation.schedule.err.maxPerHourRange', { max: MAX_TRIGGER_PER_HOUR }));
         let debounceMs = DEFAULT_TRIGGER_DEBOUNCE_MS;
         if (x.onMessage.debounce !== undefined) {
           const d = x.onMessage.debounce === '0' || x.onMessage.debounce === '0s' ? 0 : parseDuration(x.onMessage.debounce);
-          if (d === undefined || d > 10 * 60e3) throw new ScheduleError('--debounce 要在 0 到 10m 之間');
+          if (d === undefined || d > 10 * 60e3) throw new ScheduleError(t('automation.schedule.err.debounceRange'));
           debounceMs = d;
         }
         const words = (v: string[] | string | undefined) =>
@@ -789,9 +796,9 @@ export class Scheduler {
             .slice(0, 20);
         const include = words(x.onMessage.include);
         const exclude = words(x.onMessage.exclude);
-        if ([...include, ...exclude].some((w) => w.length > 100)) throw new ScheduleError('關鍵字太長（上限 100 字）');
+        if ([...include, ...exclude].some((w) => w.length > 100)) throw new ScheduleError(t('automation.schedule.err.keywordTooLong'));
         const perDay = x.onMessage.maxPerDay;
-        if (perDay !== undefined && perDay !== null && (!Number.isInteger(perDay) || perDay < 1 || perDay > MAX_TRIGGER_PER_DAY)) throw new ScheduleError(`--max-per-day 要在 1 到 ${MAX_TRIGGER_PER_DAY} 之間`);
+        if (perDay !== undefined && perDay !== null && (!Number.isInteger(perDay) || perDay < 1 || perDay > MAX_TRIGGER_PER_DAY)) throw new ScheduleError(t('automation.schedule.err.maxPerDayRange', { max: MAX_TRIGGER_PER_DAY }));
         s.onMessage = {
           pattern,
           ...(fromBot ? { fromBot } : {}),
@@ -807,7 +814,7 @@ export class Scheduler {
     if (x.runAs !== undefined) {
       if (x.runAs === null) s.runAs = undefined;
       else {
-        if (!Number.isSafeInteger(x.runAs) || x.runAs <= 0) throw new ScheduleError('--run-as 要是 Telegram user id');
+        if (!Number.isSafeInteger(x.runAs) || x.runAs <= 0) throw new ScheduleError(t('automation.schedule.err.badRunAs'));
         const err = checks.creator?.(s.target, x.runAs);
         if (err) throw new ScheduleError(err);
         s.runAs = x.runAs;
@@ -820,48 +827,48 @@ export class Scheduler {
     }
     if (x.alsoTo !== undefined) {
       const list = (x.alsoTo ?? []).filter((t) => !(t.chatId === s.target.chatId && (t.threadId ?? 0) === (s.target.threadId ?? 0)));
-      if (list.length > MAX_ALSO_TO) throw new ScheduleError(`最多再綁 ${MAX_ALSO_TO} 個聊天室（共 ${MAX_ALSO_TO + 1} 個）`);
-      for (const t of list) {
-        if (!Number.isSafeInteger(t.chatId) || t.chatId === 0) throw new ScheduleError(`聊天 ID 不合法：${t.chatId}`);
-        if (t.threadId !== undefined && !(Number.isSafeInteger(t.threadId) && t.threadId > 0)) throw new ScheduleError(`話題 ID 不合法：${t.threadId}`);
-        if (t.chatId > 0) {
+      if (list.length > MAX_ALSO_TO) throw new ScheduleError(t('automation.schedule.err.tooManyChats', { max: MAX_ALSO_TO, total: MAX_ALSO_TO + 1 }));
+      for (const tg of list) {
+        if (!Number.isSafeInteger(tg.chatId) || tg.chatId === 0) throw new ScheduleError(t('automation.schedule.err.badChatId', { id: tg.chatId }));
+        if (tg.threadId !== undefined && !(Number.isSafeInteger(tg.threadId) && tg.threadId > 0)) throw new ScheduleError(t('automation.schedule.err.badThreadId', { id: tg.threadId }));
+        if (tg.chatId > 0) {
           // A positive id is a private chat: only users of this bot.
-          const err = checks.creator?.(s.target, t.chatId);
-          if (err) throw new ScheduleError(`私訊對象：${err}`);
+          const err = checks.creator?.(s.target, tg.chatId);
+          if (err) throw new ScheduleError(t('automation.schedule.err.dmTarget', { error: err }));
         }
       }
       s.alsoTo = list.length ? list.map((t) => ({ chatId: t.chatId, ...(t.threadId ? { threadId: t.threadId } : {}) })) : undefined;
     }
     if (x.effort !== undefined) {
       const e = x.effort?.trim().toLowerCase();
-      if (e && !(EFFORTS as readonly string[]).includes(e)) throw new ScheduleError(`--reasoning-effort 要是 ${EFFORTS.join(' / ')} 其中之一`);
+      if (e && !(EFFORTS as readonly string[]).includes(e)) throw new ScheduleError(t('automation.schedule.err.badEffort', { list: EFFORTS.join(' / ') }));
       if (e) {
         const err = checks.effort?.(s.agent, e);
         if (err) throw new ScheduleError(err);
       }
       s.effort = e || undefined;
     }
-    if (s.dm && s.alsoTo?.length) throw new ScheduleError('私訊投遞（--dm）不能和多群綁定（--chats）一起用');
-    if (s.taskTopic && s.newTopic) throw new ScheduleError('--task-topic 和 --new-topic 只能選一個');
-    if (s.taskTopic && s.alsoTo?.length) throw new ScheduleError('任務專屬話題（--task-topic）只支援單一聊天室');
-    if (s.dm && !this.identityOf(s)) throw new ScheduleError('私訊投遞需要執行身分：在 Telegram 裡建立，或在主機上加 --run-as <Telegram user id>');
+    if (s.dm && s.alsoTo?.length) throw new ScheduleError(t('automation.schedule.err.dmWithChats'));
+    if (s.taskTopic && s.newTopic) throw new ScheduleError(t('automation.schedule.err.taskTopicWithNewTopic'));
+    if (s.taskTopic && s.alsoTo?.length) throw new ScheduleError(t('automation.schedule.err.taskTopicWithChats'));
+    if (s.dm && !this.identityOf(s)) throw new ScheduleError(t('automation.schedule.err.dmNeedsIdentity'));
     // Cross-field rules.
     if (s.onMessage) {
-      if (s.untilDone) throw new ScheduleError('--until-done 任務不能設訊息觸發');
-      if (s.rule.kind === 'once') throw new ScheduleError('一次性任務不能設訊息觸發；只要訊息觸發時不要給時間');
-      if (!s.createdBy?.userId) throw new ScheduleError('訊息觸發需要建立者：在 Telegram 裡建立，或在主機上加 --creator <Telegram user id>');
+      if (s.untilDone) throw new ScheduleError(t('automation.schedule.err.untilDoneTrigger'));
+      if (s.rule.kind === 'once') throw new ScheduleError(t('automation.schedule.err.onceTrigger'));
+      if (!s.createdBy?.userId) throw new ScheduleError(t('automation.schedule.err.triggerNeedsCreator'));
       const err = checks.creator?.(s.target, s.createdBy.userId);
       if (err) throw new ScheduleError(err);
     } else if (s.rule.kind === 'trigger') {
-      throw new ScheduleError('沒有時間的任務一定要有 --on-message');
+      throw new ScheduleError(t('automation.schedule.err.noTimeNeedsTrigger'));
     }
-    if (s.workdays && s.rule.kind === 'once') throw new ScheduleError('一次性任務不能用 --workdays');
+    if (s.workdays && s.rule.kind === 'once') throw new ScheduleError(t('automation.schedule.err.onceWorkdays'));
   }
 
   update(ref: string, u: UpdateInput, sessionId?: string): Schedule {
     const s = this.resolve(ref, sessionId);
     const now = this.now();
-    if (s.state !== 'active') throw new ScheduleError(`任務已結束（${STATE_LABEL[s.state]}），不能修改；請新建一個。`);
+    if (s.state !== 'active') throw new ScheduleError(t('automation.schedule.err.endedNoUpdate', { state: stateLabel(s.state) }));
     // Validate on a copy so a bad option leaves the task untouched.
     const next: Schedule = JSON.parse(JSON.stringify(s));
     if (u.spec !== undefined) {
@@ -871,13 +878,13 @@ export class Scheduler {
       next.tz = this.tz;
     }
     if (u.prompt !== undefined) {
-      if (!u.prompt.trim()) throw new ScheduleError('prompt 不能是空的');
+      if (!u.prompt.trim()) throw new ScheduleError(t('automation.schedule.err.emptyPrompt'));
       next.prompt = u.prompt.trim().slice(0, 8000);
     }
     if (u.name !== undefined) next.name = u.name.trim().slice(0, 100) || undefined;
     if (u.silent !== undefined) next.silent = u.silent || undefined;
     if (u.deadline !== undefined) {
-      if (!next.untilDone) throw new ScheduleError('--deadline 只適用於 --until-done 任務');
+      if (!next.untilDone) throw new ScheduleError(t('automation.schedule.err.deadlineOnlyUntilDone'));
       next.untilDone.deadline = u.deadline === null ? undefined : parseDeadline(u.deadline, now, this.tz);
     }
     this.applyExtras(next, u);
@@ -901,7 +908,7 @@ export class Scheduler {
 
   pause(ref: string, sessionId?: string): Schedule {
     const s = this.resolve(ref, sessionId);
-    if (s.state !== 'active') throw new ScheduleError(`任務已結束（${STATE_LABEL[s.state]}）`);
+    if (s.state !== 'active') throw new ScheduleError(t('automation.schedule.err.ended', { state: stateLabel(s.state) }));
     s.enabled = false;
     this.save();
     audit('schedule.pause', { id: s.id });
@@ -910,10 +917,10 @@ export class Scheduler {
 
   resume(ref: string, sessionId?: string): Schedule {
     const s = this.resolve(ref, sessionId);
-    if (s.state !== 'active') throw new ScheduleError(`任務已結束（${STATE_LABEL[s.state]}），不能恢復；請新建一個。`);
+    if (s.state !== 'active') throw new ScheduleError(t('automation.schedule.err.endedNoResume', { state: stateLabel(s.state) }));
     const now = this.now();
     if (s.rule.kind === 'once') {
-      if ((s.nextRun ?? 0) <= now && !s.untilDone) throw new ScheduleError('一次性時間已經過了，請用 update --schedule 改時間。');
+      if ((s.nextRun ?? 0) <= now && !s.untilDone) throw new ScheduleError(t('automation.schedule.err.oncePassed'));
       if (s.untilDone && (s.nextRun ?? 0) <= now) s.nextRun = now;
     } else {
       // Slots that passed while paused are not caught up.
@@ -928,9 +935,9 @@ export class Scheduler {
   /** Run now, without changing the regular rhythm. Bypasses the work calendar, not the precondition. */
   async runNow(ref: string, sessionId?: string): Promise<Schedule> {
     const s = this.resolve(ref, sessionId);
-    if (s.state !== 'active') throw new ScheduleError(`任務已結束（${STATE_LABEL[s.state]}）`);
-    if (!s.enabled) throw new ScheduleError('任務已暫停，請先恢復。');
-    if (s.runningSince) throw new ScheduleError('任務正在執行');
+    if (s.state !== 'active') throw new ScheduleError(t('automation.schedule.err.ended', { state: stateLabel(s.state) }));
+    if (!s.enabled) throw new ScheduleError(t('automation.schedule.err.paused'));
+    if (s.runningSince) throw new ScheduleError(t('automation.schedule.err.running'));
     await this.fire(s, this.now(), { manual: true });
     return s;
   }
@@ -938,15 +945,15 @@ export class Scheduler {
   /** A message trigger fired (src/schedule/triggers.ts). `data` is appended to the prompt as untrusted data. */
   async fireByMessage(id: string, data: string): Promise<void> {
     const s = this.get(id);
-    if (!s || s.state !== 'active' || !s.enabled || !s.onMessage) throw new ScheduleError('任務不存在、已暫停或沒有訊息觸發');
-    if (s.runningSince) throw new ScheduleError('任務正在執行');
+    if (!s || s.state !== 'active' || !s.enabled || !s.onMessage) throw new ScheduleError(t('automation.schedule.err.noTrigger'));
+    if (s.runningSince) throw new ScheduleError(t('automation.schedule.err.running'));
     await this.fire(s, this.now(), { manual: true, trigger: 'message', extra: data });
   }
 
   done(ref: string, note: string | undefined, sessionId?: string): Schedule {
     const s = this.resolve(ref, sessionId);
-    if (!s.untilDone) throw new ScheduleError('只有 --until-done 任務可以標記完成；一般任務請用 remove。');
-    if (s.state !== 'active') throw new ScheduleError(`任務已結束（${STATE_LABEL[s.state]}）`);
+    if (!s.untilDone) throw new ScheduleError(t('automation.schedule.err.doneOnlyUntilDone'));
+    if (s.state !== 'active') throw new ScheduleError(t('automation.schedule.err.ended', { state: stateLabel(s.state) }));
     s.state = 'done';
     s.enabled = false;
     s.nextRun = undefined;
@@ -1080,13 +1087,15 @@ export interface ScheduleView {
   effort?: string;
 }
 
-export const STATE_LABEL: Record<ScheduleState, string> = {
-  active: '進行中',
-  finished: '已執行完',
-  done: '已完成',
-  expired: '已到期',
-  missed: '已錯過',
-};
+/** Label of a task state, in the current locale. */
+export function stateLabel(state: ScheduleState): string {
+  return t(`automation.schedule.state.${state}`);
+}
+
+/** "「name」" (or nothing) after a task id. */
+function nameLabel(name: string | undefined): string {
+  return name ? t('automation.schedule.nameLabel', { name }) : '';
+}
 
 export function fmtTime(ms: number, tz: string): string {
   const w = wallOf(ms, tz);
@@ -1100,32 +1109,59 @@ function escape(s: string): string {
 
 /** One-line-per-task text listing (plain text; callers escape for HTML). */
 export function formatList(views: ScheduleView[], tz: string): string {
-  if (!views.length) return '目前沒有定時任務。';
+  if (!views.length) return t('automation.schedule.list.empty');
+  const sep = t('automation.schedule.list.listSep');
   return views
     .map((v) => {
-      const status = v.state !== 'active' ? STATE_LABEL[v.state] : v.enabled ? '啟用' : '暫停';
+      const status = v.state !== 'active' ? stateLabel(v.state) : v.enabled ? t('automation.schedule.list.enabled') : t('automation.schedule.list.paused');
       const where = `${v.target.bot ? v.target.bot + ' · ' : ''}${v.target.chatId}${v.target.threadId ? '/' + v.target.threadId : ''}`;
+      const last = v.lastFiredAt
+        ? t('automation.schedule.list.last', { time: fmtTime(v.lastFiredAt, tz), error: v.lastResult === 'error' ? t('automation.schedule.list.lastError', { error: v.lastError ?? '' }) : '' })
+        : '';
       const lines = [
-        `${v.id}  ${status}  ${v.spec || v.rule}${v.name ? `  「${v.name}」` : ''}${v.silent ? '  [靜默]' : ''}`,
-        `   下次：${v.nextRun ? fmtTime(v.nextRun, tz) : '—'}  位置：${where}`,
-        `   內容：${v.prompt.length > 80 ? v.prompt.slice(0, 80) + '…' : v.prompt}`,
-        `   帳本：執行 ${v.ledger.runs} · 失敗 ${v.ledger.failures} · 錯過 ${v.ledger.missed}${v.ledger.skipped ? ` · 跳過 ${v.ledger.skipped}` : ''}${v.lastFiredAt ? `（最近 ${fmtTime(v.lastFiredAt, tz)}${v.lastResult === 'error' ? ' 失敗：' + (v.lastError ?? '') : ''}）` : ''}`,
+        `${v.id}  ${status}  ${v.spec || v.rule}${v.name ? `  ${nameLabel(v.name)}` : ''}${v.silent ? `  ${t('automation.schedule.list.silent')}` : ''}`,
+        t('automation.schedule.list.next', { time: v.nextRun ? fmtTime(v.nextRun, tz) : '—', where }),
+        t('automation.schedule.list.prompt', { prompt: v.prompt.length > 80 ? v.prompt.slice(0, 80) + '…' : v.prompt }),
+        t('automation.schedule.list.ledger', { runs: v.ledger.runs, failures: v.ledger.failures, missed: v.ledger.missed, skipped: v.ledger.skipped ? t('automation.schedule.list.skipped', { n: v.ledger.skipped }) : '', last }),
       ];
+      const trig = v.onMessage
+        ? t('automation.schedule.list.trigger', {
+            pattern: v.onMessage.pattern,
+            from: v.onMessage.fromBot ? t('automation.schedule.list.triggerFrom', { bot: v.onMessage.fromBot }) : '',
+            include: v.onMessage.include?.length ? t('automation.schedule.list.triggerInclude', { words: v.onMessage.include.join(sep) }) : '',
+            exclude: v.onMessage.exclude?.length ? t('automation.schedule.list.triggerExclude', { words: v.onMessage.exclude.join(sep) }) : '',
+            perDay: v.onMessage.maxPerDay ? t('automation.schedule.list.triggerPerDay', { n: v.onMessage.maxPerDay }) : '',
+          })
+        : '';
+      const runAs = v.runAs
+        ? t('automation.schedule.list.runAs', {
+            id: v.runAs,
+            source: v.runAsSource === 'claim' ? t('automation.schedule.list.runAsClaim') : v.runAsSource === 'run-as' ? t('automation.schedule.list.runAsSet') : '',
+            lost: v.identityLost ? t('automation.schedule.list.runAsLost') : '',
+          })
+        : '';
       const extras = [
-        v.workdays ? `工作日（日曆 ${v.workdays}）` : '',
-        v.newTopic ? '每次開新話題' : '',
+        v.workdays ? t('automation.schedule.list.workdays', { calendar: v.workdays }) : '',
+        v.newTopic ? t('automation.schedule.list.newTopic') : '',
         v.agent ? `agent=${v.agent}` : '',
         v.model ? `model=${v.model}` : '',
-        v.precondition ? `前置條件：${v.precondition.length > 60 ? v.precondition.slice(0, 60) + '…' : v.precondition}` : '',
-        v.onMessage ? `訊息觸發：/${v.onMessage.pattern}/${v.onMessage.fromBot ? ` 來自 ${v.onMessage.fromBot}` : ''}${v.onMessage.include?.length ? ` 含「${v.onMessage.include.join('、')}」` : ''}${v.onMessage.exclude?.length ? ` 不含「${v.onMessage.exclude.join('、')}」` : ''}${v.onMessage.maxPerDay ? ` 每日上限 ${v.onMessage.maxPerDay}` : ''}` : '',
-        v.runAs ? `執行身分 ${v.runAs}${v.runAsSource === 'claim' ? '（認領）' : v.runAsSource === 'run-as' ? '（指定）' : ''}${v.identityLost ? '［已失效，請認領］' : ''}` : '',
-        v.dm ? '私訊投遞' : '',
-        v.taskTopic ? '專屬話題' : '',
-        v.alsoTo?.length ? `另綁 ${v.alsoTo.map((t) => `${t.chatId}${t.threadId ? '/' + t.threadId : ''}`).join(', ')}` : '',
+        v.precondition ? t('automation.schedule.list.precondition', { cmd: v.precondition.length > 60 ? v.precondition.slice(0, 60) + '…' : v.precondition }) : '',
+        trig,
+        runAs,
+        v.dm ? t('automation.schedule.list.dm') : '',
+        v.taskTopic ? t('automation.schedule.list.taskTopic') : '',
+        v.alsoTo?.length ? t('automation.schedule.list.alsoTo', { chats: v.alsoTo.map((x) => `${x.chatId}${x.threadId ? '/' + x.threadId : ''}`).join(', ') }) : '',
         v.effort ? `effort=${v.effort}` : '',
       ].filter(Boolean);
-      if (extras.length) lines.push(`   選項：${extras.join(' · ')}`);
-      if (v.untilDone) lines.push(`   直到完成：${STATE_LABEL[v.state]}${v.deadline ? ` · 截止 ${fmtTime(v.deadline, tz)}` : ''}${v.doneNote ? ` · ${v.doneNote}` : ''}`);
+      if (extras.length) lines.push(t('automation.schedule.list.options', { list: extras.join(' · ') }));
+      if (v.untilDone)
+        lines.push(
+          t('automation.schedule.list.untilDone', {
+            state: stateLabel(v.state),
+            deadline: v.deadline ? t('automation.schedule.list.deadline', { time: fmtTime(v.deadline, tz) }) : '',
+            note: v.doneNote ? ` · ${v.doneNote}` : '',
+          }),
+        );
       return lines.join('\n');
     })
     .join('\n');

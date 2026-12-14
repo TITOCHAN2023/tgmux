@@ -233,7 +233,7 @@ test('telegram: command meta (raw text, quote), addressed hook for bound chats, 
   const routed: any[] = [];
   const metas: any[] = [];
   let api: any;
-  const fakeManager: any = { hasSession: () => false, onMessage: async (m: any) => void inbound.push(m), command: async () => undefined, onButton: async () => '' };
+  const fakeManager: any = { hasSession: () => false, onMessage: async (m: any) => void inbound.push(m), command: async () => undefined, onButton: async () => '', localeFor: () => 'zh-TW' };
   const cfg: any = { allowedUsers: [7], admins: [7], agents: {}, defaultAgent: 'x' };
   const stop = await runTelegram(cfg, '555:XYZ', () => fakeManager, {
     lifecycle: false,

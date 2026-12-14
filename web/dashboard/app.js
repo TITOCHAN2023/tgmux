@@ -29,8 +29,9 @@ import plugins from './tabs/plugins.js';
 import decisions from './tabs/decisions.js';
 import modelProxy from './tabs/model-proxy.js';
 import { openPalette } from './palette.js';
+import { t as tr, applyI18n, choice, initialLocale, locale, setLocale, useLocale } from './i18n.js';
 
-/** Navigation order and groups (botmux nav-items: 概覽 / 協作 / 數位員工 / 分析 / 管理). */
+/** Navigation order and groups (botmux nav-items: overview / collab / staff / analytics / admin). */
 export const TABS = [
   overview, workbench,
   sessions, closed, groups, schedules, runs, workflows, historyTab,
@@ -39,7 +40,7 @@ export const TABS = [
   monitoring, monitorRoom, insights, usage, modelProxy, feedback,
   terminal, connectors, settings, logs,
 ];
-const GROUPS = ['概覽', '協作', '數位員工', '分析', '管理'];
+const GROUPS = ['overview', 'collab', 'staff', 'analytics', 'admin'];
 const RANK = { viewer: 0, admin: 1, owner: 2 };
 const byId = new Map(TABS.map((t) => [t.id, t]));
 
@@ -57,7 +58,7 @@ function buildNav() {
   for (const g of GROUPS) {
     const items = TABS.filter((t) => t.group === g && !t.hidden && allowed(t));
     if (!items.length) continue;
-    nav.append(el('div', { class: 'nav-group', text: g }));
+    nav.append(el('div', { class: 'nav-group', text: tr(`nav.group.${g}`) }));
     for (const t of items) nav.append(el('a', { href: `#${t.id}`, 'data-tab': t.id, text: t.title }));
   }
 }
@@ -119,7 +120,7 @@ async function miniAppLogin(initData) {
   const res = await fetch('/api/auth/telegram', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Tgmux-Lang': locale },
     body: JSON.stringify({ initData, embedded }),
   });
   const body = await res.json().catch(() => ({}));
@@ -131,7 +132,32 @@ async function miniAppLogin(initData) {
   return body;
 }
 
+/** Header language switch: stores the choice and reloads (every page and the API pick it up). */
+function langSwitch() {
+  const sel = $('lang');
+  if (!sel) return;
+  sel.value = choice() || 'auto';
+  sel.addEventListener('change', () => {
+    setLocale(sel.value);
+    location.reload();
+  });
+}
+
+/** Pick the UI language before anything renders: stored choice, else the server's (/api/me), else the browser. */
+async function initLocale() {
+  let server = '';
+  if (!choice()) {
+    const headers = state.session ? { 'X-Tgmux-Session': state.session } : {};
+    const me = await fetch('/api/me', { credentials: 'same-origin', headers }).then((r) => r.json()).catch(() => ({}));
+    server = me.locale || me.defaultLocale || '';
+  }
+  await useLocale(initialLocale(server));
+  applyI18n();
+  langSwitch();
+}
+
 async function main() {
+  await initLocale();
   state.onUnauthorized = () => showLogin();
   const initData = miniAppInitData();
   let loginError = '';
@@ -142,10 +168,10 @@ async function main() {
       await miniAppLogin(initData);
     } catch (e) {
       // Fall back to an existing login (cookie / session) if there is one.
-      loginError = `Telegram 登入失敗：${e.message}`;
+      loginError = tr('app.miniAppLoginFailed', { error: e.message });
     }
   }
-  const headers = state.session ? { 'X-Tgmux-Session': state.session } : {};
+  const headers = { 'X-Tgmux-Lang': locale, ...(state.session ? { 'X-Tgmux-Session': state.session } : {}) };
   const me = await fetch('/api/me', { credentials: 'same-origin', headers }).then((r) => r.json()).catch(() => ({}));
   if (!me.authed) return showLogin(loginError);
   state.csrf = me.csrf;
@@ -155,7 +181,7 @@ async function main() {
   state.apis = new Set(me.apis || []);
   document.body.classList.add('authed', `role-${state.role}`);
   $('login').hidden = true;
-  $('who').textContent = state.role === 'owner' ? '主機管理者' : state.role === 'admin' ? `管理者 ${state.userId}` : `唯讀 ${state.userId}`;
+  $('who').textContent = state.role === 'owner' ? tr('app.who.owner') : state.role === 'admin' ? tr('app.who.admin', { id: state.userId }) : tr('app.who.viewer', { id: state.userId });
   buildNav();
   $('logout').addEventListener('click', async () => {
     await api('/api/logout', { method: 'POST' }).catch(() => {});
@@ -173,8 +199,8 @@ async function main() {
   });
   window.addEventListener('hashchange', route);
   route();
-  if (loginError) toast(`${loginError}；沿用目前的登入。`);
-  else if (!can.admin()) toast('唯讀登入：只能檢視，不能修改。');
+  if (loginError) toast(tr('app.keepLogin', { error: loginError }));
+  else if (!can.admin()) toast(tr('app.viewerNotice'));
 }
 
 main();

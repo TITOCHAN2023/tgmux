@@ -1,4 +1,5 @@
 import type { Config } from '../config.js';
+import { t } from '../i18n/index.js';
 import { hostTimeZone, validTimeZone } from './cron.js';
 import type { RunRecord } from './runs.js';
 import { parseChats } from './commands.js';
@@ -117,11 +118,11 @@ export function dashboardSchedules(sch: Scheduler, info: { bots?: string[]; agen
     meta: () => ({ bots: info.bots ?? [], agents: info.agents ?? [], calendars: sch.calendars.list() }),
     create: (f) => {
       const bot = str(f.bot) || info.primaryBot || 'main';
-      if (info.bots?.length && !info.bots.includes(bot)) throw new ScheduleError(`沒有這個 bot：${bot}`);
+      if (info.bots?.length && !info.bots.includes(bot)) throw new ScheduleError(t('automation.schedule.dash.noBot', { bot }));
       const chatId = Number(f.chatId);
-      if (!Number.isSafeInteger(chatId) || chatId === 0) throw new ScheduleError('聊天 ID 要是整數（群組是負數）');
+      if (!Number.isSafeInteger(chatId) || chatId === 0) throw new ScheduleError(t('automation.schedule.dash.badChatId'));
       const threadId = f.threadId !== undefined && String(f.threadId) !== '' ? Number(f.threadId) : undefined;
-      if (threadId !== undefined && (!Number.isSafeInteger(threadId) || threadId <= 0)) throw new ScheduleError('話題 ID 要是正整數');
+      if (threadId !== undefined && (!Number.isSafeInteger(threadId) || threadId <= 0)) throw new ScheduleError(t('automation.schedule.dash.badThreadId'));
       const s = sch.add({
         target: { chatId, ...(threadId ? { threadId } : {}), bot },
         spec: str(f.spec) ?? '',

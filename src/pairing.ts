@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureHome, paths } from './config.js';
+import { t } from './i18n/index.js';
 
 export const PAIR_TTL_MS = 10 * 60_000;
 /** Wrong attempts a single user may make inside USER_WINDOW_MS. */
@@ -198,22 +199,22 @@ export function addAllowedUser(userId: number, bot?: string): { admin: boolean }
   });
 }
 
-/** Bot reply text for a pairing attempt (zh-TW). */
+/** Bot reply text for a pairing attempt. */
 export function pairReplyText(r: PairResult, userId: number): string {
   if (r.ok) {
-    return `配對成功 ✅ 你的 user id ${userId} 已加入 allowedUsers${r.admin ? '，並設為管理者' : ''}。\n直接傳訊息就能開始；/help 看指令。`;
+    return t('chat.pairing.ok', { id: userId, admin: r.admin ? t('chat.pairing.okAdmin') : '' });
   }
   switch (r.reason) {
     case 'rate-limited':
-      return `嘗試太多次，請 ${Math.ceil((r.retryInMs || 0) / 60_000)} 分鐘後再試。`;
+      return t('chat.pairing.rateLimited', { min: Math.ceil((r.retryInMs || 0) / 60_000) });
     case 'no-code':
-      return '目前沒有有效的配對碼。請在主機上執行 tgmux pair 取得新的配對碼。';
+      return t('chat.pairing.noCode');
     case 'expired':
-      return '配對碼已過期。請在主機上執行 tgmux pair 取得新的配對碼。';
+      return t('chat.pairing.expired');
     case 'burned':
-      return '錯誤次數過多，這組配對碼已作廢。請在主機上執行 tgmux pair 重新產生。';
+      return t('chat.pairing.burned');
     default:
-      return '配對碼不正確。';
+      return t('chat.pairing.wrong');
   }
 }
 
@@ -229,7 +230,7 @@ export function handlePairMessage(text: string, userId: number, limiter: PairLim
     if (!code) {
       // Bare /pair (e.g. tapped from the command menu): take the next message as the code.
       limiter.awaitCode(userId, now);
-      return { paired: false, reply: '請傳配對碼（在主機上執行 tgmux pair 取得）。' };
+      return { paired: false, reply: t('chat.pairing.askCode') };
     }
   } else if (limiter.takeAwaiting(userId, now) && /^[A-Za-z0-9][A-Za-z0-9 _-]{3,20}$/.test(text.trim())) {
     code = text.trim();

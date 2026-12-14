@@ -2,6 +2,8 @@ import type { EventBus, EventPayload } from '../events.js';
 import { log, warn } from '../log.js';
 import { escapeHtml } from '../render.js';
 import type { Target } from '../store.js';
+import { t } from '../i18n/index.js';
+import { localeForTarget } from '../i18n/resolve.js';
 
 /**
  * Provider recovery (botmux: bots-json.md §额度用完, global-settings.md §暂态故障自动续跑):
@@ -71,6 +73,7 @@ export class Recovery {
     const kind = classifyError(p.error);
     if (!kind) return;
     const target: Target = { chatId: p.chatId, threadId: p.threadId, bot: p.bot };
+    const loc = localeForTarget(target);
     const prev = this.attempts.get(k);
     const n = prev && now - prev.at < 15 * 60_000 ? prev.n : 0;
     this.attempts.set(k, { n: n + 1, at: now });
@@ -80,12 +83,12 @@ export class Recovery {
         if (max <= 0) return;
         if (n >= max) {
           this.attempts.delete(k);
-          await this.d.send(target, `⚠️ <b>自動續跑 ${max} 次仍失敗</b>\n${escapeHtml((p.error ?? '').slice(0, 300))}`, p.sessionId ? [[{ text: '🔁 重試', data: `retry:${p.sessionId}` }]] : undefined);
+          await this.d.send(target, t('core.recovery.retriesFailed', { max, error: escapeHtml((p.error ?? '').slice(0, 300)) }, loc), p.sessionId ? [[{ text: t('core.recovery.retryBtn', undefined, loc), data: `retry:${p.sessionId}` }]] : undefined);
           return;
         }
         await (this.d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(cfg.transientDelayMs ?? 5000);
         log(`recovery: transient failure in ${k}, continuing (${n + 1}/${max})`);
-        await this.d.deliver(target, '剛才的回合因暫時性錯誤中斷了，請從中斷處繼續。', `🔁 暫時性錯誤，自動續跑（第 ${n + 1}/${max} 次）`);
+        await this.d.deliver(target, t('core.recovery.continuePrompt', undefined, loc), t('core.recovery.continueNotice', { n: n + 1, max }, loc));
         return;
       }
       const chain = (cfg.quotaFallbackChain ?? []).filter((a) => this.d.hasAgent(a));
@@ -93,17 +96,17 @@ export class Recovery {
       const i = chain.indexOf(cur);
       const next = chain[i + 1] ?? (i < 0 ? chain[0] : undefined);
       if (!next || n >= chain.length) {
-        if (chain.length) await this.d.send(target, `⛔ <b>額度用完</b>，備援清單也已用盡。\n${escapeHtml((p.error ?? '').slice(0, 300))}`);
+        if (chain.length) await this.d.send(target, t('core.recovery.quotaExhausted', { error: escapeHtml((p.error ?? '').slice(0, 300)) }, loc));
         return;
       }
       const prompt = p.sessionId ? this.d.lastPrompt(p.sessionId) : undefined;
       await this.d.switchAgent(target, next);
       log(`recovery: ${cur} out of quota in ${k}; switched to ${next}`);
       const carry = [
-        `（接手說明：上一個 agent「${cur}」額度用完，這個工作改由你接手。${p.output ? `它停下前的輸出摘錄：\n${p.output.slice(-1500)}` : ''}）`,
-        prompt ? `\n原本的請求：\n${prompt}` : '',
+        t('core.recovery.carry', { agent: cur, output: p.output ? t('core.recovery.carryOutput', { output: p.output.slice(-1500) }, loc) : '' }, loc),
+        prompt ? t('core.recovery.carryPrompt', { prompt }, loc) : '',
       ].join('');
-      await this.d.deliver(target, carry, `🔀 ${escapeHtml(cur)} 額度用完，改用 <code>${escapeHtml(next)}</code> 接手`);
+      await this.d.deliver(target, carry, t('core.recovery.switched', { from: escapeHtml(cur), to: escapeHtml(next) }, loc));
     } catch (e: any) {
       warn('recovery', e?.message || e);
     }

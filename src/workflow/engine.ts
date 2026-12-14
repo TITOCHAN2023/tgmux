@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { audit } from '../audit.js';
+import { t, type Locale, type MessageKey, type Params } from '../i18n/index.js';
+import { localeForTarget, withTargetLocale } from '../i18n/resolve.js';
 import { log, warn } from '../log.js';
 import { escapeHtml, mdToHtml } from '../render.js';
 import { readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
 import { botOf, keyOf, type Target } from '../store.js';
 import type { Button } from '../transport.js';
-import { boardHtml, fmtDur, NODE_LABEL, RUN_LABEL, TERMINAL, topicLink, type NodeStatus, type RunStatus } from './board.js';
+import { boardHtml, fmtDur, nodeLabel, RUN_LABEL, runLabel, TERMINAL, topicLink, type NodeStatus, type RunStatus } from './board.js';
 import {
   allNodes,
   checkResult,
@@ -214,6 +216,23 @@ export class WorkflowEngine {
     this.load();
   }
 
+  // ---------------------------------------------------------------- locale
+  // Texts posted to a run's chat, stored in the run (events, errors, reasons) or sent to an
+  // agent use the chat's locale; errors thrown to and messages returned to a caller use the
+  // caller's (current) locale.
+
+  private loc(run: WorkflowRun): Locale {
+    return localeForTarget(run.target);
+  }
+
+  private tr(run: WorkflowRun, key: MessageKey, params?: Params): string {
+    return t(key, params, this.loc(run));
+  }
+
+  private inRun<T>(run: WorkflowRun, fn: () => T): T {
+    return withTargetLocale(run.target, fn);
+  }
+
   // ---------------------------------------------------------------- persistence
 
   private load(): void {
@@ -249,7 +268,7 @@ export class WorkflowEngine {
           id: r.id,
           v: 2,
           workflow: r.workflow,
-          def: { name: r.workflow, version: 1, nodes: steps.map((s, i) => ({ id: s.id, prompt: '（v1）', ...(i ? { depends: [steps[i - 1].id], trigger: 'done' as const } : {}) })) },
+          def: { name: r.workflow, version: 1, nodes: steps.map((s, i) => ({ id: s.id, prompt: t('workflow.engine.v1Prompt'), ...(i ? { depends: [steps[i - 1].id], trigger: 'done' as const } : {}) })) },
           target: r.target,
           params: r.params ?? {},
           input: r.input ?? '',
@@ -331,7 +350,7 @@ export class WorkflowEngine {
     if (exact) return exact;
     const hits = this.runs.filter((r) => r.id.startsWith(ref));
     if (hits.length === 1 && ref.length >= 4) return hits[0];
-    throw new WorkflowError(hits.length > 1 ? `run ID 前綴不唯一：${ref}` : `找不到 run：${ref}`);
+    throw new WorkflowError(hits.length > 1 ? t('workflow.engine.prefixAmbiguous', { ref }) : t('workflow.err.runNotFound', { id: ref }), hits.length > 1 ? undefined : 'not_found');
   }
 
   active(): WorkflowRun[] {
@@ -340,7 +359,7 @@ export class WorkflowEngine {
 
   node(run: WorkflowRun, id: string): NodeRun {
     const n = run.nodes.find((x) => x.id === id);
-    if (!n) throw new WorkflowError(`run ${run.id} 沒有節點 ${id}`);
+    if (!n) throw new WorkflowError(t('workflow.engine.noNode', { id: run.id, node: id }), 'not_found');
     return n;
   }
 
@@ -356,18 +375,18 @@ export class WorkflowEngine {
     const def = o.def !== undefined ? validateWorkflow(o.def, inlineName) : loadWorkflow(this.d.dir, String(o.name ?? ''));
     const params = resolveParams(def, o.params ?? {});
     for (const n of allNodes(def)) {
-      if (n.bot && !this.d.hasBot(n.bot)) throw new WorkflowError(`節點 ${n.id}：bot「${n.bot}」沒有在這個 daemon 執行`);
+      if (n.bot && !this.d.hasBot(n.bot)) throw new WorkflowError(t('workflow.engine.botNotHere', { id: n.id, bot: n.bot }));
       if (n.agent) {
         const err = this.d.checkAgent?.(n.agent);
-        if (err) throw new WorkflowError(`節點 ${n.id}：${err}`);
+        if (err) throw new WorkflowError(t('workflow.engine.nodeError', { id: n.id, error: err }));
       }
       if (n.cwd) {
         const dir = expandHome(n.cwd);
-        if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new WorkflowError(`節點 ${n.id}：工作目錄不存在：${n.cwd}`);
+        if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new WorkflowError(t('workflow.engine.cwdMissing', { id: n.id, cwd: n.cwd }));
       }
     }
     const max = this.d.maxConcurrent ?? 5;
-    if (this.active().length >= max) throw new WorkflowError(`同時執行的 workflow 已達上限（${max}）`);
+    if (this.active().length >= max) throw new WorkflowError(t('workflow.engine.maxConcurrent', { max }));
     const bot = botOf(o.target);
     let target: Target = { ...o.target, bot };
     if (def.topic === 'new' && this.d.createTopic && o.target.chatId < 0) {
@@ -400,10 +419,10 @@ export class WorkflowEngine {
     }
     this.runs.push(run);
     this.prune();
-    this.event(run, 'run.start', undefined, `由 ${o.startedBy.via}${o.startedBy.userId ? ` ${o.startedBy.userId}` : ''} 開始`);
+    this.event(run, 'run.start', undefined, this.tr(run, 'workflow.engine.ev.started', { who: `${o.startedBy.via}${o.startedBy.userId ? ` ${o.startedBy.userId}` : ''}` }));
     this.save(run);
     audit('workflow.start', { run: run.id, workflow: def.name, chatId: target.chatId, threadId: target.threadId ?? 0, via: o.startedBy.via, userId: o.startedBy.userId });
-    run.statusMessageId = await this.d.send(target, boardHtml(run), this.boardButtons(run)).catch((e) => void warn('workflow board', e?.message));
+    run.statusMessageId = await this.d.send(target, this.inRun(run, () => boardHtml(run)), this.boardButtons(run)).catch((e) => void warn('workflow board', e?.message));
     this.save(run);
     this.pump(run);
     return run;
@@ -426,12 +445,12 @@ export class WorkflowEngine {
     for (const run of this.active()) {
       for (const nr of run.nodes) {
         if (nr.status === 'queued' || nr.status === 'running') {
-          this.closeAttempt(nr, 'cancelled', 'daemon 重啟');
+          this.closeAttempt(nr, 'cancelled', this.tr(run, 'workflow.engine.daemonRestart'));
           nr.status = 'pending';
-          this.event(run, 'node.resume', nr.id, 'daemon 重啟，重新執行這個節點');
+          this.event(run, 'node.resume', nr.id, this.tr(run, 'workflow.engine.ev.nodeResume'));
         }
       }
-      this.event(run, 'run.resume', undefined, 'daemon 重啟後繼續');
+      this.event(run, 'run.resume', undefined, this.tr(run, 'workflow.engine.ev.runResume'));
       this.save(run);
       this.pump(run);
       n++;
@@ -442,9 +461,9 @@ export class WorkflowEngine {
 
   async cancel(ref: string, by?: string): Promise<WorkflowRun> {
     const run = this.get(ref);
-    if (run.status !== 'running') throw new WorkflowError(`run ${run.id} 已結束（${RUN_LABEL[run.status]}）`);
+    if (run.status !== 'running') throw new WorkflowError(t('workflow.engine.alreadyFinished', { id: run.id, status: runLabel(run.status) }));
     audit('workflow.cancel', { run: run.id, by });
-    await this.finish(run, 'cancelled', by ? `由 ${by} 取消` : '已取消');
+    await this.finish(run, 'cancelled', by ? this.tr(run, 'workflow.engine.cancelledBy', { by }) : this.tr(run, 'workflow.msg.cancelled'));
     return run;
   }
 
@@ -457,16 +476,19 @@ export class WorkflowEngine {
       return;
     }
     this.pumping.add(run.id);
-    try {
-      do {
-        this.again.delete(run.id);
-        this.step(run);
-      } while (this.again.has(run.id) && run.status === 'running');
-    } finally {
-      this.pumping.delete(run.id);
-    }
-    this.save(run);
-    this.board(run);
+    // Steps start node attempts, timers and messages for this chat: run them in its locale.
+    this.inRun(run, () => {
+      try {
+        do {
+          this.again.delete(run.id);
+          this.step(run);
+        } while (this.again.has(run.id) && run.status === 'running');
+      } finally {
+        this.pumping.delete(run.id);
+      }
+      this.save(run);
+      void this.board(run);
+    });
   }
 
   private ctx(run: WorkflowRun, nd?: NodeDef): TemplateCtx {
@@ -490,7 +512,8 @@ export class WorkflowEngine {
       .map((id) => {
         const n = run.nodes.find((x) => x.id === id);
         if (!n) return '';
-        return `— ${id}（${NODE_LABEL[n.status]}${n.choice ? `，選擇：${n.choice}` : ''}）：\n${cut(n.output, 4000) || '（沒有輸出）'}`;
+        const loc = this.loc(run);
+        return t('workflow.engine.inputLine', { id, status: nodeLabel(n.status, loc), choice: n.choice ? t('workflow.engine.inputChoice', { choice: n.choice }, loc) : '', output: cut(n.output, 4000) || t('workflow.engine.noOutput', undefined, loc) }, loc);
       })
       .filter(Boolean)
       .join('\n\n');
@@ -521,7 +544,7 @@ export class WorkflowEngine {
             continue;
           }
           if (nd.when && !evalCondition(nd.when, this.ctx(run), edgesOf(nd)[0]?.from)) {
-            this.settle(run, nr, 'skipped', '條件（when）不成立');
+            this.settle(run, nr, 'skipped', this.tr(run, 'workflow.engine.whenFalse'));
             changed = true;
             continue;
           }
@@ -529,7 +552,7 @@ export class WorkflowEngine {
           if (gate && nr.gate?.decision !== 'approved') {
             nr.status = 'gate';
             nr.gate = { ...(nr.gate ?? {}), decision: undefined };
-            this.event(run, 'node.gate', id, '等待核准');
+            this.event(run, 'node.gate', id, nodeLabel('gate', this.loc(run)));
             void this.gateCard(run, nd, nr);
             changed = true;
             continue;
@@ -571,12 +594,13 @@ export class WorkflowEngine {
     const ctx = this.ctx(run);
     const condOk = edges.map((e) => !e.when || evalCondition(e.when, ctx, e.from));
     const active = edges.map((e, i) => srcs[i].status === 'ok' && condOk[i]);
-    const t = triggerOf(nd);
+    const trig = triggerOf(nd);
     const n = active.filter(Boolean).length;
-    if (t === 'done') return condOk.every(Boolean) ? 'ready' : '分支條件不成立';
-    if (t === 'all') return n === edges.length ? 'ready' : condOk.every(Boolean) ? '上游沒有全部完成' : '分支條件不成立';
-    if (t === 'any') return n >= 1 ? 'ready' : '沒有任何上游完成';
-    return n >= t.quorum ? 'ready' : `完成的上游不到 ${t.quorum} 個`;
+    const branch = () => this.tr(run, 'workflow.engine.branchFalse');
+    if (trig === 'done') return condOk.every(Boolean) ? 'ready' : branch();
+    if (trig === 'all') return n === edges.length ? 'ready' : condOk.every(Boolean) ? this.tr(run, 'workflow.engine.notAllUpstream') : branch();
+    if (trig === 'any') return n >= 1 ? 'ready' : this.tr(run, 'workflow.engine.noUpstream');
+    return n >= trig.quorum ? 'ready' : this.tr(run, 'workflow.engine.quorumShort', { n: trig.quorum });
   }
 
   private settle(run: WorkflowRun, nr: NodeRun, status: NodeStatus, why?: string): void {
@@ -597,13 +621,13 @@ export class WorkflowEngine {
     nr.feedback = '';
     nr.attempt++;
     this.resetBody(run, nd, 1);
-    this.event(run, 'loop.iteration', nd.id, `第 1/${nr.maxIterations} 輪`);
+    this.event(run, 'loop.iteration', nd.id, this.tr(run, 'workflow.engine.round', { i: 1, max: nr.maxIterations }));
   }
 
   private resetBody(run: WorkflowRun, nd: NodeDef, iteration: number): void {
     for (const b of nd.body!) {
       const br = this.node(run, b.id);
-      this.abortNode(run, br, '迴圈下一輪');
+      this.abortNode(run, br, this.tr(run, 'workflow.engine.nextRound'));
       Object.assign(br, { status: 'pending', iteration, output: undefined, result: undefined, error: undefined, block: undefined, startedAt: undefined, finishedAt: undefined, retriesUsed: 0 });
     }
   }
@@ -615,21 +639,21 @@ export class WorkflowEngine {
     const met = exit.status === 'ok' && evalCondition(nd.until!, this.ctx(run), untilNode);
     if (met) {
       Object.assign(l, { status: 'ok', output: outNode.output, result: outNode.result, finishedAt: this.now() });
-      this.event(run, 'node.ok', nd.id, `第 ${l.iteration} 輪達成結束條件`);
+      this.event(run, 'node.ok', nd.id, this.tr(run, 'workflow.engine.exitMet', { i: l.iteration }));
       return;
     }
     l.prev = Object.fromEntries(nd.body!.map((b) => [b.id, this.node(run, b.id).output ?? '']));
-    l.feedback = [exit.output ?? '', exit.error ? `（${exit.error}）` : ''].join('').trim();
+    l.feedback = [exit.output ?? '', exit.error ? this.tr(run, 'workflow.paren', { text: exit.error }) : ''].join('').trim();
     if ((l.iteration ?? 1) < (l.maxIterations ?? 1)) {
       l.iteration = (l.iteration ?? 1) + 1;
       this.resetBody(run, nd, l.iteration);
-      this.event(run, 'loop.iteration', nd.id, `第 ${l.iteration}/${l.maxIterations} 輪`);
+      this.event(run, 'loop.iteration', nd.id, this.tr(run, 'workflow.engine.round', { i: l.iteration, max: l.maxIterations }));
       return;
     }
     l.status = 'blocked';
     l.output = outNode.output;
     l.result = outNode.result;
-    l.block = { kind: 'loop', reason: `跑滿 ${l.maxIterations} 輪仍未達成結束條件` };
+    l.block = { kind: 'loop', reason: this.tr(run, 'workflow.engine.loopExhausted', { max: l.maxIterations }) };
     this.event(run, 'node.blocked', nd.id, l.block.reason);
     void this.blockCard(run, nd, l);
   }
@@ -658,9 +682,9 @@ export class WorkflowEngine {
       if (!nr.threadId) {
         try {
           nr.threadId = await this.d.createTopic(run.target.chatId, `🧩 ${nd.title ?? nd.id} · ${run.workflow}`.slice(0, 120), botOf(run.target));
-          this.event(run, 'node.topic', nd.id, `開了新話題 ${nr.threadId}`);
+          this.event(run, 'node.topic', nd.id, this.tr(run, 'workflow.engine.topicOpened', { id: nr.threadId }));
         } catch (e: any) {
-          this.event(run, 'node.topic', nd.id, `開不了新話題（${e?.message || e}），改在這裡執行`);
+          this.event(run, 'node.topic', nd.id, this.tr(run, 'workflow.engine.topicFailed', { error: e?.message || String(e) }));
         }
       }
       if (nr.threadId) return { chatId: run.target.chatId, threadId: nr.threadId, bot };
@@ -669,18 +693,29 @@ export class WorkflowEngine {
   }
 
   private buildPrompt(run: WorkflowRun, nd: NodeDef, nr: NodeRun): string {
+    return this.inRun(run, () => this.buildPromptHere(run, nd, nr));
+  }
+
+  private buildPromptHere(run: WorkflowRun, nd: NodeDef, nr: NodeRun): string {
     const ctx = this.ctx(run, nd);
     const l = nr.loop ? this.node(run, nr.loop) : undefined;
-    const head = `[Workflow ${run.workflow}（run ${run.id}）· 節點 ${nd.id}${nd.title ? `「${nd.title}」` : ''}${l ? ` · 迴圈 ${l.id} 第 ${l.iteration}/${l.maxIterations} 輪` : ''}${nr.attempt > 1 ? ` · 第 ${nr.attempt} 次嘗試` : ''}。你這一回合的最終回覆（send 模式：最後一則 final）會交給後續節點。]`;
+    const head = t('workflow.engine.prompt.head', {
+      name: run.workflow,
+      id: run.id,
+      node: nd.id,
+      title: nd.title ? t('workflow.quote', { text: nd.title }) : '',
+      loop: l ? t('workflow.engine.prompt.loop', { id: l.id, i: l.iteration, max: l.maxIterations }) : '',
+      attempt: nr.attempt > 1 ? t('workflow.engine.prompt.attempt', { n: nr.attempt }) : '',
+    });
     const body = renderTemplate(nd.prompt!, ctx);
     const parts = [head, body];
     const refsNodes = /\{\{\s*(?:nodes|steps|prev|inputs)\b/.test(nd.prompt!);
     const want = nd.inputs === true ? edgesOf(nd).map((e) => e.from) : Array.isArray(nd.inputs) ? nd.inputs : nd.inputs === undefined && !refsNodes ? edgesOf(nd).map((e) => e.from) : [];
-    if (want.length) parts.push(`[上游產出]\n${this.inputsText(run, want)}`);
-    if (l && (l.iteration ?? 1) > 1 && l.feedback && !/\{\{\s*loop\.(feedback|prev)/.test(nd.prompt!)) parts.push(`[上一輪的結果（未達成結束條件）]\n${cut(l.feedback, 4000)}`);
-    if (nr.gate?.edit) parts.push(`[使用者核准前的修改指示]\n${nr.gate.edit}`);
-    if (nr.revisitNote) parts.push(`[退回重做]\n${nr.revisitNote}`);
-    if (nr.attempt > 1 && nr.attempts.at(-2)?.error) parts.push(`[上一次嘗試失敗：${nr.attempts.at(-2)!.error}]`);
+    if (want.length) parts.push(t('workflow.engine.prompt.inputs', { text: this.inputsText(run, want) }));
+    if (l && (l.iteration ?? 1) > 1 && l.feedback && !/\{\{\s*loop\.(feedback|prev)/.test(nd.prompt!)) parts.push(t('workflow.engine.prompt.feedback', { text: cut(l.feedback, 4000) }));
+    if (nr.gate?.edit) parts.push(t('workflow.engine.prompt.edit', { text: nr.gate.edit }));
+    if (nr.revisitNote) parts.push(t('workflow.engine.prompt.revisit', { text: nr.revisitNote }));
+    if (nr.attempt > 1 && nr.attempts.at(-2)?.error) parts.push(t('workflow.engine.prompt.lastError', { error: nr.attempts.at(-2)!.error }));
     const ri = resultInstruction(nd);
     if (ri) parts.push(ri);
     return parts.join('\n\n');
@@ -724,7 +759,7 @@ export class WorkflowEngine {
       const key = keyOf(target);
       while (this.locks.has(key) || this.d.busy(target)) {
         if (!alive()) return;
-        if (this.now() > deadline) throw new WorkflowError('等待會話空閒逾時');
+        if (this.now() > deadline) throw new WorkflowError(this.tr(run, 'workflow.engine.idleTimeout'));
         await this.sleep(this.d.pollMs ?? 2000, ctl);
       }
       if (!alive()) return;
@@ -735,20 +770,20 @@ export class WorkflowEngine {
       const prompt = this.buildPrompt(run, nd, nr);
       attempt.prompt = cut(prompt, KEEP_ATTEMPT);
       attempt.bot = target.bot;
-      this.event(run, 'node.start', nd.id, `第 ${nr.attempt} 次嘗試${target.threadId !== run.target.threadId ? `（話題 ${target.threadId}）` : ''}`);
+      this.event(run, 'node.start', nd.id, this.tr(run, 'workflow.engine.ev.attempt', { n: nr.attempt, topic: target.threadId !== run.target.threadId ? this.tr(run, 'workflow.engine.ev.attemptTopic', { id: target.threadId }) : '' }));
       this.save(run);
       this.board(run);
       if (nr.threadId) await this.nodeCard(run, nd, nr);
       ctl.target = target;
       const r = await this.d.deliver(target, prompt, {
-        notice: nr.threadId ? undefined : `🧩 <b>${escapeHtml(run.workflow)}</b> · 節點 <code>${escapeHtml(nd.id)}</code>${nr.loop ? `（第 ${nr.iteration} 輪）` : ''}`,
+        notice: nr.threadId ? undefined : this.tr(run, 'workflow.engine.notice', { name: escapeHtml(run.workflow), node: escapeHtml(nd.id), round: nr.loop ? this.tr(run, 'workflow.engine.noticeRound', { n: nr.iteration }) : '' }),
         agent: nd.agent,
         model: nd.model,
         effort: nd.effort,
         cwd: nd.cwd ? expandHome(nd.cwd) : undefined,
         fromId: run.startedBy.userId,
       });
-      if (!r) throw new WorkflowError('訊息沒有送進會話');
+      if (!r) throw new WorkflowError(this.tr(run, 'workflow.engine.notDelivered'));
       nr.sessionId = r.sessionId;
       attempt.sessionId = r.sessionId;
       if (r.note) attempt.note = r.note;
@@ -756,11 +791,11 @@ export class WorkflowEngine {
       if (end === 'aborted') return;
       if (end === 'timeout') {
         await this.d.stop(target).catch(() => {});
-        throw new WorkflowError(`逾時（${Math.round(timeout / 60_000)} 分鐘）`);
+        throw new WorkflowError(this.tr(run, 'workflow.engine.timeout', { min: Math.round(timeout / 60_000) }));
       }
       const out = (await r.output) ?? '';
-      if (end === 'interrupted') throw new WorkflowError('回合被中斷');
-      if (end === 'error') throw new WorkflowError(`回合以錯誤結束${out ? `：${out.slice(-200)}` : ''}`);
+      if (end === 'interrupted') throw new WorkflowError(this.tr(run, 'workflow.engine.interrupted'));
+      if (end === 'error') throw new WorkflowError(this.tr(run, 'workflow.engine.turnError', { detail: out ? this.tr(run, 'workflow.colon', { text: out.slice(-200) }) : '' }));
       return this.complete(run, nd, nr, ctl, out);
     } catch (e: any) {
       if (!alive()) return;
@@ -782,14 +817,14 @@ export class WorkflowEngine {
     if (nd.result || nd.revisitTo?.length) {
       const json = extractJson(out);
       if (nd.result) {
-        const problem = checkResult(nd.result, json);
-        if (problem) return this.fail(run, nd, nr, `結構化結果不符：${problem}`);
+        const problem = withTargetLocale(run.target, () => checkResult(nd.result!, json));
+        if (problem) return this.fail(run, nd, nr, this.tr(run, 'workflow.engine.resultMismatch', { problem }));
         nr.result = Object.fromEntries(Object.keys(nd.result).filter((k) => json![k] !== undefined).map((k) => [k, json![k]]));
       }
       const to = json?.revisit;
       if (typeof to === 'string' && nd.revisitTo?.includes(to)) {
         this.closeAttempt(nr, 'ok', undefined, out);
-        return this.revisit(run, nd, nr, to, String(json?.reason ?? '').slice(0, 1000) || '（沒有寫原因）');
+        return this.revisit(run, nd, nr, to, String(json?.reason ?? '').slice(0, 1000) || this.tr(run, 'workflow.engine.noReason'));
       }
     }
     this.closeAttempt(nr, 'ok', undefined, out);
@@ -799,7 +834,7 @@ export class WorkflowEngine {
     this.event(run, 'node.ok', nd.id, nr.startedAt ? fmtDur(nr.finishedAt - nr.startedAt) : undefined);
     if (nr.threadId) void this.nodeCard(run, nd, nr);
     if (nd.abortIf && evalCondition(nd.abortIf, this.ctx(run), nd.id)) {
-      const msg = nd.abortMessage ? renderTemplate(nd.abortMessage, { ...this.ctx(run), prev: this.ctx(run).nodes[nd.id] }) : `節點 ${nd.id} 符合 abortIf`;
+      const msg = nd.abortMessage ? renderTemplate(nd.abortMessage, { ...this.ctx(run), prev: this.ctx(run).nodes[nd.id] }) : this.tr(run, 'workflow.engine.abortIf', { id: nd.id });
       void this.finish(run, 'aborted', msg);
       return;
     }
@@ -813,7 +848,7 @@ export class WorkflowEngine {
     if ((nr.retriesUsed ?? 0) < (nd.retries ?? 0)) {
       nr.retriesUsed = (nr.retriesUsed ?? 0) + 1;
       nr.status = 'pending';
-      this.event(run, 'node.retry', nd.id, `自動重試 ${nr.retriesUsed}/${nd.retries}：${error}`);
+      this.event(run, 'node.retry', nd.id, this.tr(run, 'workflow.engine.autoRetry', { n: nr.retriesUsed, max: nd.retries, error }));
       this.pump(run);
       return;
     }
@@ -825,7 +860,7 @@ export class WorkflowEngine {
       this.pump(run);
     } else if (mode === 'fail') {
       nr.status = 'error';
-      void this.finish(run, 'failed', `${run.def.version === 1 ? '步驟' : '節點'} ${nd.id} 失敗：${error}`);
+      void this.finish(run, 'failed', this.tr(run, run.def.version === 1 ? 'workflow.engine.stepFailed' : 'workflow.engine.nodeFailed', { id: nd.id, error }));
     } else {
       nr.status = 'blocked';
       nr.block = { kind: 'error', reason: error };
@@ -848,7 +883,7 @@ export class WorkflowEngine {
     if (b.pairLeft <= 0 || b.runLeft <= 0) {
       nr.status = 'blocked';
       nr.finishedAt = this.now();
-      nr.block = { kind: 'revisit', reason: `想退回 ${to} 重做，但回溯次數用完了（${b.pairLeft <= 0 ? `${nd.id}→${to}` : '整個 run'}）：${reason}`, revisit: { to, reason } };
+      nr.block = { kind: 'revisit', reason: this.tr(run, 'workflow.engine.revisitExhausted', { to, scope: b.pairLeft <= 0 ? `${nd.id}→${to}` : this.tr(run, 'workflow.engine.wholeRun'), reason }), revisit: { to, reason } };
       this.event(run, 'node.blocked', nd.id, nr.block.reason);
       void this.blockCard(run, nd, nr);
       this.pump(run);
@@ -856,20 +891,20 @@ export class WorkflowEngine {
     }
     run.revisits.pairs[pair] = (run.revisits.pairs[pair] ?? 0) + 1;
     run.revisits.total++;
-    this.event(run, 'node.revisit', nd.id, `退回 ${to}：${reason}`);
+    this.event(run, 'node.revisit', nd.id, this.tr(run, 'workflow.engine.ev.revisit', { to, reason }));
     const reset = [to, ...descendantsOf(run.def, to)];
     for (const id of reset) this.resetNode(run, id);
-    this.node(run, to).revisitNote = `下游節點 ${nd.id} 把這一步退回重做，原因：${reason}`;
-    void this.d.send(run.target, `↩️ 節點 <code>${escapeHtml(nd.id)}</code> 把 <code>${escapeHtml(to)}</code> 退回重做：${escapeHtml(reason.slice(0, 500))}`).catch(() => {});
+    this.node(run, to).revisitNote = this.tr(run, 'workflow.engine.revisitNote', { id: nd.id, reason });
+    void this.d.send(run.target, this.tr(run, 'workflow.engine.revisitMsg', { id: escapeHtml(nd.id), to: escapeHtml(to), reason: escapeHtml(reason.slice(0, 500)) })).catch(() => {});
     this.pump(run);
   }
 
   /** Back to pending (an in-flight attempt is stopped and ignored; gates ask again). */
   private resetNode(run: WorkflowRun, id: string): void {
     const nr = this.node(run, id);
-    this.abortNode(run, nr, '被重設');
-    if (nr.status === 'queued' || nr.status === 'running') this.closeAttempt(nr, 'cancelled', '被重設');
-    void this.retireCard(run, nr, '（節點已重設）');
+    this.abortNode(run, nr, this.tr(run, 'workflow.engine.reset'));
+    if (nr.status === 'queued' || nr.status === 'running') this.closeAttempt(nr, 'cancelled', this.tr(run, 'workflow.engine.reset'));
+    void this.retireCard(run, nr, this.tr(run, 'workflow.engine.resetNote'));
     Object.assign(nr, { status: 'pending', output: undefined, result: undefined, choice: undefined, error: undefined, block: undefined, finishedAt: undefined, retriesUsed: 0 });
     if (nr.gate) nr.gate = { ...nr.gate, decision: undefined, messageId: undefined };
     const nd = this.defNode(run, id);
@@ -879,47 +914,47 @@ export class WorkflowEngine {
   // ---------------------------------------------------------------- human actions
 
   /** Who acts, for messages and the event log. */
-  private by(userId?: number, label?: string): string {
-    return label ?? (userId ? `使用者 ${userId}` : '主機');
+  private by(userId?: number, label?: string, loc?: Locale): string {
+    return label ?? (userId ? t('workflow.by.user', { id: userId }, loc) : t('workflow.by.host', undefined, loc));
   }
 
   async approve(runRef: string, nodeId: string, o: { userId?: number; option?: number; by?: string } = {}): Promise<string> {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
     const nd = this.defNode(run, nodeId);
-    if (run.status !== 'running' || nr.status !== 'gate') throw new WorkflowError(`節點 ${nodeId} 沒有在等待核准（${NODE_LABEL[nr.status]}）`);
+    if (run.status !== 'running' || nr.status !== 'gate') throw new WorkflowError(t('workflow.engine.notAwaiting', { id: nodeId, status: nodeLabel(nr.status) }));
     this.checkApprover(nd, o.userId);
     const g = gateOf(nd)!;
     const choice = g.options ? g.options[o.option ?? 0] : undefined;
-    if (g.options && choice === undefined) throw new WorkflowError('沒有這個選項');
+    if (g.options && choice === undefined) throw new WorkflowError(t('workflow.engine.noOption'));
     nr.gate = { ...(nr.gate ?? {}), decision: 'approved', by: o.userId, at: this.now() };
     if (choice !== undefined) nr.choice = choice;
-    const who = this.by(o.userId, o.by);
-    this.event(run, 'gate.approved', nodeId, `${who}${choice ? `：${choice}` : ''}`);
+    const who = this.by(o.userId, o.by, this.loc(run));
+    this.event(run, 'gate.approved', nodeId, `${who}${choice ? this.tr(run, 'workflow.colon', { text: choice }) : ''}`);
     audit('workflow.gate', { run: run.id, node: nodeId, decision: 'approved', choice, userId: o.userId });
-    if (nr.gate.messageId) await this.d.edit(run.target, nr.gate.messageId, `${this.gateText(run, nd, nr)}\n\n✅ 已由 ${escapeHtml(who)} 核准${choice ? `：<b>${escapeHtml(choice)}</b>` : ''}`).catch(() => {});
+    if (nr.gate.messageId) await this.d.edit(run.target, nr.gate.messageId, `${this.gateText(run, nd, nr)}\n\n${this.tr(run, 'workflow.engine.approvedCard', { who: escapeHtml(who), choice: choice ? this.tr(run, 'workflow.colon', { text: `<b>${escapeHtml(choice)}</b>` }) : '' })}`).catch(() => {});
     if (nr.kind === 'gate') {
       nr.attempt++;
       Object.assign(nr, { status: 'ok', output: choice ?? 'approved', result: { choice: choice ?? 'approved' }, startedAt: nr.startedAt ?? this.now(), finishedAt: this.now() });
       if (choice === undefined) nr.choice = 'approved';
     } else nr.status = 'pending';
     this.pump(run);
-    return `已核准 ${nodeId}${choice ? `：${choice}` : ''}`;
+    return t('workflow.engine.approved', { id: nodeId, choice: choice ? t('workflow.colon', { text: choice }) : '' });
   }
 
   async reject(runRef: string, nodeId: string, o: { userId?: number; by?: string } = {}): Promise<string> {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
     const nd = this.defNode(run, nodeId);
-    if (run.status !== 'running' || nr.status !== 'gate') throw new WorkflowError(`節點 ${nodeId} 沒有在等待核准（${NODE_LABEL[nr.status]}）`);
+    if (run.status !== 'running' || nr.status !== 'gate') throw new WorkflowError(t('workflow.engine.notAwaiting', { id: nodeId, status: nodeLabel(nr.status) }));
     this.checkApprover(nd, o.userId);
     nr.gate = { ...(nr.gate ?? {}), decision: 'rejected', by: o.userId, at: this.now() };
-    const who = this.by(o.userId, o.by);
-    this.settle(run, nr, 'rejected', `由 ${who} 拒絕`);
+    const who = this.by(o.userId, o.by, this.loc(run));
+    this.settle(run, nr, 'rejected', this.tr(run, 'workflow.engine.rejectedBy', { who }));
     audit('workflow.gate', { run: run.id, node: nodeId, decision: 'rejected', userId: o.userId });
-    if (nr.gate.messageId) await this.d.edit(run.target, nr.gate.messageId, `${this.gateText(run, nd, nr)}\n\n🚫 已由 ${escapeHtml(who)} 拒絕`).catch(() => {});
+    if (nr.gate.messageId) await this.d.edit(run.target, nr.gate.messageId, `${this.gateText(run, nd, nr)}\n\n${this.tr(run, 'workflow.engine.rejectedCard', { who: escapeHtml(who) })}`).catch(() => {});
     this.pump(run);
-    return `已拒絕 ${nodeId}`;
+    return t('workflow.engine.rejected', { id: nodeId });
   }
 
   /** Change what a gated node will do (agent: extra instructions; send: the message). */
@@ -927,54 +962,54 @@ export class WorkflowEngine {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
     const nd = this.defNode(run, nodeId);
-    if (run.status !== 'running' || nr.status !== 'gate') throw new WorkflowError(`節點 ${nodeId} 沒有在等待核准`);
+    if (run.status !== 'running' || nr.status !== 'gate') throw new WorkflowError(t('workflow.engine.notAwaitingShort', { id: nodeId }));
     this.checkApprover(nd, o.userId);
-    if (nr.kind === 'gate' || gateOf(nd)?.edit === false) throw new WorkflowError('這個關卡不能修改');
-    const t = text.trim().slice(0, 4000);
-    if (!t) throw new WorkflowError('修改內容是空的');
-    nr.gate = { ...(nr.gate ?? {}), edit: t };
-    this.event(run, 'gate.edit', nodeId, `${this.by(o.userId, o.by)} 修改了內容`);
+    if (nr.kind === 'gate' || gateOf(nd)?.edit === false) throw new WorkflowError(t('workflow.engine.gateNoEdit'));
+    const txt = text.trim().slice(0, 4000);
+    if (!txt) throw new WorkflowError(t('workflow.engine.editEmpty'));
+    nr.gate = { ...(nr.gate ?? {}), edit: txt };
+    this.event(run, 'gate.edit', nodeId, this.tr(run, 'workflow.engine.ev.edited', { who: this.by(o.userId, o.by, this.loc(run)) }));
     if (nr.gate.messageId) await this.d.edit(run.target, nr.gate.messageId, this.gateText(run, nd, nr), this.gateButtons(run, nd)).catch(() => {});
     this.save(run);
-    return `已更新 ${nodeId} 的內容，請再按一次核准`;
+    return t('workflow.engine.edited', { id: nodeId });
   }
 
   private checkApprover(nd: NodeDef, userId?: number): void {
     const a = gateOf(nd)?.approvers;
-    if (a?.length && userId !== undefined && !a.includes(userId)) throw new WorkflowError('你不在這個關卡的核准人名單');
+    if (a?.length && userId !== undefined && !a.includes(userId)) throw new WorkflowError(t('workflow.engine.notApprover'));
   }
 
   /** Blocked / failed node: run it again (a finished run that failed or was interrupted is revived). */
   async retry(runRef: string, nodeId?: string, o: { userId?: number; by?: string } = {}): Promise<string> {
     const run = this.get(runRef);
     const revive = run.status === 'failed' || run.status === 'interrupted' || run.status === 'cancelled';
-    if (run.status !== 'running' && !revive) throw new WorkflowError(`run ${run.id} 已結束（${RUN_LABEL[run.status]}），不能重試`);
+    if (run.status !== 'running' && !revive) throw new WorkflowError(t('workflow.engine.cannotRetry', { id: run.id, status: runLabel(run.status) }));
     const cands = run.nodes.filter((n) => n.status === 'blocked' || n.status === 'error' || (revive && n.status === 'cancelled'));
     const targets = nodeId ? [this.node(run, nodeId)] : cands.slice(0, 1);
-    if (!targets.length) throw new WorkflowError('沒有受阻或失敗的節點可以重試');
-    for (const nr of targets) if (!['blocked', 'error', 'cancelled', 'rejected'].includes(nr.status)) throw new WorkflowError(`節點 ${nr.id} 是「${NODE_LABEL[nr.status]}」，不用重試`);
-    const who = this.by(o.userId, o.by);
+    if (!targets.length) throw new WorkflowError(t('workflow.engine.nothingToRetry'));
+    for (const nr of targets) if (!['blocked', 'error', 'cancelled', 'rejected'].includes(nr.status)) throw new WorkflowError(t('workflow.engine.noNeedRetry', { id: nr.id, status: nodeLabel(nr.status) }));
+    const who = this.by(o.userId, o.by, this.loc(run));
     if (revive) {
       run.status = 'running';
       run.finishedAt = undefined;
       run.reason = undefined;
       for (const n of run.nodes) if (n.status === 'cancelled' || (n.status === 'error' && onErrorOf(run.def, this.defNode(run, n.id)) !== 'continue')) this.reopen(run, n);
-      this.event(run, 'run.revive', undefined, `${who} 重新開始`);
+      this.event(run, 'run.revive', undefined, this.tr(run, 'workflow.engine.ev.revived', { who }));
     }
     for (const nr of targets) {
       if (nr.kind === 'loop' && nr.block?.kind === 'loop') {
         return this.grant(run.id, nr.id, o);
       }
       this.reopen(run, nr);
-      this.event(run, 'node.retry', nr.id, `${who} 重試`);
+      this.event(run, 'node.retry', nr.id, this.tr(run, 'workflow.engine.ev.retried', { who }));
     }
     audit('workflow.retry', { run: run.id, nodes: targets.map((t) => t.id), userId: o.userId });
     this.pump(run);
-    return `已重試 ${targets.map((t) => t.id).join(', ')}`;
+    return t('workflow.engine.retried', { ids: targets.map((x) => x.id).join(', ') });
   }
 
   private reopen(run: WorkflowRun, nr: NodeRun): void {
-    void this.retireCard(run, nr, '（已處理）');
+    void this.retireCard(run, nr, this.tr(run, 'workflow.engine.handled'));
     const keepGate = nr.status !== 'rejected' && nr.gate?.decision === 'approved' && nr.kind !== 'gate';
     Object.assign(nr, { status: 'pending', error: undefined, block: undefined, finishedAt: undefined, retriesUsed: 0 });
     if (nr.gate && !keepGate) nr.gate = { ...nr.gate, decision: undefined, messageId: undefined };
@@ -989,39 +1024,41 @@ export class WorkflowEngine {
   async skip(runRef: string, nodeId: string, o: { userId?: number; by?: string } = {}): Promise<string> {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
-    if (run.status !== 'running' || (nr.status !== 'blocked' && nr.status !== 'gate')) throw new WorkflowError(`節點 ${nodeId} 沒有受阻（${NODE_LABEL[nr.status]}）`);
-    void this.retireCard(run, nr, `⏭ 已由 ${this.by(o.userId, o.by)} 略過`);
+    if (run.status !== 'running' || (nr.status !== 'blocked' && nr.status !== 'gate')) throw new WorkflowError(t('workflow.engine.notBlocked', { id: nodeId, status: nodeLabel(nr.status) }));
+    const who = this.by(o.userId, o.by, this.loc(run));
+    void this.retireCard(run, nr, this.tr(run, 'workflow.engine.skippedCard', { who }));
     nr.block = undefined;
-    this.settle(run, nr, 'skipped', `由 ${this.by(o.userId, o.by)} 略過`);
+    this.settle(run, nr, 'skipped', this.tr(run, 'workflow.engine.skippedBy', { who }));
     if (nr.kind === 'loop') for (const b of this.defNode(run, nodeId).body ?? []) {
       const br = this.node(run, b.id);
       if (!TERMINAL.has(br.status)) this.settle(run, br, 'skipped');
     }
     this.pump(run);
-    return `已略過 ${nodeId}`;
+    return t('workflow.engine.skipped', { id: nodeId });
   }
 
   /** Blocked node: accept what it has (loop: last round's output; revisit: do not send back). */
   async accept(runRef: string, nodeId: string, o: { userId?: number; by?: string } = {}): Promise<string> {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
-    if (run.status !== 'running' || nr.status !== 'blocked' || (nr.block?.kind !== 'loop' && nr.block?.kind !== 'revisit')) throw new WorkflowError(`節點 ${nodeId} 沒有可以接受的結果`);
-    void this.retireCard(run, nr, `✅ 已由 ${this.by(o.userId, o.by)} 接受目前結果`);
+    if (run.status !== 'running' || nr.status !== 'blocked' || (nr.block?.kind !== 'loop' && nr.block?.kind !== 'revisit')) throw new WorkflowError(t('workflow.engine.nothingToAccept', { id: nodeId }));
+    const who = this.by(o.userId, o.by, this.loc(run));
+    void this.retireCard(run, nr, this.tr(run, 'workflow.engine.acceptedCard', { who }));
     nr.block = undefined;
-    this.settle(run, nr, 'ok', `${this.by(o.userId, o.by)} 接受目前結果`);
+    this.settle(run, nr, 'ok', this.tr(run, 'workflow.engine.acceptedBy', { who }));
     this.pump(run);
-    return `已接受 ${nodeId} 的結果`;
+    return t('workflow.engine.accepted', { id: nodeId });
   }
 
   /** Loop at its limit: one more round. Revisit budget used up: +1 and send back. */
   async grant(runRef: string, nodeId?: string, o: { userId?: number; by?: string } = {}): Promise<string> {
     const run = this.get(runRef);
-    if (run.status !== 'running') throw new WorkflowError(`run ${run.id} 已結束`);
+    if (run.status !== 'running') throw new WorkflowError(t('workflow.engine.runFinished', { id: run.id }));
     const nr = nodeId ? this.node(run, nodeId) : run.nodes.find((n) => n.status === 'blocked' && (n.block?.kind === 'loop' || n.block?.kind === 'revisit'));
-    if (!nr || nr.status !== 'blocked' || (nr.block?.kind !== 'loop' && nr.block?.kind !== 'revisit')) throw new WorkflowError('沒有跑滿的迴圈或用完的回溯額度可以追加');
-    const who = this.by(o.userId, o.by);
+    if (!nr || nr.status !== 'blocked' || (nr.block?.kind !== 'loop' && nr.block?.kind !== 'revisit')) throw new WorkflowError(t('workflow.engine.nothingToGrant'));
+    const who = this.by(o.userId, o.by, this.loc(run));
     const nd = this.defNode(run, nr.id);
-    void this.retireCard(run, nr, `➕ 已由 ${who} 追加`);
+    void this.retireCard(run, nr, this.tr(run, 'workflow.engine.grantedCard', { who }));
     audit('workflow.grant', { run: run.id, node: nr.id, kind: nr.block.kind, userId: o.userId });
     if (nr.block.kind === 'loop') {
       nr.maxIterations = (nr.maxIterations ?? 1) + 1;
@@ -1029,9 +1066,9 @@ export class WorkflowEngine {
       nr.status = 'running';
       nr.block = undefined;
       this.resetBody(run, nd, nr.iteration);
-      this.event(run, 'loop.grant', nr.id, `${who} 追加 1 輪（第 ${nr.iteration}/${nr.maxIterations} 輪）`);
+      this.event(run, 'loop.grant', nr.id, this.tr(run, 'workflow.engine.ev.grantRound', { who, i: nr.iteration, max: nr.maxIterations }));
       this.pump(run);
-      return `已追加 1 輪：${nr.id} 第 ${nr.iteration}/${nr.maxIterations} 輪`;
+      return t('workflow.engine.grantedRound', { id: nr.id, i: nr.iteration, max: nr.maxIterations });
     }
     const rv = nr.block.revisit!;
     const pair = `${nr.id}>${rv.to}`;
@@ -1040,35 +1077,40 @@ export class WorkflowEngine {
     if (b.runLeft <= 0) run.revisits.grantTotal++;
     nr.block = undefined;
     nr.status = 'running';
-    this.event(run, 'revisit.grant', nr.id, `${who} 准許回溯 +1`);
+    this.event(run, 'revisit.grant', nr.id, this.tr(run, 'workflow.engine.ev.grantRevisit', { who }));
     this.revisit(run, nd, nr, rv.to, rv.reason);
-    return `已准許 ${nr.id} 退回 ${rv.to}`;
+    return t('workflow.engine.grantedRevisit', { id: nr.id, to: rv.to });
   }
 
   // ---------------------------------------------------------------- cards
 
   private gateText(run: WorkflowRun, nd: NodeDef, nr: NodeRun): string {
+    return this.inRun(run, () => this.gateTextHere(run, nd, nr));
+  }
+
+  private gateTextHere(run: WorkflowRun, nd: NodeDef, nr: NodeRun): string {
     const g = gateOf(nd)!;
     const ctx = this.ctx(run, nd);
-    const lines = [`🛂 <b>需要核准</b>：節點 <code>${escapeHtml(nd.id)}</code>${nd.title ? ` ${escapeHtml(nd.title)}` : ''}（${escapeHtml(run.workflow)} · run <code>${run.id}</code>）`];
+    const lines = [t('workflow.engine.gate.head', { id: escapeHtml(nd.id), title: nd.title ? ` ${escapeHtml(nd.title)}` : '', name: escapeHtml(run.workflow), run: run.id })];
     if (g.prompt) lines.push(escapeHtml(renderTemplate(g.prompt, ctx)));
-    if (nr.kind === 'send') lines.push(`<b>即將發出的訊息</b>：\n<blockquote>${escapeHtml(cut(nr.gate?.edit ?? renderTemplate(nd.send!, ctx), 1500))}</blockquote>`);
+    if (nr.kind === 'send') lines.push(t('workflow.engine.gate.send', { text: escapeHtml(cut(nr.gate?.edit ?? renderTemplate(nd.send!, ctx), 1500)) }));
     else if (nr.kind === 'agent') {
-      lines.push(`<b>任務</b>：\n<blockquote expandable>${escapeHtml(cut(renderTemplate(nd.prompt!, ctx), 1500))}</blockquote>`);
-      if (nr.gate?.edit) lines.push(`<b>修改指示</b>：${escapeHtml(nr.gate.edit)}`);
-    } else if (nr.kind === 'loop') lines.push(`迴圈最多 ${nd.maxIterations} 輪`);
-    if (g.approvers?.length) lines.push(`核准人：${g.approvers.join(', ')}`);
+      lines.push(t('workflow.engine.gate.task', { text: escapeHtml(cut(renderTemplate(nd.prompt!, ctx), 1500)) }));
+      if (nr.gate?.edit) lines.push(t('workflow.engine.gate.edit', { text: escapeHtml(nr.gate.edit) }));
+    } else if (nr.kind === 'loop') lines.push(t('workflow.engine.gate.loop', { n: nd.maxIterations }));
+    if (g.approvers?.length) lines.push(t('workflow.engine.gate.approvers', { list: g.approvers.join(', ') }));
     return lines.join('\n');
   }
 
   private gateButtons(run: WorkflowRun, nd: NodeDef): Button[][] {
     const g = gateOf(nd)!;
     const id = nd.id;
-    const opts = g.options ? g.options.map((o, i) => ({ text: `✅ ${o}`, data: `wf:ap:${run.id}:${id}:${i}` })) : [{ text: '✅ 通過', data: `wf:ap:${run.id}:${id}:0` }];
+    const b = (k: MessageKey) => this.tr(run, k);
+    const opts = g.options ? g.options.map((o, i) => ({ text: `✅ ${o}`, data: `wf:ap:${run.id}:${id}:${i}` })) : [{ text: b('workflow.engine.btn.approve'), data: `wf:ap:${run.id}:${id}:0` }];
     const rows: Button[][] = [];
     for (let i = 0; i < opts.length; i += 2) rows.push(opts.slice(i, i + 2));
-    const last: Button[] = [{ text: '❌ 拒絕', data: `wf:rj:${run.id}:${id}` }];
-    if (nodeKind(nd) !== 'gate' && nodeKind(nd) !== 'loop' && g.edit !== false) last.push({ text: '✏️ 修改', data: `wf:ed:${run.id}:${id}` });
+    const last: Button[] = [{ text: b('workflow.engine.btn.reject'), data: `wf:rj:${run.id}:${id}` }];
+    if (nodeKind(nd) !== 'gate' && nodeKind(nd) !== 'loop' && g.edit !== false) last.push({ text: b('workflow.engine.btn.edit'), data: `wf:ed:${run.id}:${id}` });
     rows.push(last);
     return rows;
   }
@@ -1086,13 +1128,14 @@ export class WorkflowEngine {
   private blockButtons(run: WorkflowRun, nr: NodeRun): Button[][] {
     const k = nr.block?.kind;
     const p = `${run.id}:${nr.id}`;
-    if (k === 'loop') return [[{ text: '➕ 追加 1 輪', data: `wf:gr:${p}` }, { text: '✅ 用最後結果', data: `wf:ac:${p}` }], [{ text: '⏭ 略過', data: `wf:sk:${p}` }, { text: '⏹ 取消 run', data: `wf:cx:${run.id}` }]];
-    if (k === 'revisit') return [[{ text: '➕ 准許回溯 +1', data: `wf:gr:${p}` }, { text: '➡️ 不退回，繼續', data: `wf:ac:${p}` }], [{ text: '⏹ 取消 run', data: `wf:cx:${run.id}` }]];
-    return [[{ text: '🔄 重試', data: `wf:rt:${p}` }, { text: '⏭ 略過', data: `wf:sk:${p}` }], [{ text: '⏹ 取消 run', data: `wf:cx:${run.id}` }]];
+    const b = (key: MessageKey) => this.tr(run, key);
+    if (k === 'loop') return [[{ text: b('workflow.engine.btn.moreRound'), data: `wf:gr:${p}` }, { text: b('workflow.engine.btn.useLast'), data: `wf:ac:${p}` }], [{ text: b('workflow.engine.btn.skip'), data: `wf:sk:${p}` }, { text: b('workflow.engine.btn.cancelRun'), data: `wf:cx:${run.id}` }]];
+    if (k === 'revisit') return [[{ text: b('workflow.engine.btn.moreRevisit'), data: `wf:gr:${p}` }, { text: b('workflow.engine.btn.continue'), data: `wf:ac:${p}` }], [{ text: b('workflow.engine.btn.cancelRun'), data: `wf:cx:${run.id}` }]];
+    return [[{ text: b('workflow.engine.btn.retry'), data: `wf:rt:${p}` }, { text: b('workflow.engine.btn.skip'), data: `wf:sk:${p}` }], [{ text: b('workflow.engine.btn.cancelRun'), data: `wf:cx:${run.id}` }]];
   }
 
   private async blockCard(run: WorkflowRun, nd: NodeDef, nr: NodeRun): Promise<void> {
-    const text = `⚠️ <b>受阻</b>：節點 <code>${escapeHtml(nd.id)}</code>（${escapeHtml(run.workflow)} · run <code>${run.id}</code>）\n${escapeHtml(nr.block?.reason ?? '')}`;
+    const text = this.tr(run, 'workflow.engine.blockCard', { id: escapeHtml(nd.id), name: escapeHtml(run.workflow), run: run.id, reason: escapeHtml(nr.block?.reason ?? '') });
     try {
       const id = await this.d.send(run.target, text, this.blockButtons(run, nr));
       if (nr.status === 'blocked' && nr.block) nr.block.messageId = id;
@@ -1107,26 +1150,36 @@ export class WorkflowEngine {
     const id = nr.status === 'gate' ? nr.gate?.messageId : nr.status === 'blocked' ? nr.block?.messageId : undefined;
     if (!id) return;
     const nd = this.defNode(run, nr.id);
-    const base = nr.status === 'gate' ? this.gateText(run, nd, nr) : `⚠️ 節點 <code>${escapeHtml(nr.id)}</code> 受阻：${escapeHtml(nr.block?.reason ?? '')}`;
+    const base = nr.status === 'gate' ? this.gateText(run, nd, nr) : this.tr(run, 'workflow.engine.blockedLine', { id: escapeHtml(nr.id), reason: escapeHtml(nr.block?.reason ?? '') });
     await this.d.edit(run.target, id, `${base}\n\n${escapeHtml(note)}`).catch(() => {});
   }
 
   /** Node card in its own topic (multi-topic): status, edited in place. */
   private async nodeCard(run: WorkflowRun, nd: NodeDef, nr: NodeRun): Promise<void> {
     if (!nr.threadId) return;
-    const t: Target = { chatId: run.target.chatId, threadId: nr.threadId, bot: botOf(run.target) };
+    const where: Target = { chatId: run.target.chatId, threadId: nr.threadId, bot: botOf(run.target) };
     const back = topicLink(run.target.chatId, run.target.threadId);
+    const loc = this.loc(run);
     const text = [
-      `🧩 <b>${escapeHtml(run.workflow)}</b> · 節點 <code>${escapeHtml(nd.id)}</code>${nd.title ? ` ${escapeHtml(nd.title)}` : ''}（run <code>${run.id}</code>）`,
-      `狀態：${NODE_LABEL[nr.status]}${nr.attempt > 1 ? ` · 第 ${nr.attempt} 次` : ''}${nr.loop ? ` · 第 ${nr.iteration} 輪` : ''}${nr.startedAt && nr.finishedAt ? ` · ${fmtDur(nr.finishedAt - nr.startedAt)}` : ''}`,
-      nr.error && nr.status !== 'ok' ? `錯誤：${escapeHtml(nr.error)}` : '',
-      back ? `<a href="${back}">回到進度板</a>` : '',
+      t('workflow.engine.card.head', { name: escapeHtml(run.workflow), id: escapeHtml(nd.id), title: nd.title ? ` ${escapeHtml(nd.title)}` : '', run: run.id }, loc),
+      t(
+        'workflow.engine.card.status',
+        {
+          status: nodeLabel(nr.status, loc),
+          attempt: nr.attempt > 1 ? t('workflow.board.attempt', { n: nr.attempt }, loc) : '',
+          round: nr.loop ? t('workflow.engine.card.round', { n: nr.iteration }, loc) : '',
+          dur: nr.startedAt && nr.finishedAt ? ` · ${fmtDur(nr.finishedAt - nr.startedAt)}` : '',
+        },
+        loc,
+      ),
+      nr.error && nr.status !== 'ok' ? t('workflow.engine.card.error', { error: escapeHtml(nr.error) }, loc) : '',
+      back ? t('workflow.engine.card.back', { url: back }, loc) : '',
     ]
       .filter(Boolean)
       .join('\n');
     try {
-      if (nr.cardId) await this.d.edit(t, nr.cardId, text);
-      else nr.cardId = await this.d.send(t, text);
+      if (nr.cardId) await this.d.edit(where, nr.cardId, text);
+      else nr.cardId = await this.d.send(where, text);
     } catch (e: any) {
       warn('workflow node card', e?.message || e);
     }
@@ -1147,11 +1200,11 @@ export class WorkflowEngine {
         case 'ed': {
           const run = this.get(runId);
           const nr = this.node(run, node);
-          if (nr.status !== 'gate') return '這個關卡已處理';
+          if (nr.status !== 'gate') return t('workflow.engine.gateHandled');
           this.checkApprover(this.defNode(run, node), userId);
           this.edits.set(userId, { kind: 'gate', run: run.id, node, chatId: run.target.chatId, threadId: run.target.threadId, exp: this.now() + EDIT_TTL });
-          await this.d.send(run.target, `✏️ 請<b>回覆這則訊息</b>，寫下節點 <code>${escapeHtml(node)}</code> 的${nr.kind === 'send' ? '新訊息內容' : '修改指示'}（10 分鐘內有效；也可以用 /workflow edit ${run.id} ${escapeHtml(node)} 內容）。`).catch(() => {});
-          return '請回覆修改內容';
+          await this.d.send(run.target, this.tr(run, 'workflow.engine.editPrompt', { node: escapeHtml(node), what: this.tr(run, nr.kind === 'send' ? 'workflow.engine.editWhatSend' : 'workflow.engine.editWhatAgent'), run: run.id })).catch(() => {});
+          return t('workflow.engine.replyEdit');
         }
         case 'rt':
           return await this.retry(runId, node, o);
@@ -1162,13 +1215,13 @@ export class WorkflowEngine {
         case 'gr':
           return await this.grant(runId, node, o);
         case 'cx':
-          await this.cancel(runId, `使用者 ${userId}`);
-          return '已取消';
+          await this.cancel(runId, this.by(userId, undefined, localeForTarget(this.get(runId).target)));
+          return t('workflow.msg.cancelled');
         default:
-          return '看不懂的按鈕';
+          return t('workflow.err.unknownButton');
       }
     } catch (e: any) {
-      return e instanceof WorkflowError ? e.message : `錯誤：${e?.message || e}`;
+      return e instanceof WorkflowError ? e.message : t('workflow.err.generic', { error: e?.message || String(e) });
     }
   }
 
@@ -1189,7 +1242,11 @@ export class WorkflowEngine {
 
   // ---------------------------------------------------------------- finish / board / misc
 
-  private async finish(run: WorkflowRun, status: RunStatus, reason?: string): Promise<void> {
+  private finish(run: WorkflowRun, status: RunStatus, reason?: string): Promise<void> {
+    return this.inRun(run, () => this.finishHere(run, status, reason));
+  }
+
+  private async finishHere(run: WorkflowRun, status: RunStatus, reason?: string): Promise<void> {
     if (run.status !== 'running') return;
     run.status = status;
     run.finishedAt = this.now();
@@ -1197,9 +1254,9 @@ export class WorkflowEngine {
     for (const nr of run.nodes) {
       if (TERMINAL.has(nr.status)) continue;
       const open = nr.status === 'gate' || nr.status === 'blocked';
-      if (open) void this.retireCard(run, nr, `（run 已${RUN_LABEL[status]}）`);
-      this.abortNode(run, nr, RUN_LABEL[status]);
-      if (nr.status === 'queued' || nr.status === 'running') this.closeAttempt(nr, 'cancelled', RUN_LABEL[status]);
+      if (open) void this.retireCard(run, nr, t('workflow.engine.runEnded', { status: runLabel(status) }));
+      this.abortNode(run, nr, runLabel(status));
+      if (nr.status === 'queued' || nr.status === 'running') this.closeAttempt(nr, 'cancelled', runLabel(status));
       nr.status = status === 'ok' || (status === 'aborted' && nr.status === 'pending') ? 'skipped' : 'cancelled';
     }
     for (const [u, e] of this.edits) if (e.run === run.id) this.edits.delete(u);
@@ -1210,7 +1267,7 @@ export class WorkflowEngine {
     await this.board(run, true);
     if (status !== 'ok') {
       // The end of a failed / aborted run is worth a new message (the board is far up).
-      await this.d.send(run.target, `🧩 ${escapeHtml(run.workflow)}（run <code>${run.id}</code>）${RUN_LABEL[status]}${reason ? `：${escapeHtml(reason)}` : ''}`).catch(() => {});
+      await this.d.send(run.target, t('workflow.engine.finished', { name: escapeHtml(run.workflow), id: run.id, status: runLabel(status), reason: reason ? t('workflow.colon', { text: escapeHtml(reason) }) : '' })).catch(() => {});
     }
   }
 
@@ -1220,11 +1277,11 @@ export class WorkflowEngine {
   }
 
   private boardButtons(run: WorkflowRun): Button[][] | undefined {
-    return run.status === 'running' ? [[{ text: '⏹ 取消 run', data: `wf:cx:${run.id}` }]] : undefined;
+    return run.status === 'running' ? [[{ text: this.tr(run, 'workflow.engine.btn.cancelRun'), data: `wf:cx:${run.id}` }]] : undefined;
   }
 
   statusHtml(run: WorkflowRun): string {
-    return boardHtml(run);
+    return this.inRun(run, () => boardHtml(run));
   }
 
   /** Edit the board in place (throttled; `now` forces it, e.g. at the end). */
@@ -1249,7 +1306,7 @@ export class WorkflowEngine {
     this.boardTimer.delete(run.id);
     this.boardAt.set(run.id, this.now());
     const prev = this.boardChain.get(run.id) ?? Promise.resolve();
-    const next = prev.then(() => this.d.edit(run.target, run.statusMessageId!, boardHtml(run), this.boardButtons(run)).catch((e) => warn('workflow board edit', e?.message)));
+    const next = prev.then(() => this.d.edit(run.target, run.statusMessageId!, this.inRun(run, () => boardHtml(run)), this.boardButtons(run)).catch((e) => warn('workflow board edit', e?.message)));
     this.boardChain.set(run.id, next);
     return next;
   }
@@ -1290,17 +1347,17 @@ export class WorkflowEngine {
    */
   async stop(o: { mode?: 'suspend' | 'cancel'; reason?: string } = {}): Promise<void> {
     if (o.mode === 'cancel') {
-      for (const run of this.active()) await this.finish(run, 'cancelled', o.reason ?? '工作流程引擎已停止').catch((e) => warn('workflow stop', e?.message));
+      for (const run of this.active()) await this.finish(run, 'cancelled', o.reason ?? this.tr(run, 'workflow.engine.stopped')).catch((e) => warn('workflow stop', e?.message));
     }
     this.stopped = true;
     for (const run of this.active()) {
       for (const nr of run.nodes) {
         const c = this.ctls.get(`${run.id}:${nr.id}`);
         if (!c || c.aborted) continue;
-        c.aborted = 'daemon 停止';
+        c.aborted = this.tr(run, 'workflow.engine.daemonStop');
         c.wake?.();
       }
-      this.event(run, 'run.suspend', undefined, 'daemon 停止，重啟後繼續');
+      this.event(run, 'run.suspend', undefined, this.tr(run, 'workflow.engine.ev.suspend'));
       this.dirty.add(run.id);
     }
     for (const t of this.boardTimer.values()) clearTimeout(t);

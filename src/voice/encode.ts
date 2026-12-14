@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { t } from '../i18n/index.js';
 
 /**
  * Audio conversion with ffmpeg (and opusenc from opus-tools as a second choice).
@@ -80,13 +81,13 @@ export async function toVoiceFile(input: string, outBase: string, exec: Exec = e
     await exec(c.ffmpeg, ['-y', '-loglevel', 'error', '-i', input, '-vn', '-ac', '1', '-c:a', 'libmp3lame', '-b:a', '64k', file]);
     return { file, format: 'mp3' };
   }
-  throw new Error('沒有可用的編碼器：請安裝 ffmpeg（含 libopus）或 opus-tools');
+  throw new Error(t('core.voice.noEncoder'));
 }
 
 /** 16 kHz mono WAV for local speech recognisers (whisper.cpp). */
 export async function toWav16k(input: string, out: string, exec: Exec = execTool): Promise<string> {
   const ff = which('ffmpeg');
-  if (!ff) throw new Error('需要 ffmpeg 才能把語音轉成 WAV');
+  if (!ff) throw new Error(t('core.voice.needFfmpeg'));
   await exec(ff, ['-y', '-loglevel', 'error', '-i', input, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', out]);
   return out;
 }

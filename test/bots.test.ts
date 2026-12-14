@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import { setAuditDir } from '../src/audit.ts';
 import { BotHub, BotRouter, formatBots, resolveBots } from '../src/bots.ts';
 import { keyOf, setPrimaryBot, Store, type Target } from '../src/store.ts';
+import { withLocale } from '../src/i18n/index.ts';
 import type { Transport } from '../src/transport.ts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-bots-'));
@@ -217,6 +218,7 @@ test('telegram: two bots in one process — per-bot targets, own-bot messages ig
     onMessage: async (m: any) => void inbound.push(m),
     command: async () => undefined,
     onButton: async () => '',
+    localeFor: () => 'zh-TW',
   };
   const cfg: any = { allowedUsers: [7], agents: {}, defaultAgent: 'x' };
   const router = new BotRouter();
@@ -275,4 +277,17 @@ test('telegram: two bots in one process — per-bot targets, own-bot messages ig
   } finally {
     for (const s of stops) await s();
   }
+});
+
+test('formatBots in English', () => {
+  const rows = [
+    { name: 'main', username: 'a_bot', primary: true, self: true, inChat: true, capabilities: ['code'] },
+    { name: 'far', remote: true, online: false, machine: 'm2' },
+  ] as any;
+  const out = withLocale('en', () => formatBots(rows));
+  assert.match(out, /main  @a_bot  capabilities: code  \(you, primary bot, in this chat\)/);
+  assert.match(out, /Other machines/);
+  assert.match(out, /\[m2\] far  \(offline\)/);
+  assert.doesNotMatch(out, /[\u4e00-\u9fff]/);
+  assert.equal(withLocale('en', () => formatBots([])), 'No bots');
 });

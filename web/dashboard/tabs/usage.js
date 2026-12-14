@@ -1,19 +1,20 @@
 // 用量 (usage ledger summary).
 import { api, el, head, table, fmtTok } from '../core.js';
+import { t } from '../i18n.js';
 
 let ui;
 
 export default {
   id: 'usage',
-  title: '用量',
-  group: '分析',
+  get title() { return t('nav.usage'); },
+  group: 'analytics',
   role: 'viewer',
   mount(root) {
-    const since = el('select', {}, ...[['1d', '近 24 小時'], ['7d', '近 7 天'], ['30d', '近 30 天'], ['90d', '近 90 天']].map(([v, t]) => el('option', { value: v, text: t, selected: v === '7d' })));
-    const by = el('select', {}, ...[['day', '依日期'], ['agent', '依 Agent'], ['chat', '依聊天'], ['session', '依會話'], ['model', '依模型']].map(([v, t]) => el('option', { value: v, text: t })));
-    ui = { since, by, h: head('用量', since, by), t: table(['', '回合', '會話', '輸入', '快取讀', '快取寫', '輸出', '費用 USD']) };
+    const since = el('select', {}, ...[['1d', t('usage.last24h')], ['7d', t('common.last7d')], ['30d', t('common.last30d')], ['90d', t('usage.last90d')]].map(([v, label]) => el('option', { value: v, text: label, selected: v === '7d' })));
+    const by = el('select', {}, ...[['day', t('usage.by.day')], ['agent', t('usage.by.agent')], ['chat', t('usage.by.chat')], ['session', t('usage.by.session')], ['model', t('usage.by.model')]].map(([v, label]) => el('option', { value: v, text: label })));
+    ui = { since, by, h: head(t('nav.usage'), since, by), t: table(['', t('usage.col.turns'), t('common.session'), t('common.input'), t('usage.col.cacheRead'), t('usage.col.cacheWrite'), t('common.output'), t('usage.col.cost')]) };
     for (const s of [since, by]) s.addEventListener('change', () => this.load());
-    root.append(ui.h, ui.t.wrap, el('p', { class: 'muted small' }, '只計 CLI 回報的數字，不從文字估算；沒有回報用量的 agent 不會出現。資料來源：', el('code', { text: 'usage/usage-YYYY-MM-DD.jsonl' }), '。'));
+    root.append(ui.h, ui.t.wrap, el('p', { class: 'muted small' }, t('usage.note.before'), el('code', { text: 'usage/usage-YYYY-MM-DD.jsonl' }), t('usage.note.after')));
   },
   async load() {
     const s = await api(`/api/usage?since=${encodeURIComponent(ui.since.value)}&by=${encodeURIComponent(ui.by.value)}`);
@@ -27,7 +28,7 @@ export default {
       el('td', { text: fmtTok(r.outputTokens) }),
       el('td', { text: r.costUsd != null ? r.costUsd.toFixed(3) : '-' }),
     );
-    ui.t.tbody.replaceChildren(...s.rows.map((r) => row(r)), row({ ...s.total, key: '合計' }, 'total'));
-    ui.h.meta.textContent = s.rows.length ? (s.invalid ? `${s.invalid} 行格式無效，未計入` : '') : '這段期間沒有用量紀錄';
+    ui.t.tbody.replaceChildren(...s.rows.map((r) => row(r)), row({ ...s.total, key: t('usage.total') }, 'total'));
+    ui.h.meta.textContent = s.rows.length ? (s.invalid ? t('usage.invalid', { n: s.invalid }) : '') : t('usage.empty');
   },
 };

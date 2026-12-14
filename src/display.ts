@@ -17,6 +17,7 @@ import { tmux } from './runners/tmux.js';
 import { ansiToText, renderAnsiPng, type RenderOpts, type ShotOptions } from './screenshot.js';
 import type { SessionRec, Target } from './store.js';
 import type { Button, Transport } from './transport.js';
+import { t } from './i18n/index.js';
 
 export type DisplayMode = 'hidden' | 'screenshot';
 
@@ -82,7 +83,7 @@ export async function capturePane(name: string): Promise<PaneShot> {
 
 /** Caption suffix for a copy-mode shot. */
 function scrollNote(shot: PaneShot): string {
-  return shot.scrolled ? ` · 捲動檢視（往上 ${shot.scrolled} 行）` : '';
+  return shot.scrolled ? t('core.display.scrolled', { n: shot.scrolled }) : '';
 }
 
 function clock(): string {
@@ -193,28 +194,28 @@ class LiveShot {
     }
     // Groups: live frames are optional traffic and leave room for the reply itself.
     if (!final && !this.hub.budget.allow(chat)) return;
-    const caption = `🖥 <b>終端畫面</b> · ${final ? '最後畫面' : '即時'} · ${clock()}${scrollNote(shot)}`;
-    const buttons: Button[][] | undefined = final ? undefined : [[{ text: '🙈 隱藏截圖', data: `disp:${this.rec.id}:hidden` }]];
+    const caption = t('core.display.caption.live', { mode: final ? t('core.display.caption.final') : t('core.display.caption.liveMode'), time: clock(), note: scrollNote(shot) });
+    const buttons: Button[][] | undefined = final ? undefined : [[{ text: t('core.display.hide'), data: `disp:${this.rec.id}:hidden` }]];
     this.hub.gate.mark(chat);
     this.hub.budget.note(chat);
-    const t = this.rec.target;
+    const tgt = this.rec.target;
     const tx = this.hub.deps.tx;
     const png = this.kind === 'text' ? undefined : await this.hub.renderPng(shot);
     const resend = this.msgId !== undefined && this.hub.update === 'resend' && !this.noDelete && !!tx.deleteMessage;
     const old = this.msgId;
     if (png && tx.sendPhoto) {
       this.kind = 'photo';
-      if (this.msgId === undefined || resend) this.msgId = await tx.sendPhoto(t, png, { caption, buttons });
-      else await tx.editPhoto!(t, this.msgId, png, { caption, buttons });
+      if (this.msgId === undefined || resend) this.msgId = await tx.sendPhoto(tgt, png, { caption, buttons });
+      else await tx.editPhoto!(tgt, this.msgId, png, { caption, buttons });
     } else {
       this.kind = 'text';
       const html = `${caption}\n${textSnapshot(shot.ansi)}`;
-      if (this.msgId === undefined || resend) this.msgId = await tx.send(t, html, { buttons });
-      else await tx.edit(t, this.msgId, html, { buttons });
+      if (this.msgId === undefined || resend) this.msgId = await tx.send(tgt, html, { buttons });
+      else await tx.edit(tgt, this.msgId, html, { buttons });
     }
     // Send first, then delete: there is never a moment without a frame.
     if (resend && old !== undefined) {
-      await tx.deleteMessage!(t, old).catch((e: any) => {
+      await tx.deleteMessage!(tgt, old).catch((e: any) => {
         // Too old (48 h) or no rights in this group: keep editing the newest frame instead.
         warn('screenshot: deleting the previous frame failed, editing in place from now on', e?.description || e?.message || e);
         this.noDelete = true;
@@ -227,7 +228,7 @@ class LiveShot {
 /** `<pre>` snapshot used when the PNG renderer is unavailable. */
 export function textSnapshot(ansi: string, max = 3500): string {
   const text = ansiToText(ansi, max);
-  return `<pre>${escapeHtml(text || '（畫面是空的）')}</pre>`;
+  return `<pre>${escapeHtml(text || t('core.display.empty'))}</pre>`;
 }
 
 export class DisplayHub {
@@ -315,9 +316,9 @@ export class DisplayHub {
     const none = this.deps.noScreen?.(rec);
     if (none) return none;
     const shot = await this.deps.capture(rec).catch(() => undefined);
-    if (!shot) return '這個會話目前沒有終端畫面（tmux 尚未啟動或已結束）。';
+    if (!shot) return t('core.display.noScreen');
     this.gate.mark(target.chatId);
-    const caption = `🖥 <b>終端畫面</b> · ${clock()}${scrollNote(shot)}`;
+    const caption = t('core.display.caption.once', { time: clock(), note: scrollNote(shot) });
     const png = await this.renderPng(shot);
     if (png && this.deps.tx.sendPhoto) await this.deps.tx.sendPhoto(target, png, { caption });
     else await this.deps.tx.send(target, `${caption}\n${textSnapshot(shot.ansi)}`);

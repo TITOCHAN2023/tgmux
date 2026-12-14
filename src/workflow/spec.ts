@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { t } from '../i18n/index.js';
 import { parseDuration } from '../schedule/spec.js';
 
 /**
@@ -155,7 +156,15 @@ export const MAX_TEMPLATE_OUTPUT = 8000;
 /** Kept for compatibility (v1 name). */
 export const MAX_STEPS = MAX_NODES;
 
-export class WorkflowError extends Error {}
+export class WorkflowError extends Error {
+  /** `not_found`: the run / draft / workflow does not exist (dashboard: 404). */
+  constructor(
+    message: string,
+    readonly code?: 'not_found',
+  ) {
+    super(message);
+  }
+}
 
 const TEMPLATE_RE = /\{\{\s*([\w.-]+)\s*\}\}/g;
 
@@ -243,7 +252,7 @@ export function topoOrder(scope: NodeDef[]): string[] {
   }
   if (order.length !== scope.length) {
     const stuck = scope.filter((n) => !order.includes(n.id)).map((n) => n.id);
-    throw new WorkflowError(`依賴有循環：${stuck.join(', ')}（要重複執行請用 loop 節點）`);
+    throw new WorkflowError(t('workflow.spec.cycle', { ids: stuck.join(', ') }));
   }
   return order;
 }
@@ -307,182 +316,182 @@ function fieldsOf(s: Scope, id: string): Set<string> | undefined {
 }
 
 function checkCondition(c: unknown, where: string, s: Scope, allowed: Set<string>, implicit: string | undefined): void {
-  if (!c || typeof c !== 'object' || Array.isArray(c)) throw new WorkflowError(`${where} 要是物件`);
+  if (!c || typeof c !== 'object' || Array.isArray(c)) throw new WorkflowError(t('workflow.spec.mustBeObject', { where }));
   const k = c as Condition;
-  for (const key of Object.keys(k)) if (!COND_KEYS.has(key)) throw new WorkflowError(`${where} 未知欄位：${key}`);
-  if (k.node !== undefined && k.step !== undefined) throw new WorkflowError(`${where} 的 node 和 step 只能選一個`);
+  for (const key of Object.keys(k)) if (!COND_KEYS.has(key)) throw new WorkflowError(t('workflow.spec.unknownFieldAt', { where, key }));
+  if (k.node !== undefined && k.step !== undefined) throw new WorkflowError(t('workflow.spec.cond.nodeOrStep', { where }));
   const ref = k.node ?? k.step;
-  if (ref !== undefined && !allowed.has(ref)) throw new WorkflowError(`${where} 的節點「${ref}」不是上游（只能測試已經完成的節點）`);
-  if (k.param !== undefined && !s.params.has(k.param)) throw new WorkflowError(`${where}.param 「${k.param}」沒有在 params 宣告`);
-  if (ref !== undefined && k.param !== undefined) throw new WorkflowError(`${where} 的 node 和 param 只能選一個`);
-  const tests = TESTS.filter((t) => (k as any)[t] !== undefined);
-  if (tests.length !== 1) throw new WorkflowError(`${where} 要剛好有一個 ${TESTS.join(' / ')}`);
-  if (ref === undefined && k.param === undefined && implicit === undefined) throw new WorkflowError(`${where} 要指定 node（沒有上游可以預設）`);
+  if (ref !== undefined && !allowed.has(ref)) throw new WorkflowError(t('workflow.spec.cond.notUpstream', { where, ref }));
+  if (k.param !== undefined && !s.params.has(k.param)) throw new WorkflowError(t('workflow.spec.cond.paramUndeclared', { where, param: k.param }));
+  if (ref !== undefined && k.param !== undefined) throw new WorkflowError(t('workflow.spec.cond.nodeOrParam', { where }));
+  const tests = TESTS.filter((x) => (k as any)[x] !== undefined);
+  if (tests.length !== 1) throw new WorkflowError(t('workflow.spec.cond.oneTest', { where, tests: TESTS.join(' / ') }));
+  if (ref === undefined && k.param === undefined && implicit === undefined) throw new WorkflowError(t('workflow.spec.cond.needNode', { where }));
   if (k.matches !== undefined) {
-    if (typeof k.matches !== 'string' || k.matches.length > 300) throw new WorkflowError(`${where}.matches 要是 300 字以內的正規表示式`);
+    if (typeof k.matches !== 'string' || k.matches.length > 300) throw new WorkflowError(t('workflow.spec.cond.matchesRegex', { where }));
     try {
       new RegExp(k.matches, 'i');
     } catch (e: any) {
-      throw new WorkflowError(`${where}.matches 不合法：${e?.message || e}`);
+      throw new WorkflowError(t('workflow.spec.cond.matchesInvalid', { where, error: e?.message || String(e) }));
     }
   }
-  if (k.contains !== undefined && typeof k.contains !== 'string') throw new WorkflowError(`${where}.contains 要是文字`);
-  for (const t of ['gt', 'gte', 'lt', 'lte'] as const) if (k[t] !== undefined && typeof k[t] !== 'number') throw new WorkflowError(`${where}.${t} 要是數字`);
-  for (const t of ['equals', 'notEquals'] as const) if (k[t] !== undefined && !['string', 'number', 'boolean'].includes(typeof k[t])) throw new WorkflowError(`${where}.${t} 要是文字、數字或 true/false`);
-  if (k.status !== undefined && !['ok', 'error', 'skipped', 'rejected'].includes(k.status)) throw new WorkflowError(`${where}.status 要是 ok / error / skipped / rejected`);
-  if (k.param !== undefined && (k.status !== undefined || k.field !== undefined)) throw new WorkflowError(`${where}：param 不能用 status 或 field`);
+  if (k.contains !== undefined && typeof k.contains !== 'string') throw new WorkflowError(t('workflow.spec.cond.containsText', { where }));
+  for (const op of ['gt', 'gte', 'lt', 'lte'] as const) if (k[op] !== undefined && typeof k[op] !== 'number') throw new WorkflowError(t('workflow.spec.cond.number', { where, op }));
+  for (const op of ['equals', 'notEquals'] as const) if (k[op] !== undefined && !['string', 'number', 'boolean'].includes(typeof k[op])) throw new WorkflowError(t('workflow.spec.cond.equalsType', { where, op }));
+  if (k.status !== undefined && !['ok', 'error', 'skipped', 'rejected'].includes(k.status)) throw new WorkflowError(t('workflow.spec.cond.status', { where }));
+  if (k.param !== undefined && (k.status !== undefined || k.field !== undefined)) throw new WorkflowError(t('workflow.spec.cond.paramNoStatus', { where }));
   if (k.field !== undefined) {
-    if (typeof k.field !== 'string' || !/^[\w-]{1,32}$/.test(k.field)) throw new WorkflowError(`${where}.field 不合法`);
-    if (k.status !== undefined) throw new WorkflowError(`${where}：field 不能和 status 一起用`);
+    if (typeof k.field !== 'string' || !/^[\w-]{1,32}$/.test(k.field)) throw new WorkflowError(t('workflow.spec.invalid', { where: `${where}.field` }));
+    if (k.status !== undefined) throw new WorkflowError(t('workflow.spec.cond.fieldWithStatus', { where }));
     const subject = ref ?? implicit!;
     const fields = fieldsOf(s, subject);
-    if (fields && !fields.has(k.field)) throw new WorkflowError(`${where}.field「${k.field}」不在節點 ${subject} 的 result 欄位（有：${[...fields].join(', ') || '無'}）`);
+    if (fields && !fields.has(k.field)) throw new WorkflowError(t('workflow.spec.cond.fieldUnknown', { where, field: k.field, node: subject, fields: [...fields].join(', ') || t('workflow.none') }));
   }
 }
 
-function checkTemplate(t: string, where: string, s: Scope, allowed: Set<string>, loopId: string | undefined): void {
-  for (const m of t.matchAll(TEMPLATE_RE)) {
+function checkTemplate(tpl: string, where: string, s: Scope, allowed: Set<string>, loopId: string | undefined): void {
+  for (const m of tpl.matchAll(TEMPLATE_RE)) {
     const ref = m[1];
     if (['input', 'inputs', 'run.id', 'prev.output', 'prev.status'].includes(ref)) continue;
     const p = ref.match(/^params\.([\w-]+)$/);
     if (p) {
-      if (!s.params.has(p[1])) throw new WorkflowError(`${where}：{{${ref}}} 沒有在 params 宣告`);
+      if (!s.params.has(p[1])) throw new WorkflowError(t('workflow.spec.tpl.paramUndeclared', { where, tpl: `{{${ref}}}` }));
       continue;
     }
     const n = ref.match(/^(?:steps|nodes)\.([\w-]+)\.(output|status|choice|attempt|iteration|result\.[\w-]+)$/);
     if (n) {
-      if (!allowed.has(n[1])) throw new WorkflowError(`${where}：{{${ref}}} 不是上游節點（只能引用依賴鏈上、前面的步驟）`);
+      if (!allowed.has(n[1])) throw new WorkflowError(t('workflow.spec.tpl.notUpstream', { where, tpl: `{{${ref}}}` }));
       continue;
     }
     const l = ref.match(/^loop\.(iteration|max|feedback|prev\.([\w-]+)\.output)$/);
     if (l) {
-      if (!loopId) throw new WorkflowError(`${where}：{{${ref}}} 只能用在 loop 的 body 裡`);
-      if (l[2] && s.loops.get(l[2]) !== loopId) throw new WorkflowError(`${where}：{{${ref}}} 不是同一個 loop 的節點`);
+      if (!loopId) throw new WorkflowError(t('workflow.spec.tpl.loopOnly', { where, tpl: `{{${ref}}}` }));
+      if (l[2] && s.loops.get(l[2]) !== loopId) throw new WorkflowError(t('workflow.spec.tpl.otherLoop', { where, tpl: `{{${ref}}}` }));
       continue;
     }
-    throw new WorkflowError(`${where}：看不懂的 {{${ref}}}（可用 input、inputs、params.X、nodes.ID.output|status|choice|result.F、prev.output、loop.iteration、loop.feedback、run.id）`);
+    throw new WorkflowError(t('workflow.spec.tpl.unknown', { where, tpl: `{{${ref}}}` }));
   }
 }
 
 const dur = (v: unknown, where: string) => {
   if (v === undefined) return;
   const ms = typeof v === 'string' ? parseDuration(v) : undefined;
-  if (!ms || ms < 10_000 || ms > MAX_STEP_TIMEOUT_MS) throw new WorkflowError(`${where} 要是 10s 到 6h 之間的時間（例如 "20m"）`);
+  if (!ms || ms < 10_000 || ms > MAX_STEP_TIMEOUT_MS) throw new WorkflowError(t('workflow.spec.duration', { where }));
 };
 
 function checkNodeShape(n: any, where: string, inBody: boolean, v1: boolean): void {
-  if (!n || typeof n !== 'object' || Array.isArray(n)) throw new WorkflowError(`${where} 要是物件`);
-  for (const k of Object.keys(n)) if (!NODE_KEYS.has(k)) throw new WorkflowError(`${where} 未知欄位：${k}`);
-  if (typeof n.id !== 'string' || !NODE_RE.test(n.id)) throw new WorkflowError(`${where}.id 要是英數、- 或 _（最多 32 字）`);
-  where = `${where}（${n.id}）`;
-  if (n.type !== undefined && !['agent', 'send', 'gate', 'loop'].includes(n.type)) throw new WorkflowError(`${where}.type 要是 agent / send / gate / loop`);
+  if (!n || typeof n !== 'object' || Array.isArray(n)) throw new WorkflowError(t('workflow.spec.mustBeObject', { where }));
+  for (const k of Object.keys(n)) if (!NODE_KEYS.has(k)) throw new WorkflowError(t('workflow.spec.unknownFieldAt', { where, key: k }));
+  if (typeof n.id !== 'string' || !NODE_RE.test(n.id)) throw new WorkflowError(t('workflow.spec.node.id', { where }));
+  where = t('workflow.spec.whereId', { where, id: n.id });
+  if (n.type !== undefined && !['agent', 'send', 'gate', 'loop'].includes(n.type)) throw new WorkflowError(t('workflow.spec.node.type', { where }));
   const kind = nodeKind(n);
-  if (v1 && n.prompt === undefined && n.send === undefined) throw new WorkflowError(`${where} 要剛好有 prompt 或 send 其中一個`);
-  if (n.prompt !== undefined && n.send !== undefined) throw new WorkflowError(`${where} 要剛好有 prompt 或 send 其中一個`);
-  if (kind === 'agent' && n.prompt === undefined) throw new WorkflowError(`${where}：agent 節點要有 prompt`);
-  if (kind === 'send' && n.send === undefined) throw new WorkflowError(`${where}：send 節點要有 send`);
-  if (kind === 'gate' && (n.prompt !== undefined || n.send !== undefined || !n.gate)) throw new WorkflowError(`${where}：gate 節點只有 gate（人工決定），不能有 prompt / send`);
-  if (kind === 'loop' && (n.prompt !== undefined || n.send !== undefined || !Array.isArray(n.body))) throw new WorkflowError(`${where}：loop 節點要有 body（節點陣列），不能有 prompt / send`);
-  if (kind !== 'loop') for (const k of ['body', 'maxIterations', 'until', 'output']) if (n[k] !== undefined) throw new WorkflowError(`${where}：${k} 只用在 loop 節點`);
+  if (v1 && n.prompt === undefined && n.send === undefined) throw new WorkflowError(t('workflow.spec.node.promptOrSend', { where }));
+  if (n.prompt !== undefined && n.send !== undefined) throw new WorkflowError(t('workflow.spec.node.promptOrSend', { where }));
+  if (kind === 'agent' && n.prompt === undefined) throw new WorkflowError(t('workflow.spec.node.agentPrompt', { where }));
+  if (kind === 'send' && n.send === undefined) throw new WorkflowError(t('workflow.spec.node.sendSend', { where }));
+  if (kind === 'gate' && (n.prompt !== undefined || n.send !== undefined || !n.gate)) throw new WorkflowError(t('workflow.spec.node.gateOnly', { where }));
+  if (kind === 'loop' && (n.prompt !== undefined || n.send !== undefined || !Array.isArray(n.body))) throw new WorkflowError(t('workflow.spec.node.loopBody', { where }));
+  if (kind !== 'loop') for (const k of ['body', 'maxIterations', 'until', 'output']) if (n[k] !== undefined) throw new WorkflowError(t('workflow.spec.node.loopOnlyField', { where, field: k }));
   for (const f of ['prompt', 'send'] as const) {
     if (n[f] === undefined) continue;
-    if (typeof n[f] !== 'string' || !n[f].trim() || n[f].length > 8000) throw new WorkflowError(`${where}.${f} 要是 1 到 8000 字的文字`);
+    if (typeof n[f] !== 'string' || !n[f].trim() || n[f].length > 8000) throw new WorkflowError(t('workflow.spec.node.textLen', { where, field: f }));
   }
-  if (n.title !== undefined && (typeof n.title !== 'string' || n.title.length > 80)) throw new WorkflowError(`${where}.title 要是 80 字以內的文字`);
+  if (n.title !== undefined && (typeof n.title !== 'string' || n.title.length > 80)) throw new WorkflowError(t('workflow.spec.node.title', { where }));
   if (kind !== 'agent') {
     for (const f of ['bot', 'agent', 'model', 'effort', 'cwd', 'timeout', 'result', 'retries', 'revisitTo', 'inputs'])
-      if (n[f] !== undefined && !(kind === 'loop' && f === 'timeout')) throw new WorkflowError(`${where}：${kind} 節點不能設 ${f}`);
+      if (n[f] !== undefined && !(kind === 'loop' && f === 'timeout')) throw new WorkflowError(t('workflow.spec.node.kindField', { where, kind, field: f }));
   }
   for (const f of ['bot', 'agent', 'model', 'effort'] as const) {
-    if (n[f] !== undefined && (typeof n[f] !== 'string' || !/^[\w.:/@+-]{1,100}$/.test(n[f]))) throw new WorkflowError(`${where}.${f} 不合法`);
+    if (n[f] !== undefined && (typeof n[f] !== 'string' || !/^[\w.:/@+-]{1,100}$/.test(n[f]))) throw new WorkflowError(t('workflow.spec.invalid', { where: `${where}.${f}` }));
   }
-  if (n.cwd !== undefined && (typeof n.cwd !== 'string' || !/^(~|\/)/.test(n.cwd) || n.cwd.length > 500 || n.cwd.includes('\0'))) throw new WorkflowError(`${where}.cwd 要是絕對路徑（或 ~ 開頭）`);
-  if (n.target !== undefined && n.target !== 'here' && n.target !== 'topic') throw new WorkflowError(`${where}.target 要是 "here" 或 "topic"`);
+  if (n.cwd !== undefined && (typeof n.cwd !== 'string' || !/^(~|\/)/.test(n.cwd) || n.cwd.length > 500 || n.cwd.includes('\0'))) throw new WorkflowError(t('workflow.spec.node.cwd', { where }));
+  if (n.target !== undefined && n.target !== 'here' && n.target !== 'topic') throw new WorkflowError(t('workflow.spec.node.target', { where }));
   dur(n.timeout, `${where}.timeout`);
-  if (n.onError !== undefined && !['block', 'fail', 'continue', 'abort'].includes(n.onError)) throw new WorkflowError(`${where}.onError 要是 "block"、"fail" 或 "continue"`);
-  if (n.retries !== undefined && (!Number.isInteger(n.retries) || n.retries < 0 || n.retries > 3)) throw new WorkflowError(`${where}.retries 要是 0 到 3`);
-  if (n.abortMessage !== undefined && (typeof n.abortMessage !== 'string' || n.abortMessage.length > 500)) throw new WorkflowError(`${where}.abortMessage 要是 500 字以內的文字`);
+  if (n.onError !== undefined && !['block', 'fail', 'continue', 'abort'].includes(n.onError)) throw new WorkflowError(t('workflow.spec.node.onError', { where }));
+  if (n.retries !== undefined && (!Number.isInteger(n.retries) || n.retries < 0 || n.retries > 3)) throw new WorkflowError(t('workflow.spec.node.retries', { where }));
+  if (n.abortMessage !== undefined && (typeof n.abortMessage !== 'string' || n.abortMessage.length > 500)) throw new WorkflowError(t('workflow.spec.node.abortMessage', { where }));
   if (n.trigger !== undefined) {
-    const t = n.trigger;
-    const ok = t === 'all' || t === 'any' || t === 'done' || (t && typeof t === 'object' && Number.isInteger(t.quorum) && t.quorum >= 1);
-    if (!ok) throw new WorkflowError(`${where}.trigger 要是 "all"、"any"、"done" 或 {"quorum": N}`);
+    const tr = n.trigger;
+    const ok = tr === 'all' || tr === 'any' || tr === 'done' || (tr && typeof tr === 'object' && Number.isInteger(tr.quorum) && tr.quorum >= 1);
+    if (!ok) throw new WorkflowError(t('workflow.spec.node.trigger', { where }));
   }
-  if (n.inputs !== undefined && typeof n.inputs !== 'boolean' && !(Array.isArray(n.inputs) && n.inputs.every((x: unknown) => typeof x === 'string'))) throw new WorkflowError(`${where}.inputs 要是 true / false 或節點 id 陣列`);
+  if (n.inputs !== undefined && typeof n.inputs !== 'boolean' && !(Array.isArray(n.inputs) && n.inputs.every((x: unknown) => typeof x === 'string'))) throw new WorkflowError(t('workflow.spec.node.inputs', { where }));
   if (n.gate !== undefined && n.gate !== false) {
-    if (inBody) throw new WorkflowError(`${where}：loop body 裡不能有人工關卡（gate）`);
+    if (inBody) throw new WorkflowError(t('workflow.spec.node.gateInBody', { where }));
     if (n.gate !== true) {
       const g = n.gate;
-      if (!g || typeof g !== 'object' || Array.isArray(g)) throw new WorkflowError(`${where}.gate 要是 true 或物件`);
-      for (const k of Object.keys(g)) if (!['prompt', 'options', 'approvers', 'edit'].includes(k)) throw new WorkflowError(`${where}.gate 未知欄位：${k}`);
-      if (g.prompt !== undefined && (typeof g.prompt !== 'string' || g.prompt.length > 2000)) throw new WorkflowError(`${where}.gate.prompt 要是 2000 字以內的文字`);
+      if (!g || typeof g !== 'object' || Array.isArray(g)) throw new WorkflowError(t('workflow.spec.node.gateType', { where }));
+      for (const k of Object.keys(g)) if (!['prompt', 'options', 'approvers', 'edit'].includes(k)) throw new WorkflowError(t('workflow.spec.unknownFieldAt', { where: `${where}.gate`, key: k }));
+      if (g.prompt !== undefined && (typeof g.prompt !== 'string' || g.prompt.length > 2000)) throw new WorkflowError(t('workflow.spec.gate.prompt', { where }));
       if (g.options !== undefined) {
-        if (!Array.isArray(g.options) || !g.options.length || g.options.length > 8) throw new WorkflowError(`${where}.gate.options 要是 1 到 8 個選項`);
-        for (const o of g.options) if (typeof o !== 'string' || !o.trim() || o.length > 32) throw new WorkflowError(`${where}.gate.options 每個選項要是 1 到 32 字`);
-        if (new Set(g.options).size !== g.options.length) throw new WorkflowError(`${where}.gate.options 有重複`);
+        if (!Array.isArray(g.options) || !g.options.length || g.options.length > 8) throw new WorkflowError(t('workflow.spec.gate.options', { where }));
+        for (const o of g.options) if (typeof o !== 'string' || !o.trim() || o.length > 32) throw new WorkflowError(t('workflow.spec.gate.optionLen', { where }));
+        if (new Set(g.options).size !== g.options.length) throw new WorkflowError(t('workflow.spec.gate.optionDup', { where }));
       }
-      if (g.approvers !== undefined && (!Array.isArray(g.approvers) || !g.approvers.every((x: unknown) => Number.isSafeInteger(x)))) throw new WorkflowError(`${where}.gate.approvers 要是 Telegram 使用者 ID 陣列`);
-      if (g.edit !== undefined && typeof g.edit !== 'boolean') throw new WorkflowError(`${where}.gate.edit 要是 true / false`);
+      if (g.approvers !== undefined && (!Array.isArray(g.approvers) || !g.approvers.every((x: unknown) => Number.isSafeInteger(x)))) throw new WorkflowError(t('workflow.spec.gate.approvers', { where }));
+      if (g.edit !== undefined && typeof g.edit !== 'boolean') throw new WorkflowError(t('workflow.spec.gate.edit', { where }));
     }
   }
   if (n.result !== undefined) {
-    if (!n.result || typeof n.result !== 'object' || Array.isArray(n.result)) throw new WorkflowError(`${where}.result 要是物件（欄位名 → 規格）`);
+    if (!n.result || typeof n.result !== 'object' || Array.isArray(n.result)) throw new WorkflowError(t('workflow.spec.result.object', { where }));
     const keys = Object.keys(n.result);
-    if (!keys.length || keys.length > 16) throw new WorkflowError(`${where}.result 要有 1 到 16 個欄位`);
+    if (!keys.length || keys.length > 16) throw new WorkflowError(t('workflow.spec.result.count', { where }));
     for (const [k, f] of Object.entries(n.result as Record<string, any>)) {
-      if (!/^[\w-]{1,32}$/.test(k) || k === 'revisit' || k === 'reason') throw new WorkflowError(`${where}.result 欄位名稱不合法：${k}`);
-      if (!f || typeof f !== 'object') throw new WorkflowError(`${where}.result.${k} 要是物件（可以是 {}）`);
-      if (f.type !== undefined && !['string', 'number', 'boolean'].includes(f.type)) throw new WorkflowError(`${where}.result.${k}.type 要是 string / number / boolean`);
-      if (f.enum !== undefined && (!Array.isArray(f.enum) || !f.enum.length || f.enum.length > 16 || !f.enum.every((x: unknown) => typeof x === 'string' && x.length <= 64))) throw new WorkflowError(`${where}.result.${k}.enum 要是 1 到 16 個文字`);
-      if (f.enum !== undefined && f.type !== undefined && f.type !== 'string') throw new WorkflowError(`${where}.result.${k}：enum 只能用在 string`);
+      if (!/^[\w-]{1,32}$/.test(k) || k === 'revisit' || k === 'reason') throw new WorkflowError(t('workflow.spec.result.name', { where, key: k }));
+      if (!f || typeof f !== 'object') throw new WorkflowError(t('workflow.spec.result.fieldObject', { where, key: k }));
+      if (f.type !== undefined && !['string', 'number', 'boolean'].includes(f.type)) throw new WorkflowError(t('workflow.spec.result.type', { where, key: k }));
+      if (f.enum !== undefined && (!Array.isArray(f.enum) || !f.enum.length || f.enum.length > 16 || !f.enum.every((x: unknown) => typeof x === 'string' && x.length <= 64))) throw new WorkflowError(t('workflow.spec.result.enum', { where, key: k }));
+      if (f.enum !== undefined && f.type !== undefined && f.type !== 'string') throw new WorkflowError(t('workflow.spec.result.enumString', { where, key: k }));
     }
   }
   if (n.revisitTo !== undefined) {
-    if (inBody) throw new WorkflowError(`${where}：loop body 裡不能用 revisitTo（用 loop 本身重做）`);
-    if (!Array.isArray(n.revisitTo) || !n.revisitTo.length || !n.revisitTo.every((x: unknown) => typeof x === 'string')) throw new WorkflowError(`${where}.revisitTo 要是節點 id 陣列`);
+    if (inBody) throw new WorkflowError(t('workflow.spec.revisit.inBody', { where }));
+    if (!Array.isArray(n.revisitTo) || !n.revisitTo.length || !n.revisitTo.every((x: unknown) => typeof x === 'string')) throw new WorkflowError(t('workflow.spec.revisit.ids', { where }));
   }
   if (n.depends !== undefined) {
-    if (!Array.isArray(n.depends)) throw new WorkflowError(`${where}.depends 要是陣列`);
+    if (!Array.isArray(n.depends)) throw new WorkflowError(t('workflow.spec.depends.array', { where }));
     for (const d of n.depends) {
       if (typeof d === 'string') continue;
-      if (!d || typeof d !== 'object' || typeof d.from !== 'string') throw new WorkflowError(`${where}.depends 每一項要是節點 id 或 {"from": id, "when": 條件}`);
-      for (const k of Object.keys(d)) if (k !== 'from' && k !== 'when') throw new WorkflowError(`${where}.depends 未知欄位：${k}`);
+      if (!d || typeof d !== 'object' || typeof d.from !== 'string') throw new WorkflowError(t('workflow.spec.depends.item', { where }));
+      for (const k of Object.keys(d)) if (k !== 'from' && k !== 'when') throw new WorkflowError(t('workflow.spec.unknownFieldAt', { where: `${where}.depends`, key: k }));
     }
   }
 }
 
 /** Validate a parsed definition; throws WorkflowError (zh-TW) on the first problem. */
 export function validateWorkflow(raw: unknown, name: string): WorkflowDef {
-  if (!NAME_RE.test(name)) throw new WorkflowError(`workflow 名稱只能用小寫英數、- 和 _：${name}`);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new WorkflowError('定義要是 JSON 物件');
+  if (!NAME_RE.test(name)) throw new WorkflowError(t('workflow.spec.name', { name }));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new WorkflowError(t('workflow.err.defObject'));
   const r = raw as any;
-  for (const k of Object.keys(r)) if (!TOP_KEYS.has(k)) throw new WorkflowError(`未知欄位：${k}`);
-  if (r.name !== undefined && r.name !== name) throw new WorkflowError(`name「${r.name}」要和檔名「${name}」一樣（或省略）`);
+  for (const k of Object.keys(r)) if (!TOP_KEYS.has(k)) throw new WorkflowError(t('workflow.spec.unknownField', { key: k }));
+  if (r.name !== undefined && r.name !== name) throw new WorkflowError(t('workflow.spec.nameMismatch', { name: r.name, file: name }));
   const v1 = r.steps !== undefined && r.nodes === undefined;
-  if (r.steps !== undefined && r.nodes !== undefined) throw new WorkflowError('steps（v1）和 nodes（v2）只能選一個');
+  if (r.steps !== undefined && r.nodes !== undefined) throw new WorkflowError(t('workflow.spec.stepsOrNodes'));
   if (v1) {
-    if (!Array.isArray(r.steps) || !r.steps.length) throw new WorkflowError('steps 要是非空陣列');
-    for (const k of ['nodeTarget', 'concurrency', 'revisitBudget']) if (r[k] !== undefined) throw new WorkflowError(`${k} 只用在 v2（nodes）`);
-  } else if (!Array.isArray(r.nodes) || !r.nodes.length) throw new WorkflowError('nodes 要是非空陣列');
-  if (r.version !== undefined && r.version !== 1 && r.version !== 2) throw new WorkflowError('version 要是 1 或 2');
+    if (!Array.isArray(r.steps) || !r.steps.length) throw new WorkflowError(t('workflow.spec.stepsEmpty'));
+    for (const k of ['nodeTarget', 'concurrency', 'revisitBudget']) if (r[k] !== undefined) throw new WorkflowError(t('workflow.spec.v2Only', { key: k }));
+  } else if (!Array.isArray(r.nodes) || !r.nodes.length) throw new WorkflowError(t('workflow.spec.nodesEmpty'));
+  if (r.version !== undefined && r.version !== 1 && r.version !== 2) throw new WorkflowError(t('workflow.spec.version'));
   const d: any = v1 ? upgradeV1(r) : { ...r, version: r.version ?? 2 };
-  if (d.description !== undefined && (typeof d.description !== 'string' || d.description.length > 500)) throw new WorkflowError('description 要是 500 字以內的文字');
+  if (d.description !== undefined && (typeof d.description !== 'string' || d.description.length > 500)) throw new WorkflowError(t('workflow.spec.description'));
   const params = new Set<string>();
   if (d.params !== undefined) {
-    if (!d.params || typeof d.params !== 'object' || Array.isArray(d.params)) throw new WorkflowError('params 要是物件');
+    if (!d.params || typeof d.params !== 'object' || Array.isArray(d.params)) throw new WorkflowError(t('workflow.spec.paramsObject'));
     for (const [k, v] of Object.entries(d.params as Record<string, any>)) {
-      if (!/^[\w-]{1,32}$/.test(k)) throw new WorkflowError(`參數名稱不合法：${k}`);
-      if (!v || typeof v !== 'object') throw new WorkflowError(`params.${k} 要是物件（可以是 {}）`);
-      if (v.default !== undefined && typeof v.default !== 'string') throw new WorkflowError(`params.${k}.default 要是文字`);
+      if (!/^[\w-]{1,32}$/.test(k)) throw new WorkflowError(t('workflow.spec.paramName', { key: k }));
+      if (!v || typeof v !== 'object') throw new WorkflowError(t('workflow.spec.paramObject', { key: k }));
+      if (v.default !== undefined && typeof v.default !== 'string') throw new WorkflowError(t('workflow.spec.paramDefault', { key: k }));
       params.add(k);
     }
   }
-  if (d.topic !== undefined && d.topic !== 'here' && d.topic !== 'new') throw new WorkflowError('topic 要是 "here" 或 "new"');
-  if (d.nodeTarget !== undefined && d.nodeTarget !== 'here' && d.nodeTarget !== 'topic') throw new WorkflowError('nodeTarget 要是 "here" 或 "topic"');
-  if (d.concurrency !== undefined && (!Number.isInteger(d.concurrency) || d.concurrency < 1 || d.concurrency > 8)) throw new WorkflowError('concurrency 要是 1 到 8');
+  if (d.topic !== undefined && d.topic !== 'here' && d.topic !== 'new') throw new WorkflowError(t('workflow.spec.topic'));
+  if (d.nodeTarget !== undefined && d.nodeTarget !== 'here' && d.nodeTarget !== 'topic') throw new WorkflowError(t('workflow.spec.nodeTarget'));
+  if (d.concurrency !== undefined && (!Number.isInteger(d.concurrency) || d.concurrency < 1 || d.concurrency > 8)) throw new WorkflowError(t('workflow.spec.concurrency'));
   if (d.revisitBudget !== undefined) {
     const b = d.revisitBudget;
-    if (!b || typeof b !== 'object' || Object.keys(b).some((k) => k !== 'perPair' && k !== 'perRun')) throw new WorkflowError('revisitBudget 要是 {"perPair": N, "perRun": N}');
-    for (const k of ['perPair', 'perRun']) if (b[k] !== undefined && (!Number.isInteger(b[k]) || b[k] < 0 || b[k] > 20)) throw new WorkflowError(`revisitBudget.${k} 要是 0 到 20`);
+    if (!b || typeof b !== 'object' || Object.keys(b).some((k) => k !== 'perPair' && k !== 'perRun')) throw new WorkflowError(t('workflow.spec.revisitBudget'));
+    for (const k of ['perPair', 'perRun']) if (b[k] !== undefined && (!Number.isInteger(b[k]) || b[k] < 0 || b[k] > 20)) throw new WorkflowError(t('workflow.spec.revisitBudgetRange', { key: k }));
   }
   dur(d.stepTimeout, 'stepTimeout');
 
@@ -493,19 +502,19 @@ export function validateWorkflow(raw: unknown, name: string): WorkflowDef {
     checkNodeShape(n, where, false, v1);
     all.push(n);
     if (nodeKind(n) === 'loop') {
-      if (!n.body.length) throw new WorkflowError(`${where}（${n.id}）.body 不能是空的`);
+      if (!n.body.length) throw new WorkflowError(t('workflow.spec.bodyEmpty', { where: t('workflow.spec.whereId', { where, id: n.id }) }));
       n.body.forEach((b: any, j: number) => {
         checkNodeShape(b, `${where}.body[${j}]`, true, false);
-        if (nodeKind(b) === 'loop') throw new WorkflowError(`${where}.body[${j}]：loop 不能巢狀`);
-        if (nodeKind(b) === 'gate') throw new WorkflowError(`${where}.body[${j}]：loop body 裡不能有人工關卡`);
+        if (nodeKind(b) === 'loop') throw new WorkflowError(t('workflow.spec.loopNested', { where: `${where}.body[${j}]` }));
+        if (nodeKind(b) === 'gate') throw new WorkflowError(t('workflow.spec.bodyGate', { where: `${where}.body[${j}]` }));
         all.push(b);
       });
     }
   });
-  if (all.length > MAX_NODES) throw new WorkflowError(`最多 ${MAX_NODES} 個節點（含 loop body）`);
+  if (all.length > MAX_NODES) throw new WorkflowError(t('workflow.spec.maxNodes', { max: MAX_NODES }));
   const byId = new Map<string, NodeDef>();
   for (const n of all) {
-    if (byId.has(n.id)) throw new WorkflowError(`${v1 ? '步驟' : '節點'} id 重複：${n.id}`);
+    if (byId.has(n.id)) throw new WorkflowError(t(v1 ? 'workflow.spec.dupStepId' : 'workflow.spec.dupNodeId', { id: n.id }));
     byId.set(n.id, n);
   }
   const s: Scope = { def: d, params, byId, loops: loopOf(d) };
@@ -516,17 +525,17 @@ export function validateWorkflow(raw: unknown, name: string): WorkflowDef {
     for (const n of scope) {
       const seen = new Set<string>();
       for (const e of edgesOf(n)) {
-        if (!ids.has(e.from)) throw new WorkflowError(`${n.id}.depends：「${e.from}」不是${label}的節點`);
-        if (e.from === n.id) throw new WorkflowError(`${n.id} 不能依賴自己`);
-        if (seen.has(e.from)) throw new WorkflowError(`${n.id}.depends 重複：${e.from}`);
+        if (!ids.has(e.from)) throw new WorkflowError(t('workflow.spec.depNotInScope', { id: n.id, from: e.from, scope: label }));
+        if (e.from === n.id) throw new WorkflowError(t('workflow.spec.selfDep', { id: n.id }));
+        if (seen.has(e.from)) throw new WorkflowError(t('workflow.spec.depDup', { id: n.id, from: e.from }));
         seen.add(e.from);
       }
-      if (typeof n.trigger === 'object' && n.trigger.quorum > edgesOf(n).length) throw new WorkflowError(`${n.id}.trigger.quorum 大於依賴數`);
+      if (typeof n.trigger === 'object' && n.trigger.quorum > edgesOf(n).length) throw new WorkflowError(t('workflow.spec.quorum', { id: n.id }));
     }
     topoOrder(scope);
   };
-  checkScope(d.nodes, '同一層');
-  for (const n of d.nodes) if (n.body) checkScope(n.body, ` loop ${n.id} body 裡`);
+  checkScope(d.nodes, t('workflow.spec.scopeTop'));
+  for (const n of d.nodes) if (n.body) checkScope(n.body, t('workflow.spec.scopeLoop', { id: n.id }));
 
   // Conditions, templates, references.
   for (const n of all) {
@@ -534,25 +543,25 @@ export function validateWorkflow(raw: unknown, name: string): WorkflowDef {
     const anc = ancestorsOf(d, n.id);
     const deps = edgesOf(n);
     const first = deps[0]?.from;
-    const where = v1 ? `步驟 ${n.id}` : `節點 ${n.id}`;
+    const where = t(v1 ? 'workflow.spec.whereStep' : 'workflow.spec.whereNode', { id: n.id });
     for (const e of deps) if (e.when !== undefined) checkCondition(e.when, `${where}.depends(${e.from}).when`, s, new Set([e.from]), e.from);
     if (n.when !== undefined) checkCondition(n.when, `${where}.when`, s, anc, first);
     if (n.abortIf !== undefined) checkCondition(n.abortIf, `${where}.abortIf`, s, new Set([...anc, n.id]), n.id);
     for (const f of ['prompt', 'send'] as const) if (n[f] !== undefined) checkTemplate(n[f]!, `${where}.${f}`, s, anc, loopId);
     if (n.abortMessage) checkTemplate(n.abortMessage, `${where}.abortMessage`, s, new Set([...anc, n.id]), loopId);
     if (n.gate && typeof n.gate === 'object' && n.gate.prompt) checkTemplate(n.gate.prompt, `${where}.gate.prompt`, s, anc, loopId);
-    if (Array.isArray(n.inputs)) for (const x of n.inputs) if (!anc.has(x)) throw new WorkflowError(`${where}.inputs：「${x}」不是上游節點`);
-    for (const x of n.revisitTo ?? []) if (!anc.has(x) || s.loops.has(x)) throw new WorkflowError(`${where}.revisitTo：「${x}」要是上游（祖先）節點`);
+    if (Array.isArray(n.inputs)) for (const x of n.inputs) if (!anc.has(x)) throw new WorkflowError(t('workflow.spec.inputsNotUpstream', { where, x }));
+    for (const x of n.revisitTo ?? []) if (!anc.has(x) || s.loops.has(x)) throw new WorkflowError(t('workflow.spec.revisitNotAncestor', { where, x }));
     if (n.body) {
       const u = n.until;
-      if (u === undefined) throw new WorkflowError(`${where}：loop 要有 until（結束條件）`);
+      if (u === undefined) throw new WorkflowError(t('workflow.spec.loopUntil', { where }));
       const bodyIds = new Set(n.body.map((b) => b.id));
       const un = u.node ?? u.step;
-      if (!un || !bodyIds.has(un)) throw new WorkflowError(`${where}.until.node 要是 body 裡的節點`);
+      if (!un || !bodyIds.has(un)) throw new WorkflowError(t('workflow.spec.untilNode', { where }));
       checkCondition(u, `${where}.until`, s, bodyIds, un);
-      if (n.output !== undefined && !bodyIds.has(n.output)) throw new WorkflowError(`${where}.output 要是 body 裡的節點`);
+      if (n.output !== undefined && !bodyIds.has(n.output)) throw new WorkflowError(t('workflow.spec.outputNode', { where }));
       if (n.maxIterations === undefined || !Number.isInteger(n.maxIterations) || n.maxIterations < 1 || n.maxIterations > MAX_LOOP_ITERATIONS)
-        throw new WorkflowError(`${where}.maxIterations 要是 1 到 ${MAX_LOOP_ITERATIONS}`);
+        throw new WorkflowError(t('workflow.spec.maxIterations', { where, max: MAX_LOOP_ITERATIONS }));
     }
   }
   const out = { ...d, name } as WorkflowDef;
@@ -565,22 +574,22 @@ export function parseWorkflowText(text: string, name: string): WorkflowDef {
   try {
     raw = JSON.parse(text);
   } catch (e: any) {
-    throw new WorkflowError(`JSON 格式錯誤：${e?.message || e}`);
+    throw new WorkflowError(t('workflow.err.json', { error: e?.message || String(e) }));
   }
   return validateWorkflow(raw, name);
 }
 
 function readDefFile(dir: string, name: string): string {
-  if (!NAME_RE.test(name)) throw new WorkflowError(`workflow 名稱只能用小寫英數、- 和 _：${name}`);
+  if (!NAME_RE.test(name)) throw new WorkflowError(t('workflow.spec.name', { name }));
   const file = path.join(dir, `${name}.json`);
   let st: fs.Stats;
   try {
     st = fs.lstatSync(file);
   } catch {
-    throw new WorkflowError(`找不到 workflow：${name}（${file}）`);
+    throw new WorkflowError(t('workflow.spec.notFoundFile', { name, file }), 'not_found');
   }
-  if (!st.isFile()) throw new WorkflowError(`${file} 不是一般檔案（不接受 symlink）`);
-  if (st.size > MAX_FILE) throw new WorkflowError(`${file} 太大（上限 256KB）`);
+  if (!st.isFile()) throw new WorkflowError(t('workflow.spec.notRegular', { file }));
+  if (st.size > MAX_FILE) throw new WorkflowError(t('workflow.spec.tooBig', { file }));
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   try {
     return fs.readFileSync(fd, 'utf8');
@@ -600,7 +609,7 @@ export function loadWorkflowRaw(dir: string, name: string): unknown {
   try {
     return JSON.parse(text);
   } catch (e: any) {
-    throw new WorkflowError(`JSON 格式錯誤：${e?.message || e}`);
+    throw new WorkflowError(t('workflow.err.json', { error: e?.message || String(e) }));
   }
 }
 
@@ -662,9 +671,9 @@ export function saveWorkflow(dir: string, name: string, def: unknown, o: { overw
   const v = validateWorkflow(stripName(def), name);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `${name}.json`);
-  if (!o.overwrite && fs.existsSync(file)) throw new WorkflowError(`workflow「${name}」已經存在`);
+  if (!o.overwrite && fs.existsSync(file)) throw new WorkflowError(t('workflow.spec.exists', { name }));
   try {
-    if (fs.lstatSync(file).isSymbolicLink()) throw new WorkflowError(`${file} 是 symlink，不覆寫`);
+    if (fs.lstatSync(file).isSymbolicLink()) throw new WorkflowError(t('workflow.spec.symlink', { file }));
   } catch (e) {
     if (e instanceof WorkflowError) throw e;
   }
@@ -675,9 +684,9 @@ export function saveWorkflow(dir: string, name: string, def: unknown, o: { overw
 }
 
 export function deleteWorkflow(dir: string, name: string): void {
-  if (!NAME_RE.test(name)) throw new WorkflowError(`workflow 名稱不合法：${name}`);
+  if (!NAME_RE.test(name)) throw new WorkflowError(t('workflow.spec.nameBad', { name }));
   const file = path.join(dir, `${name}.json`);
-  if (!fs.existsSync(file)) throw new WorkflowError(`找不到 workflow：${name}`);
+  if (!fs.existsSync(file)) throw new WorkflowError(t('workflow.spec.notFound', { name }), 'not_found');
   fs.unlinkSync(file);
 }
 
@@ -742,7 +751,7 @@ export interface TemplateCtx {
 
 export function cut(s: string | undefined, max = MAX_TEMPLATE_OUTPUT): string {
   const v = s ?? '';
-  return v.length > max ? v.slice(0, max) + '\n…（已截斷）' : v;
+  return v.length > max ? v.slice(0, max) + '\n' + t('workflow.spec.truncated') : v;
 }
 
 /** Fill `{{...}}` from the run context; outputs are truncated. */
@@ -810,12 +819,12 @@ export function evalCondition(c: Condition, ctx: { params: Record<string, string
 /** `key=value` words (quotes allowed) → params; the rest is free input. */
 export function resolveParams(def: Pick<WorkflowDef, 'name' | 'params'>, given: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const k of Object.keys(given)) if (!def.params?.[k]) throw new WorkflowError(`workflow「${def.name}」沒有參數 ${k}（有：${Object.keys(def.params ?? {}).join(', ') || '無'}）`);
+  for (const k of Object.keys(given)) if (!def.params?.[k]) throw new WorkflowError(t('workflow.spec.unknownParam', { name: def.name, key: k, list: Object.keys(def.params ?? {}).join(', ') || t('workflow.none') }));
   for (const [k, p] of Object.entries(def.params ?? {})) {
     const v = given[k] ?? p.default;
-    if (v === undefined && p.required) throw new WorkflowError(`缺少參數 ${k}${p.description ? `（${p.description}）` : ''}：用 ${k}=值`);
+    if (v === undefined && p.required) throw new WorkflowError(t('workflow.spec.missingParam', { key: k, desc: p.description ? t('workflow.paren', { text: p.description }) : '' }));
     if (v !== undefined) {
-      if (v.length > 2000) throw new WorkflowError(`參數 ${k} 太長（上限 2000 字）`);
+      if (v.length > 2000) throw new WorkflowError(t('workflow.spec.paramTooLong', { key: k }));
       out[k] = v;
     }
   }
@@ -839,16 +848,16 @@ export function extractJson(text: string): Record<string, unknown> | undefined {
 
 /** Check a result against the declared fields; returns the problem (zh-TW) or undefined. */
 export function checkResult(fields: Record<string, ResultField>, v: Record<string, unknown> | undefined): string | undefined {
-  if (!v) return `回覆裡找不到 JSON 結果區塊（要有欄位：${Object.keys(fields).join(', ')}）`;
+  if (!v) return t('workflow.spec.result.noJson', { fields: Object.keys(fields).join(', ') });
   for (const [k, f] of Object.entries(fields)) {
     const x = v[k];
     if (x === undefined || x === null) {
-      if (f.required !== false) return `結果缺少欄位 ${k}`;
+      if (f.required !== false) return t('workflow.spec.result.missing', { key: k });
       continue;
     }
-    const t = f.type ?? (f.enum ? 'string' : undefined);
-    if (t && typeof x !== t) return `結果欄位 ${k} 要是 ${t}`;
-    if (f.enum && !f.enum.includes(String(x))) return `結果欄位 ${k} 要是 ${f.enum.join(' / ')} 其中之一`;
+    const type = f.type ?? (f.enum ? 'string' : undefined);
+    if (type && typeof x !== type) return t('workflow.spec.result.typeWrong', { key: k, type });
+    if (f.enum && !f.enum.includes(String(x))) return t('workflow.spec.result.enumWrong', { key: k, values: f.enum.join(' / ') });
   }
   return undefined;
 }
@@ -858,15 +867,13 @@ export function resultInstruction(n: NodeDef): string {
   const parts: string[] = [];
   if (n.result) {
     const fields = Object.entries(n.result).map(([k, f]) => {
-      const t = f.enum ? f.enum.map((x) => JSON.stringify(x)).join(' | ') : (f.type ?? 'string');
-      return `  "${k}": ${t}${f.required === false ? '（可省略）' : ''}${f.description ? ` // ${f.description}` : ''}`;
+      const type = f.enum ? f.enum.map((x) => JSON.stringify(x)).join(' | ') : (f.type ?? 'string');
+      return `  "${k}": ${type}${f.required === false ? t('workflow.spec.instr.optional') : ''}${f.description ? ` // ${f.description}` : ''}`;
     });
-    parts.push(`最終回覆的最後要附上一個 \`\`\`json 區塊，內容是：\n{\n${fields.join(',\n')}\n}`);
+    parts.push(t('workflow.spec.instr.json', { fields: fields.join(',\n') }));
   }
   if (n.revisitTo?.length) {
-    parts.push(
-      `如果你發現上游節點（${n.revisitTo.join('、')}）的產出有問題，必須退回重做，就在最終回覆最後的 \`\`\`json 區塊放 {"revisit": "<節點 id>", "reason": "<哪裡錯、為什麼>"}${n.result ? '（其他欄位照填）' : ''}；不需要退回就不要放 revisit。`,
-    );
+    parts.push(t('workflow.spec.instr.revisit', { ids: n.revisitTo.join(t('workflow.listSep')), other: n.result ? t('workflow.spec.instr.otherFields') : '' }));
   }
   return parts.join('\n');
 }

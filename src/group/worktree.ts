@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expandHome } from '../config.js';
+import { t } from '../i18n/index.js';
 
 export class WorktreeError extends Error {}
 
@@ -13,7 +14,7 @@ function git(args: string[], cwd?: string): { ok: boolean; out: string; err: str
 /** Resolve and check a directory argument (`--dir`). */
 export function resolveDirArg(raw: string, base?: string): string {
   const dir = path.resolve(base ?? process.cwd(), expandHome(raw.trim()));
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new WorktreeError(`目錄不存在：${dir}`);
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new WorktreeError(t('automation.group.wt.noDir', { dir }));
   return fs.realpathSync(dir);
 }
 
@@ -48,11 +49,11 @@ export interface Worktree {
  * in another worktree, and the destination must not exist (nothing is ever overwritten).
  */
 export function createWorktree(dir: string, branch: string, opts: { root?: string } = {}): Worktree {
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new WorktreeError(`目錄不存在：${dir}`);
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new WorktreeError(t('automation.group.wt.noDir', { dir }));
   const top = git(['rev-parse', '--show-toplevel'], dir);
-  if (!top.ok || !top.out) throw new WorktreeError(`${dir} 不是 git 倉庫，無法用 --branch 建 worktree`);
+  if (!top.ok || !top.out) throw new WorktreeError(t('automation.group.wt.notRepo', { dir }));
   const repo = top.out;
-  if (!validBranchName(branch)) throw new WorktreeError(`分支名稱不合法：${branch}（只能用英數、. _ / -，且要符合 git 規則）`);
+  if (!validBranchName(branch)) throw new WorktreeError(t('automation.group.wt.badBranch', { branch }));
   const slug = branch.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'wt';
   const root = opts.root ? path.resolve(expandHome(opts.root)) : path.join(path.dirname(repo), `${path.basename(repo)}-worktrees`);
   const dest = path.join(root, opts.root ? `${path.basename(repo)}-${slug}` : slug);
@@ -61,13 +62,13 @@ export function createWorktree(dir: string, branch: string, opts: { root?: strin
     let wtPath = '';
     for (const line of list.out.split('\n')) {
       if (line.startsWith('worktree ')) wtPath = line.slice(9);
-      if (line === `branch refs/heads/${branch}`) throw new WorktreeError(`分支 ${branch} 已經在 worktree ${wtPath} 使用中`);
+      if (line === `branch refs/heads/${branch}`) throw new WorktreeError(t('automation.group.wt.inUse', { branch, path: wtPath }));
     }
   }
-  if (fs.existsSync(dest)) throw new WorktreeError(`目標路徑已存在，不會覆蓋：${dest}`);
+  if (fs.existsSync(dest)) throw new WorktreeError(t('automation.group.wt.exists', { dest }));
   const exists = git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], repo).ok;
   fs.mkdirSync(root, { recursive: true });
   const r = exists ? git(['worktree', 'add', '--', dest, branch], repo) : git(['worktree', 'add', '-b', branch, '--', dest, 'HEAD'], repo);
-  if (!r.ok) throw new WorktreeError(`建立 worktree 失敗：${r.err.split('\n').slice(-1)[0] || '未知錯誤'}`);
+  if (!r.ok) throw new WorktreeError(t('automation.group.wt.failed', { error: r.err.split('\n').slice(-1)[0] || t('automation.group.wt.unknown') }));
   return { path: dest, branch, repo, newBranch: !exists };
 }

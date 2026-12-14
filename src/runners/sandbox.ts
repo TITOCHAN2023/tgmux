@@ -22,6 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { paths } from '../config.js';
 import { warn } from '../log.js';
+import { t } from '../i18n/index.js';
 
 export interface SandboxOptions {
   /** Extra read-write paths (~ allowed). */
@@ -60,14 +61,14 @@ let probe: { ok: boolean; error?: string } | undefined;
 export function sandboxAvailable(env: NodeJS.ProcessEnv = process.env): { ok: boolean; error?: string } {
   if (probe) return probe;
   if (process.platform === 'darwin') {
-    return (probe = fs.existsSync(SANDBOX_EXEC) ? { ok: true } : { ok: false, error: `找不到 ${SANDBOX_EXEC}，無法在 macOS 使用沙箱。` });
+    return (probe = fs.existsSync(SANDBOX_EXEC) ? { ok: true } : { ok: false, error: t('core.sandbox.noSandboxExec', { bin: SANDBOX_EXEC }) });
   }
-  if (process.platform !== 'linux') return (probe = { ok: false, error: '檔案沙箱只支援 Linux（bubblewrap）和 macOS（sandbox-exec，未實測）。' });
+  if (process.platform !== 'linux') return (probe = { ok: false, error: t('core.sandbox.unsupported') });
   const bwrap = which('bwrap', env.PATH);
-  if (!bwrap) return (probe = { ok: false, error: '找不到 bwrap。請安裝 bubblewrap（例如 apt install bubblewrap），或把這個 agent 的 "sandbox" 關掉。' });
+  if (!bwrap) return (probe = { ok: false, error: t('core.sandbox.noBwrap') });
   const r = spawnSync(bwrap, ['--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--unshare-pid', '--', 'true'], { timeout: 10_000, encoding: 'utf8' });
   if (r.status !== 0) {
-    return (probe = { ok: false, error: `bwrap 無法執行（多半是系統停用了非特權 user namespace）：${(r.stderr || r.error?.message || '').trim().slice(0, 200)}` });
+    return (probe = { ok: false, error: t('core.sandbox.bwrapFailed', { err: (r.stderr || r.error?.message || '').trim().slice(0, 200) }) });
   }
   return (probe = { ok: true });
 }
@@ -117,8 +118,8 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   const coversHome = (p: string) => homes.some((h) => h === p || h.startsWith(p.endsWith('/') ? p : p + '/')) || p === '/';
 
   const cwd = real(o.cwd);
-  if (coversHome(cwd)) throw new Error(`沙箱模式不能以家目錄或其上層（${o.cwd}）當工作目錄，請用 /cd 換到專案目錄。`);
-  if (denied(cwd)) throw new Error(`沙箱模式不能在 ${o.cwd} 工作。`);
+  if (coversHome(cwd)) throw new Error(t('core.sandbox.homeCwd', { cwd: o.cwd }));
+  if (denied(cwd)) throw new Error(t('core.sandbox.deniedCwd', { cwd: o.cwd }));
 
   const args = ['--tmpfs', '/'];
   // System dirs; symlinks (merged /usr) are recreated, links pointing elsewhere are dropped.
@@ -310,9 +311,9 @@ export function sandboxExecProfile(bin: string, o: SandboxContext, home = os.hom
   const cwd = real(o.cwd);
   const inHome = (p: string) => p === home || p.startsWith(home + '/');
   const covers = (p: string) => p === '/' || home === p || home.startsWith(p.endsWith('/') ? p : p + '/');
-  if (covers(cwd)) throw new Error(`沙箱模式不能以家目錄或其上層（${o.cwd}）當工作目錄，請用 /cd 換到專案目錄。`);
+  if (covers(cwd)) throw new Error(t('core.sandbox.homeCwd', { cwd: o.cwd }));
   const deny = DENY.map((d) => path.join(home, d));
-  if (deny.some((d) => cwd === d || cwd.startsWith(d + '/'))) throw new Error(`沙箱模式不能在 ${o.cwd} 工作。`);
+  if (deny.some((d) => cwd === d || cwd.startsWith(d + '/'))) throw new Error(t('core.sandbox.deniedCwd', { cwd: o.cwd }));
   const extra = typeof o.sandbox === 'object' ? o.sandbox : {};
   const name = path.basename(bin);
   const state = CLI_STATE[name] ?? { rw: [] };

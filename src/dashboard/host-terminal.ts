@@ -6,6 +6,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { tmux } from '../runners/tmux.js';
+import { t } from '../i18n/index.js';
 
 export const HOST_PREFIX = 'tgmux-host-';
 const NAME_RE = /^tgmux-host-[0-9a-z]{1,12}$/;
@@ -46,7 +47,7 @@ export class HostTerminals {
 
   async create(): Promise<HostTerminal> {
     const rows = await this.list();
-    if (rows.length >= MAX_HOST_TERMINALS) throw new Error(`最多同時開 ${MAX_HOST_TERMINALS} 個主機終端`);
+    if (rows.length >= MAX_HOST_TERMINALS) throw new Error(t('dashboard.hostTerm.max', { n: MAX_HOST_TERMINALS }));
     const name = HOST_PREFIX + crypto.randomBytes(4).toString('hex');
     const shell = process.env.SHELL && /^\/[\w./-]+$/.test(process.env.SHELL) ? process.env.SHELL : '/bin/sh';
     await this.run(['new-session', '-d', '-s', name, '-x', '160', '-y', '45', '-c', os.homedir(), shell, '-l']);

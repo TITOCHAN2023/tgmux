@@ -16,6 +16,7 @@ import path from 'node:path';
 import { audit } from '../audit.js';
 import { writePrivateFileAtomic } from '../secure-fs.js';
 import { ManifestError, PLUGIN_ID_RE, readManifest, type PluginManifest } from './manifest.js';
+import { t as tr } from '../i18n/index.js';
 
 export interface PluginRec {
   id: string;
@@ -166,27 +167,27 @@ export class PluginRegistry {
       const local = path.resolve(file.replace(/^~(?=\/)/, os.homedir()));
       if (fs.existsSync(local) && fs.statSync(local).isDirectory()) pkgDir = local;
       else if (fs.existsSync(local) && /\.(tgz|tar\.gz)$/.test(local)) pkgDir = this.extract(local, tmp);
-      else if (o.link) throw new PluginError('--link 只能用於本機目錄');
+      else if (o.link) throw new PluginError(tr('integrations.plugin.linkLocal'));
       else if (/^[@a-z0-9][\w@./-]*$/i.test(source)) {
         // npm registry spec: fetch the tarball only, without lifecycle scripts.
         let out: string;
         try {
           out = execFileSync('npm', ['pack', source, '--ignore-scripts', '--json', '--pack-destination', tmp], { encoding: 'utf8', timeout: 180_000, stdio: ['ignore', 'pipe', 'pipe'] });
         } catch (e: any) {
-          throw new PluginError(`npm pack ${source} 失敗：${String(e?.stderr || e?.message || e).trim().split('\n').slice(-3).join(' ')}`);
+          throw new PluginError(tr('integrations.plugin.packFailed', { source, error: String(e?.stderr || e?.message || e).trim().split('\n').slice(-3).join(' ') }));
         }
         const name = JSON.parse(out)?.[0]?.filename;
-        if (!name) throw new PluginError(`npm pack ${source} 沒有產生 tarball`);
+        if (!name) throw new PluginError(tr('integrations.plugin.packNoTarball', { source }));
         pkgDir = this.extract(path.join(tmp, path.basename(name)), tmp);
-      } else throw new PluginError(`找不到插件來源：${source}`);
+      } else throw new PluginError(tr('integrations.plugin.sourceNotFound', { source }));
 
       let m: PluginManifest;
       try {
         m = readManifest(pkgDir);
       } catch (e: any) {
-        throw new PluginError(e instanceof ManifestError ? `manifest 不合法：${e.message}` : e?.message || String(e));
+        throw new PluginError(e instanceof ManifestError ? tr('integrations.plugin.badManifest', { error: e.message }) : e?.message || String(e));
       }
-      if (o.running?.(m.id)) throw new PluginError(`插件 ${m.id} 的 host service 正在執行，請先 tgmux plugin service stop ${m.id}`);
+      if (o.running?.(m.id)) throw new PluginError(tr('integrations.plugin.serviceRunning', { id: m.id }));
 
       const dest = this.installedDir(m.id);
       fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
@@ -236,22 +237,22 @@ export class PluginRegistry {
     try {
       execFileSync('tar', ['-xzf', tgz, '-C', out, '--no-same-owner', '--no-same-permissions'], { stdio: 'ignore', timeout: 60_000 });
     } catch {
-      throw new PluginError(`解不開 ${path.basename(tgz)}（需要 tar）`);
+      throw new PluginError(tr('integrations.plugin.untar', { file: path.basename(tgz) }));
     }
     // npm tarballs put everything under package/.
     if (fs.existsSync(path.join(out, 'package', 'package.json'))) return path.join(out, 'package');
     if (fs.existsSync(path.join(out, 'package.json'))) return out;
-    throw new PluginError(`${path.basename(tgz)} 裡沒有 package.json`);
+    throw new PluginError(tr('integrations.plugin.noPackageJson', { file: path.basename(tgz) }));
   }
 
   /** Uninstall: every scope must be off, nothing enabled may depend on it, and its service must be stopped. */
   remove(id: string, o: { running?: (id: string) => boolean } = {}): void {
     const data = this.read();
     const rec = data.plugins[id];
-    if (!rec) throw new PluginError(`沒有安裝插件 ${id}`);
-    if (o.running?.(id)) throw new PluginError(`插件 ${id} 的 host service 正在執行，請先 tgmux plugin service stop ${id}`);
+    if (!rec) throw new PluginError(tr('integrations.plugin.notInstalled', { id }));
+    if (o.running?.(id)) throw new PluginError(tr('integrations.plugin.serviceRunning', { id }));
     const users = this.dependents(id, data);
-    if (users.length) throw new PluginError(`還有已啟用的插件依賴 ${id}：${users.join(', ')}`);
+    if (users.length) throw new PluginError(tr('integrations.plugin.dependents', { id, users: users.join(', ') }));
     delete data.plugins[id];
     this.write(data);
     fs.rmSync(this.installedDir(id), { recursive: true, force: true });
@@ -278,25 +279,25 @@ export class PluginRegistry {
   setEnabled(id: string, on: boolean, bot: string | undefined, allBots: string[]): PluginRec {
     const data = this.read();
     const rec = data.plugins[id];
-    if (!rec) throw new PluginError(`沒有安裝插件 ${id}`);
+    if (!rec) throw new PluginError(tr('integrations.plugin.notInstalled', { id }));
     const m = this.manifest(id);
-    if (!m) throw new PluginError(`插件 ${id} 的安裝內容讀不到或已損壞，請重新安裝`);
+    if (!m) throw new PluginError(tr('integrations.plugin.corrupt', { id }));
     const bots = bot === 'all' ? allBots : bot ? [bot] : [];
-    if (bot && bot !== 'all' && !allBots.includes(bot)) throw new PluginError(`沒有這個 bot：${bot}`);
+    if (bot && bot !== 'all' && !allBots.includes(bot)) throw new PluginError(tr('integrations.plugin.noBot', { bot }));
     if (on) {
       for (const d of m.dependencies) {
         const dr = data.plugins[d];
-        if (!dr) throw new PluginError(`${id} 依賴的插件 ${d} 沒有安裝`);
+        if (!dr) throw new PluginError(tr('integrations.plugin.depMissing', { id, dep: d }));
         const ok = bot ? dr.enabled || bots.every((b) => dr.bots.includes(b)) : dr.enabled;
-        if (!ok) throw new PluginError(`${id} 依賴的插件 ${d} 要先在同一個範圍啟用`);
+        if (!ok) throw new PluginError(tr('integrations.plugin.depScope', { id, dep: d }));
       }
       if (bot) {
-        if (rec.enabled) throw new PluginError(`${id} 已對所有 bot 啟用；要按 bot 設定，請先 tgmux plugin disable ${id}`);
+        if (rec.enabled) throw new PluginError(tr('integrations.plugin.enabledAll', { id }));
         rec.bots = [...new Set([...rec.bots, ...bots])];
       } else rec.enabled = true;
     } else {
       const users = bot ? bots.flatMap((b) => this.dependents(id, data, { bot: b })) : this.dependents(id, data, {});
-      if (users.length) throw new PluginError(`還有已啟用的插件依賴 ${id}：${[...new Set(users)].join(', ')}`);
+      if (users.length) throw new PluginError(tr('integrations.plugin.dependents', { id, users: [...new Set(users)].join(', ') }));
       if (bot) rec.bots = rec.bots.filter((b) => !bots.includes(b));
       else rec.enabled = false;
     }

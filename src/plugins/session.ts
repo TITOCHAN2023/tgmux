@@ -11,6 +11,7 @@ import path from 'node:path';
 import type { PluginManifest } from './manifest.js';
 import type { PluginRegistry } from './registry.js';
 import type { SessionExtension } from '../extension.js';
+import { t as tr } from '../i18n/index.js';
 
 function writeIfChanged(file: string, content: string): void {
   try {
@@ -93,7 +94,7 @@ export function sessionExtension(reg: PluginRegistry, o: { runDir: string; sessi
     }
     return claudeArgs.length ? { claudeArgs, sandboxRo: [...ro] } : undefined;
   }
-  const skills = plugins.flatMap((m) => m.skills.map((s) => `- ${m.id}/${s.name}${s.description ? `：${s.description}` : ''}`));
+  const skills = plugins.flatMap((m) => m.skills.map((s) => s.description ? tr('integrations.plugin.skillItem', { ref: `${m.id}/${s.name}`, description: s.description }) : `- ${m.id}/${s.name}`));
   if (!skills.length) return undefined;
   return {
     systemExtra: `Plugin skills (read one with \`tgmux plugin skill <plugin>/<skill>\` before using it):\n${skills.join('\n')}`,

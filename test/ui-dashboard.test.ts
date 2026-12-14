@@ -188,3 +188,48 @@ test('dashboard terminal: two viewers share one capture loop and get deltas afte
   b.ws.close();
   await until(() => dash.termHub.running === 0);
 });
+
+// ---------------------------------------------------------------- i18n: JSON catalogs, i18n.js, served assets
+
+const webDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../web/dashboard');
+const readCat = (l: string) => JSON.parse(fs.readFileSync(path.join(webDir, 'i18n', `${l}.json`), 'utf8')) as Record<string, string>;
+
+test('dashboard i18n: every key used by the pages exists in both catalogs', () => {
+  const zh = readCat('zh-TW');
+  const en = readCat('en');
+  const files = ['app.js', 'core.js', 'forms.js', 'palette.js', 'term.js', 'index.html', 'term.html', ...fs.readdirSync(path.join(webDir, 'tabs')).map((f) => `tabs/${f}`)];
+  const missing: string[] = [];
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(webDir, f), 'utf8');
+    for (const m of src.matchAll(/\b(?:t|tr)\('([^'$]+)'|data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) {
+      const k = m[1] ?? m[2];
+      if (!(k in zh) || !(k in en)) missing.push(`${f}: ${k}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+  assert.ok(Object.keys(zh).length > 500);
+});
+
+test('dashboard i18n: i18n.js formats like the server (plurals, params) and English has no CJK', async () => {
+  const { format } = await import('../web/dashboard/i18n.js');
+  const en = readCat('en');
+  assert.equal(format(en['core.ago.m'], { n: 1 }, 'en'), '1 minute ago');
+  assert.equal(format(en['core.ago.m'], { n: 5 }, 'en'), '5 minutes ago');
+  assert.equal(format(readCat('zh-TW')['core.ago.m'], { n: 5 }), '5 分鐘前');
+  assert.equal(format('{a} / {b}', { a: 1 }), '1 / {b}', 'a missing param stays visible');
+  const cjk = /[㐀-䶿一-鿿]/;
+  assert.deepEqual(Object.entries(en).filter(([, v]) => cjk.test(v)).map(([k]) => k), []);
+});
+
+test('dashboard i18n: catalogs and i18n.js are served; pages carry data-i18n', async () => {
+  for (const l of ['en', 'zh-TW']) {
+    const r = await fetch(`${base}/assets/i18n/${l}.json`);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json())['nav.sessions'], l === 'en' ? 'Sessions' : '會話');
+  }
+  assert.equal((await fetch(`${base}/assets/i18n/fr.json`)).status, 404);
+  assert.equal((await fetch(`${base}/assets/i18n.js`)).status, 200);
+  const html = await (await fetch(`${base}/`)).text();
+  assert.match(html, /<select id="lang"/);
+  assert.match(html, /data-i18n="login.title"/);
+});

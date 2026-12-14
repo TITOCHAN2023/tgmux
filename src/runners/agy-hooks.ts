@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { t } from '../i18n/index.js';
 
 export const AGY_HOOK_NAME = 'tgmux';
 /** agy kills a hook at this many seconds and fails the tool call; above the daemon's ask wait. */
@@ -28,7 +29,7 @@ export function agyHookCommand(node: string, cli: string): string {
 function read(file: string): Record<string, unknown> {
   if (!fs.existsSync(file)) return {};
   const parsed = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${file} 不是 JSON 物件，為避免覆蓋你的設定，不寫入。`);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(t('core.runners.agyHooks.notObject', { file }));
   return parsed;
 }
 

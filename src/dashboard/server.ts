@@ -1,5 +1,5 @@
 import { audit } from '../audit.js';
-import { getDefaultLocale, parseLocaleSetting, withLocale, type Locale } from '../i18n/index.js';
+import { currentLocale, getDefaultLocale, parseLocaleSetting, t, withLocale, type Locale } from '../i18n/index.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -349,13 +349,16 @@ export class Dashboard {
 
     if (p === '/api/me' && method === 'GET') {
       const token = this.tokens.current();
-      if (!who || !token) return this.json(res, 200, { authed: false, miniApp: this.miniAppOn() });
+      if (!who || !token) return this.json(res, 200, { authed: false, miniApp: this.miniAppOn(), locale: currentLocale(), defaultLocale: getDefaultLocale() });
       return this.json(res, 200, {
         authed: true,
         csrf: csrfFor(token, who.session),
         role: who.role,
         ...(who.userId ? { userId: who.userId, bot: who.bot } : {}),
         apis: [...this.coreRoutes.list(), ...this.extRoutes.list()],
+        // i18n: the request's locale (header / cookie / process default) and the process default, for the UI's initial language.
+        locale: currentLocale(),
+        defaultLocale: getDefaultLocale(),
       });
     }
     if (!who || !cookie) return this.json(res, 401, { error: 'unauthorized' });
@@ -371,19 +374,19 @@ export class Dashboard {
         const sb = this.backend.schedules;
         if (!sb) return this.json(res, 404, { error: 'schedules unavailable' });
         // Read-only viewers see when tasks run, not what they say (botmux public read-only).
-        const list = need('admin') ? sb.list() : sb.list().map((x: any) => ({ ...x, prompt: '（僅管理者可見）', precondition: undefined }));
+        const list = need('admin') ? sb.list() : sb.list().map((x: any) => ({ ...x, prompt: t('dashboard.api.adminOnlyPrompt'), precondition: undefined }));
         return this.json(res, 200, { schedules: list, tz: sb.tz, ...(sb.meta && need('admin') ? { meta: sb.meta() } : {}) });
       }
       const runs = /^\/api\/schedules\/([0-9a-f]{8})\/runs$/.exec(p);
       if (runs) {
         const sb = this.backend.schedules;
-        if (!sb?.runs || !sb.has(runs[1])) return this.json(res, 404, { error: '找不到這個定時任務' });
+        if (!sb?.runs || !sb.has(runs[1])) return this.json(res, 404, { error: t('dashboard.api.noSchedule') });
         return this.json(res, 200, { runs: sb.runs(runs[1]), tz: sb.tz });
       }
       if (p === '/api/usage') return this.usage(res, url);
       // Everything below shows configuration, message content or logs: admins only.
       const legacyAdmin = p === '/api/agents' || p === '/api/config' || p === '/api/history/search' || p === '/api/logs';
-      if (legacyAdmin && !need('admin')) return this.json(res, 403, { error: '需要管理者權限' });
+      if (legacyAdmin && !need('admin')) return this.json(res, 403, { error: t('dashboard.api.needAdmin') });
       if (p === '/api/agents') return this.json(res, 200, { agents: this.agents() });
       if (p === '/api/config') return this.json(res, 200, { config: redact(this.cfg), dashboard: this.publicSettings() });
       if (p === '/api/history/search') {
@@ -419,7 +422,7 @@ export class Dashboard {
     if (!legacyPost) return this.dispatch(req, res, url, who);
     if (!need('admin')) {
       req.resume();
-      return this.json(res, 403, { error: '唯讀登入不能修改' });
+      return this.json(res, 403, { error: t('dashboard.api.readOnly') });
     }
     // Schedule create / edit / preview carry a JSON body; every other POST has none.
     const withBody = p === '/api/schedules' || p === '/api/schedules/preview' || /^\/api\/schedules\/[0-9a-f]{8}\/update$/.test(p);
@@ -429,7 +432,7 @@ export class Dashboard {
     const sm = /^\/api\/schedules\/([0-9a-f]{8})\/(pause|resume|remove|run)$/.exec(p);
     if (sm) {
       const sb = this.backend.schedules;
-      if (!sb || !sb.has(sm[1])) return this.json(res, 404, { error: '找不到這個定時任務' });
+      if (!sb || !sb.has(sm[1])) return this.json(res, 404, { error: t('dashboard.api.noSchedule') });
       try {
         await sb.action(sm[1], sm[2] as 'pause' | 'resume' | 'remove' | 'run');
       } catch (e: any) {
@@ -450,7 +453,7 @@ export class Dashboard {
     const m = /^\/api\/sessions\/([0-9a-f-]{36})\/(close|interrupt|term-link)$/.exec(p);
     if (!m) return this.json(res, 404, { error: 'not found' });
     const [, id, action] = m;
-    if (!this.backend.isActiveSession(id)) return this.json(res, 404, { error: '找不到這個會話（可能已關閉）' });
+    if (!this.backend.isActiveSession(id)) return this.json(res, 404, { error: t('dashboard.api.noSession') });
     if (action === 'close') {
       log(`dashboard: close ${id.slice(0, 8)} from ${this.remote(req)}`);
       return this.json(res, 200, { ok: await this.backend.closeById(id) });
@@ -460,7 +463,7 @@ export class Dashboard {
       return this.json(res, 200, { ok: await this.backend.interruptById(id) });
     }
     // term-link: writable link for the browser that is already logged in.
-    if (!this.backend.terminalOf(id)) return this.json(res, 409, { error: '這個會話目前沒有運作中的 tmux 終端' });
+    if (!this.backend.terminalOf(id)) return this.json(res, 409, { error: t('dashboard.api.noTerminal') });
     const link = this.termLink(id, 'write');
     log(`dashboard: writable terminal link for ${id.slice(0, 8)} from ${this.remote(req)}`);
     audit('dashboard.term_link', { session: id, remote: this.remote(req) });
@@ -496,7 +499,7 @@ export class Dashboard {
         return this.json(res, 200, { schedule: v });
       }
       const id = p.split('/')[3];
-      if (!sb.has(id)) return this.json(res, 404, { error: '找不到這個定時任務' });
+      if (!sb.has(id)) return this.json(res, 404, { error: t('dashboard.api.noSchedule') });
       const v = sb.update(id, body);
       log(`dashboard: schedule update ${id} from ${this.remote(req)}`);
       audit('dashboard.schedule', { id, action: 'update', remote: this.remote(req) });
@@ -518,7 +521,7 @@ export class Dashboard {
     const { def, params } = hit;
     if (!roleAtLeast(who.role, requiredRole(def))) {
       req.resume();
-      return this.json(res, 403, { error: who.role === 'viewer' ? '唯讀登入不能使用這個功能' : '需要主機管理者（token 登入）' });
+      return this.json(res, 403, { error: who.role === 'viewer' ? t('dashboard.api.readOnlyFeature') : t('dashboard.api.needOwner') });
     }
     let body: unknown;
     if (method === 'POST') {
@@ -560,7 +563,7 @@ export class Dashboard {
     const m = miniAppSettings(this.cfg);
     if (!this.miniAppOn() || !this.backend.botTokens) {
       req.resume();
-      return this.json(res, 404, { error: 'Mini App 登入未啟用' });
+      return this.json(res, 404, { error: t('dashboard.api.miniAppOff') });
     }
     if (!isSameOrigin(req.headers, this.origins())) {
       req.resume();
@@ -568,7 +571,7 @@ export class Dashboard {
     }
     if (this.miniLimiter.blocked(who)) {
       req.resume();
-      return this.json(res, 429, { error: '嘗試次數過多，請稍後再試' });
+      return this.json(res, 429, { error: t('dashboard.api.tooMany') });
     }
     if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
       req.resume();
@@ -586,13 +589,13 @@ export class Dashboard {
     if (!r.ok) {
       this.miniLimiter.fail(who);
       audit('dashboard.login', { remote: who, ok: false, via: 'miniapp', reason: r.reason });
-      return this.json(res, 401, { error: r.reason === 'expired' ? '登入資料已過期，請關掉 Mini App 再開一次' : 'Telegram 登入資料無效' });
+      return this.json(res, 401, { error: r.reason === 'expired' ? t('dashboard.api.initDataExpired') : t('dashboard.api.initDataBad') });
     }
     const role = this.userRole(r.user.id, r.bot);
     if (!role) {
       this.miniLimiter.fail(who);
       audit('dashboard.login', { remote: who, ok: false, via: 'miniapp', userId: r.user.id, bot: r.bot, reason: 'not_allowed' });
-      return this.json(res, 403, { error: `你的 Telegram 帳號（${r.user.id}）沒有管理後台權限` });
+      return this.json(res, 403, { error: t('dashboard.api.notAllowed', { id: r.user.id }) });
     }
     const session = mintUserCookie(token, { role, userId: r.user.id, bot: r.bot });
     audit('dashboard.login', { remote: who, ok: true, via: 'miniapp', userId: r.user.id, bot: r.bot, role });
@@ -603,13 +606,13 @@ export class Dashboard {
 
   private login(req: http.IncomingMessage, res: http.ServerResponse, url: URL, presented: string): void {
     const who = this.remote(req);
-    if (this.limiter.blocked(who)) return this.page(res, 429, '嘗試次數過多，請稍後再試。');
+    if (this.limiter.blocked(who)) return this.page(res, 429, t('dashboard.page.tooMany'));
     const token = this.tokens.current();
     if (!token || !safeEqual(presented, token)) {
       this.limiter.fail(who);
       warn(`dashboard: bad login token from ${who}`);
       audit('dashboard.login', { remote: who, ok: false });
-      return this.page(res, 401, '登入連結無效或已輪換。請在主機上執行 <code>tgmux dashboard</code> 取得新連結。');
+      return this.page(res, 401, t('dashboard.page.badLink'));
     }
     audit('dashboard.login', { remote: who, ok: true });
     url.searchParams.delete('token');
@@ -679,7 +682,7 @@ export class Dashboard {
 
   /** Minimal static message page (fixed strings only). */
   private page(res: http.ServerResponse, status: number, msg: string): void {
-    const html = `<!doctype html><html lang="zh-Hant-TW"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>tgmux</title><link rel="stylesheet" href="/assets/style.css"><main class="narrow"><h1>tgmux</h1><p>${msg}</p></main></html>`;
+    const html = `<!doctype html><html lang="${currentLocale() === 'en' ? 'en' : 'zh-Hant-TW'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>tgmux</title><link rel="stylesheet" href="/assets/style.css"><main class="narrow"><h1>tgmux</h1><p>${msg}</p></main></html>`;
     res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);
   }
@@ -698,10 +701,11 @@ export class Dashboard {
     if (!wsOriginAllowed(req.headers, this.origins())) return reject(403, 'Forbidden');
     const sid = m ? m[1] : `host:${h![1]}`;
     const cookieAtConnect = parseCookies(req.headers.cookie)[COOKIE_NAME];
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.terminalSession(ws, sid, cookieAtConnect, this.remote(req)));
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.terminalSession(ws, sid, cookieAtConnect, this.remote(req), requestLocale(req)));
   }
 
-  private terminalSession(ws: WebSocket, sid: string, cookie: string | undefined, who: string): void {
+  /** `loc`: the UI language at connect (tgmux_lang cookie; browsers can't set headers on a WebSocket). */
+  private terminalSession(ws: WebSocket, sid: string, cookie: string | undefined, who: string, loc: Locale = getDefaultLocale()): void {
     let grant: string | undefined;
     let writable = false;
     let authed = false;
@@ -758,7 +762,7 @@ export class Dashboard {
       },
       onError: (e: any) => {
         if (e instanceof NoTerminal) return bye(4404, 'no_terminal');
-        send({ type: 'error', message: '擷取畫面失敗' });
+        send({ type: 'error', message: t('dashboard.term.captureFailed', undefined, loc) });
         warn('web terminal capture', e?.message);
       },
     };

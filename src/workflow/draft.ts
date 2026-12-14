@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import { audit } from '../audit.js';
+import { t } from '../i18n/index.js';
+import { localeForTarget, withTargetLocale } from '../i18n/resolve.js';
 import { warn } from '../log.js';
 import { escapeHtml } from '../render.js';
 import { readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
@@ -60,29 +62,10 @@ export interface DraftDeps {
 const MAX_DRAFTS = 50;
 const EDIT_TTL = 15 * 60_000;
 
-export const DRAFT_GUIDE = `tgmux workflow 定義（JSON，version 2）：
-{
-  "name": "小寫英數-名稱",
-  "description": "一句話說明",
-  "params": { "repo": { "default": "." } },          // 可省略；模板用 {{params.repo}}
-  "nodeTarget": "here" | "topic",                     // 節點預設落點：這個聊天室／每個節點開新 forum 話題
-  "concurrency": 3,                                    // 同時執行的節點數
-  "nodes": [
-    { "id": "research", "title": "調研", "prompt": "…", "bot": "其他bot名", "agent": "claude", "model": "…", "effort": "high", "cwd": "/abs/dir", "target": "topic", "timeout": "30m" },
-    { "id": "review", "depends": ["research"], "prompt": "…", "result": { "verdict": { "enum": ["pass", "fix"] } } },
-    { "id": "fix", "depends": [{ "from": "review", "when": { "field": "verdict", "equals": "fix" } }], "prompt": "…" },
-    { "id": "merge", "depends": ["review", "fix"], "trigger": "any", "prompt": "…" },
-    { "id": "loop1", "type": "loop", "maxIterations": 3, "until": { "node": "test", "field": "pass", "equals": true },
-      "body": [ { "id": "code", "prompt": "… {{loop.feedback}}" }, { "id": "test", "depends": ["code"], "prompt": "跑測試", "result": { "pass": { "type": "boolean" } } } ] },
-    { "id": "pick", "type": "gate", "gate": { "prompt": "選方案", "options": ["A", "B"] } },
-    { "id": "announce", "depends": ["merge"], "send": "完成：{{nodes.merge.output}}", "gate": true }
-  ]
+/** The definition cheat sheet given to the drafting agent (current locale). */
+export function draftGuide(): string {
+  return t('workflow.draft.guide');
 }
-規則：沒有依賴的節點會並行；depends 可帶 when 條件（contains / matches / equals / notEquals / gt / lt / status，field 測 result 欄位）；
-trigger：all（預設）/ any / done / {"quorum": N}；gate: true 或 {prompt, options, approvers} 會在節點執行前發核准卡；
-onError：block（預設，等人處理）/ fail / continue；retries 0–3；revisitTo: ["上游id"] 讓節點退回上游重做；
-模板：{{nodes.ID.output}}、{{nodes.ID.result.欄位}}、{{nodes.ID.choice}}、{{params.X}}、{{input}}、{{loop.iteration}}、{{loop.feedback}}。
-沒寫模板時，上游產出會自動附在 prompt 後面。同一個 bot 在同一個聊天室／話題只有一個會話，要真正並行就用不同 bot 或 "target": "topic"。`;
 
 export class DraftService {
   private drafts: Draft[] = [];
@@ -109,7 +92,7 @@ export class DraftService {
 
   get(ref: string): Draft {
     const hit = this.drafts.find((x) => x.id === ref) ?? (ref.length >= 4 ? this.drafts.filter((x) => x.id.startsWith(ref)) : []).at(0);
-    if (!hit) throw new WorkflowError(`找不到草稿：${ref}`);
+    if (!hit) throw new WorkflowError(t('workflow.err.draftNotFound', { id: ref }), 'not_found');
     return hit;
   }
 
@@ -127,39 +110,43 @@ export class DraftService {
     }
   }
 
+  /** The drafting brief for the agent, in the chat's locale. */
   brief(dr: Draft): string {
-    const bots = this.d.bots().map((b) => `${b.name}${b.agent ? `（${b.agent}）` : ''}${b.description ? `：${b.description}` : ''}`);
-    return [
-      `[Workflow 草稿 ${dr.id}] 使用者想用多步驟 workflow 完成這個目標：`,
-      dr.goal,
-      '',
-      '請先把需求問清楚：一次只問一個問題，並附上你建議的答案；使用者說「用預設」「別問了」或資訊已經足夠時就不要再問。',
-      '需求清楚後，把它編成 workflow：拆成有依賴順序的節點（能並行的就並行，需要對外發訊息或高風險動作的節點加 gate 讓人核准），',
-      `寫成 JSON 檔後執行：tgmux workflow draft ${dr.id} --file <檔案路徑>`,
-      '（指令會回報格式錯誤，修正後再送一次即可；也可以在最終回覆最後放一個 ```json 區塊。）送出後使用者會在 Telegram 看到確認卡，按「開始執行」才會跑。',
-      '',
-      `這個 daemon 的 bot：${bots.join('、') || '（只有你）'}；可用的 agent：${this.d.agents().join('、')}。`,
-      '',
-      DRAFT_GUIDE,
-    ].join('\n');
+    return withTargetLocale(dr.target, () => {
+      const sep = t('workflow.listSep');
+      const bots = this.d.bots().map((b) => `${b.name}${b.agent ? t('workflow.paren', { text: b.agent }) : ''}${b.description ? t('workflow.colon', { text: b.description }) : ''}`);
+      return [
+        t('workflow.draft.briefHead', { id: dr.id }),
+        dr.goal,
+        '',
+        t('workflow.draft.briefAsk'),
+        t('workflow.draft.briefCompose'),
+        t('workflow.draft.briefSubmit', { id: dr.id }),
+        t('workflow.draft.briefRetry'),
+        '',
+        t('workflow.draft.briefBots', { bots: bots.join(sep) || t('workflow.draft.onlyYou'), agents: this.d.agents().join(sep) }),
+        '',
+        draftGuide(),
+      ].join('\n');
+    });
   }
 
   async create(o: { goal: string; target: Target; createdBy: Draft['createdBy'] }): Promise<Draft> {
     const goal = o.goal.trim().slice(0, 4000);
-    if (!goal) throw new WorkflowError('用法：/workflow new <目標>');
+    if (!goal) throw new WorkflowError(t('workflow.draft.usageNew'));
     const open = this.drafts.filter((x) => x.status === 'drafting').length;
-    if (open >= 10) throw new WorkflowError('進行中的草稿太多了（10 個），先處理或取消一些');
+    if (open >= 10) throw new WorkflowError(t('workflow.draft.tooMany'));
     const dr: Draft = { id: crypto.randomBytes(3).toString('hex'), goal, target: { ...o.target, bot: botOf(o.target) }, createdBy: o.createdBy, createdAt: this.now(), updatedAt: this.now(), status: 'drafting', revisions: 0 };
     this.drafts.push(dr);
     this.save();
     audit('workflow.draft', { draft: dr.id, chatId: dr.target.chatId, via: o.createdBy.via, userId: o.createdBy.userId });
-    const r = await this.d.deliver(dr.target, this.brief(dr), { notice: `🧩 <b>Workflow 草稿</b> <code>${dr.id}</code>：先釐清需求，再編排流程。`, fromId: o.createdBy.userId });
+    const r = await this.d.deliver(dr.target, this.brief(dr), { notice: t('workflow.draft.notice', { id: dr.id }, localeForTarget(dr.target)), fromId: o.createdBy.userId });
     // Fallback: a ```json block in the reply of this first turn counts as a submission.
     if (r?.output) {
       void r.output.then((out) => {
         if (dr.status !== 'drafting' || dr.revisions) return;
         const j = extractJson(out);
-        if (j && Array.isArray((j as any).nodes ?? (j as any).steps)) this.submit(dr.id, j).catch((e) => void this.d.send(dr.target, `⚠️ 草稿 <code>${dr.id}</code> 的 JSON 不合格：${escapeHtml(e?.message || String(e))}`).catch(() => {}));
+        if (j && Array.isArray((j as any).nodes ?? (j as any).steps)) this.submit(dr.id, j).catch((e) => void this.d.send(dr.target, t('workflow.draft.badJson', { id: dr.id, error: escapeHtml(e?.message || String(e)) }, localeForTarget(dr.target))).catch(() => {}));
       });
     }
     return dr;
@@ -168,16 +155,16 @@ export class DraftService {
   /** The agent hands in a spec (text or object); returns a summary for it. Throws with the problems. */
   async submit(ref: string, spec: unknown): Promise<{ draft: Draft; summary: string }> {
     const dr = this.get(ref);
-    if (dr.status !== 'drafting' && dr.status !== 'ready') throw new WorkflowError(`草稿 ${dr.id} 已${dr.status === 'started' ? '開始執行' : dr.status === 'saved' ? '存檔' : '取消'}；要新流程請再用 /workflow new`);
+    if (dr.status !== 'drafting' && dr.status !== 'ready') throw new WorkflowError(t(dr.status === 'started' ? 'workflow.draft.closedStarted' : dr.status === 'saved' ? 'workflow.draft.closedSaved' : 'workflow.draft.closedCancelled', { id: dr.id }));
     let raw: any = spec;
     if (typeof spec === 'string') {
       try {
         raw = JSON.parse(spec);
       } catch (e: any) {
-        throw new WorkflowError(`JSON 格式錯誤：${e?.message || e}`);
+        throw new WorkflowError(t('workflow.err.json', { error: e?.message || String(e) }));
       }
     }
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new WorkflowError('定義要是 JSON 物件');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new WorkflowError(t('workflow.err.defObject'));
     const name = typeof raw.name === 'string' && NAME_RE.test(raw.name) ? raw.name : `adhoc-${dr.id}`;
     const body = { ...raw };
     delete body.name;
@@ -206,74 +193,78 @@ export class DraftService {
       dr.cardId = await this.d.send(dr.target, html, this.buttons(dr)).catch(() => undefined);
     }
     this.save();
-    return { draft: dr, summary: `草稿 ${dr.id}（第 ${dr.revisions} 版）已送出，等使用者在 Telegram 確認。\n${describeDef(def)}` };
+    return { draft: dr, summary: t('workflow.draft.submitted', { id: dr.id, n: dr.revisions, summary: describeDef(def) }) };
   }
 
   private def(dr: Draft): WorkflowDef {
-    if (!dr.spec || !dr.name) throw new WorkflowError(`草稿 ${dr.id} 還沒有流程定義`);
+    if (!dr.spec || !dr.name) throw new WorkflowError(t('workflow.draft.noDef', { id: dr.id }));
     return validateWorkflow(dr.spec, dr.name);
   }
 
-  private cardHtml(dr: Draft, def: WorkflowDef, note?: string): string {
-    return [
-      `🧩 <b>Workflow 草稿</b> <code>${dr.id}</code>（第 ${dr.revisions} 版）· <b>${escapeHtml(dr.name ?? '')}</b>`,
-      `目標：${escapeHtml(dr.goal.slice(0, 300))}`,
-      `<pre>${escapeHtml(describeDef(def).slice(0, 3000))}</pre>`,
-      note ?? '確認後才會開始執行。要調整請按「修改」並回覆你的意見。',
-    ].join('\n');
+  /** The confirmation card, in the chat's locale (`note` is a key, rendered there too). */
+  private cardHtml(dr: Draft, def: WorkflowDef, note?: () => string): string {
+    return withTargetLocale(dr.target, () =>
+      [
+        t('workflow.draft.cardHead', { id: dr.id, n: dr.revisions, name: escapeHtml(dr.name ?? '') }),
+        t('workflow.draft.cardGoal', { goal: escapeHtml(dr.goal.slice(0, 300)) }),
+        `<pre>${escapeHtml(describeDef(def).slice(0, 3000))}</pre>`,
+        note ? note() : t('workflow.draft.cardNote'),
+      ].join('\n'),
+    );
   }
 
   private buttons(dr: Draft): Button[][] {
+    const loc = localeForTarget(dr.target);
     return [
-      [{ text: '▶️ 開始執行', data: `wf:dg:${dr.id}` }, { text: '✏️ 修改', data: `wf:de:${dr.id}` }],
-      [{ text: '💾 存到流程庫', data: `wf:ds:${dr.id}` }, { text: '✖️ 取消', data: `wf:dx:${dr.id}` }],
+      [{ text: t('workflow.draft.btn.start', undefined, loc), data: `wf:dg:${dr.id}` }, { text: t('workflow.draft.btn.edit', undefined, loc), data: `wf:de:${dr.id}` }],
+      [{ text: t('workflow.draft.btn.save', undefined, loc), data: `wf:ds:${dr.id}` }, { text: t('workflow.draft.btn.cancel', undefined, loc), data: `wf:dx:${dr.id}` }],
     ];
   }
 
   async startDraft(ref: string, by: { via: Draft['createdBy']['via']; userId?: number }): Promise<string> {
     const dr = this.get(ref);
-    if (dr.status !== 'ready' && dr.status !== 'saved') throw new WorkflowError(dr.status === 'drafting' ? '草稿還沒有流程定義' : `草稿已${dr.status === 'started' ? `開始執行（run ${dr.runId}）` : '結束'}`);
+    if (dr.status !== 'ready' && dr.status !== 'saved') throw new WorkflowError(dr.status === 'drafting' ? t('workflow.draft.noDefYet') : dr.status === 'started' ? t('workflow.draft.alreadyStarted', { id: String(dr.runId) }) : t('workflow.draft.alreadyEnded'));
     const def = this.def(dr);
     const run = await this.d.engine.start({ def: { ...dr.spec, name: dr.name }, name: def.name, target: dr.target, startedBy: { via: by.via, ...(by.userId ? { userId: by.userId } : {}) }, input: dr.goal, source: { draft: dr.id } });
     dr.status = 'started';
     dr.runId = run.id;
     dr.updatedAt = this.now();
     this.save();
-    if (dr.cardId) await this.d.edit(dr.target, dr.cardId, this.cardHtml(dr, def, `▶️ 已開始執行：run <code>${run.id}</code>。存到流程庫：/workflow save ${run.id} &lt;名稱&gt;`)).catch(() => {});
-    return `已開始 run ${run.id}`;
+    if (dr.cardId) await this.d.edit(dr.target, dr.cardId, this.cardHtml(dr, def, () => t('workflow.draft.startedNote', { id: run.id }))).catch(() => {});
+    return t('workflow.draft.startedRun', { id: run.id });
   }
 
   async saveDraft(ref: string, name?: string, o: { overwrite?: boolean } = {}): Promise<string> {
     const dr = this.get(ref);
     const def = this.def(dr);
     const n = name ?? dr.name!;
-    if (!NAME_RE.test(n)) throw new WorkflowError(`名稱只能用小寫英數、- 和 _：${n}`);
+    if (!NAME_RE.test(n)) throw new WorkflowError(t('workflow.err.nameInvalid', { name: n }));
     saveWorkflow(this.d.libraryDir, n, dr.spec, o);
     dr.savedAs = n;
     if (dr.status === 'ready') dr.status = 'saved';
     this.save();
-    if (dr.cardId) await this.d.edit(dr.target, dr.cardId, this.cardHtml(dr, def, `💾 已存成 <b>${escapeHtml(n)}</b>：/workflow run ${escapeHtml(n)}`), dr.status === 'saved' ? [[{ text: '▶️ 開始執行', data: `wf:dg:${dr.id}` }]] : undefined).catch(() => {});
+    if (dr.cardId) await this.d.edit(dr.target, dr.cardId, this.cardHtml(dr, def, () => t('workflow.draft.savedNote', { name: escapeHtml(n) })), dr.status === 'saved' ? [[{ text: t('workflow.draft.btn.start', undefined, localeForTarget(dr.target)), data: `wf:dg:${dr.id}` }]] : undefined).catch(() => {});
     audit('workflow.save', { draft: dr.id, name: n });
-    return `已存成 workflow「${n}」`;
+    return t('workflow.draft.saved', { name: n });
   }
 
   async cancelDraft(ref: string): Promise<string> {
     const dr = this.get(ref);
-    if (dr.status === 'started' || dr.status === 'cancelled') throw new WorkflowError('草稿已經結束');
+    if (dr.status === 'started' || dr.status === 'cancelled') throw new WorkflowError(t('workflow.draft.ended'));
     dr.status = 'cancelled';
     this.save();
-    if (dr.cardId && dr.spec) await this.d.edit(dr.target, dr.cardId, this.cardHtml(dr, this.def(dr), '✖️ 已取消')).catch(() => {});
-    return '已取消草稿';
+    if (dr.cardId && dr.spec) await this.d.edit(dr.target, dr.cardId, this.cardHtml(dr, this.def(dr), () => t('workflow.draft.cancelledNote'))).catch(() => {});
+    return t('workflow.draft.cancelled');
   }
 
   /** A person's change request goes back to the drafting agent. */
   async revise(ref: string, text: string, userId?: number): Promise<string> {
     const dr = this.get(ref);
-    if (dr.status !== 'ready' && dr.status !== 'drafting') throw new WorkflowError('草稿已經結束');
+    if (dr.status !== 'ready' && dr.status !== 'drafting') throw new WorkflowError(t('workflow.draft.ended'));
     dr.status = 'drafting';
     this.save();
-    await this.d.deliver(dr.target, `[Workflow 草稿 ${dr.id}] 使用者要求修改流程：\n${text.trim().slice(0, 4000)}\n\n請修改後再執行 tgmux workflow draft ${dr.id} --file <檔案路徑> 送出新版本。`, { fromId: userId });
-    return '已把修改意見交給 agent';
+    await this.d.deliver(dr.target, t('workflow.draft.revise', { id: dr.id, text: text.trim().slice(0, 4000) }, localeForTarget(dr.target)), { fromId: userId });
+    return t('workflow.draft.revised');
   }
 
   /** Telegram button `wf:d?:<id>`. */
@@ -281,20 +272,20 @@ export class DraftService {
     try {
       if (op === 'dg') return await this.startDraft(id, { via: 'telegram', userId });
       if (op === 'ds') {
-        if (this.d.canWriteLibrary && !this.d.canWriteLibrary(userId, this.get(id).target.bot)) return '只有管理者能存到流程庫';
+        if (this.d.canWriteLibrary && !this.d.canWriteLibrary(userId, this.get(id).target.bot)) return t('workflow.draft.adminOnly');
         return await this.saveDraft(id);
       }
       if (op === 'dx') return await this.cancelDraft(id);
       if (op === 'de') {
         const dr = this.get(id);
-        if (dr.status !== 'ready') return '草稿目前不能修改';
+        if (dr.status !== 'ready') return t('workflow.draft.notEditable');
         this.edits.set(userId, { draft: dr.id, chatId: dr.target.chatId, threadId: dr.target.threadId, exp: this.now() + EDIT_TTL });
-        await this.d.send(dr.target, `✏️ 請<b>回覆這則訊息</b>，說明草稿 <code>${dr.id}</code> 要怎麼改（15 分鐘內有效）。`).catch(() => {});
-        return '請回覆修改意見';
+        await this.d.send(dr.target, t('workflow.draft.editPrompt', { id: dr.id }, localeForTarget(dr.target))).catch(() => {});
+        return t('workflow.draft.replyEdit');
       }
-      return '看不懂的按鈕';
+      return t('workflow.err.unknownButton');
     } catch (e: any) {
-      return e instanceof WorkflowError ? e.message : `錯誤：${e?.message || e}`;
+      return e instanceof WorkflowError ? e.message : t('workflow.err.generic', { error: e?.message || String(e) });
     }
   }
 

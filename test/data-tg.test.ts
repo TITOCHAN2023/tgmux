@@ -65,7 +65,7 @@ test('telegram: quoted messages reach the prompt and the record; edits are recor
   const inbound: any[] = [];
   const cbs: any[] = [];
   const cmds: string[] = [];
-  const fakeManager: any = { hasSession: () => false, onMessage: async (m: any) => void prompts.push(m), command: async () => undefined, onButton: async () => 'mgr' };
+  const fakeManager: any = { hasSession: () => false, onMessage: async (m: any) => void prompts.push(m), command: async () => undefined, onButton: async () => 'mgr', localeFor: () => 'zh-TW' };
   const stop = await runTelegram({ allowedUsers: [7], agents: {}, defaultAgent: 'x' } as any, '555:AAA', () => fakeManager, {
     bot: { name: 'main' },
     onInbound: (m) => inbound.push(m),

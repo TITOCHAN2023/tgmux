@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Runner, RunnerEvents } from './types.js';
+import { t } from '../i18n/index.js';
 
 /**
  * /adopt (botmux: adopt.mdx): bridge a CLI that is already running in a tmux pane on the user's
@@ -225,7 +226,7 @@ export class AdoptRunner implements Runner {
     try {
       await this.tmux(['display-message', '-p', '-t', this.pane, '#{pane_id}']);
     } catch {
-      throw new Error(`接入的 tmux pane ${this.pane} 已不存在（CLI 可能已結束）；用 /detach 斷開，或 /adopt 重新選擇`);
+      throw new Error(t('core.runners.adopt.paneGone', { pane: this.pane }));
     }
     this.last = await this.screen().catch(() => '');
     this.timer = setInterval(() => void this.poll(), this.o.pollMs ?? 1000);
@@ -240,7 +241,7 @@ export class AdoptRunner implements Runner {
     } catch {
       this.dead = true;
       if (this.timer) clearInterval(this.timer);
-      if (this.busy) this.ev.turnEnd({ ok: false, error: '接入的 pane 已關閉' });
+      if (this.busy) this.ev.turnEnd({ ok: false, error: t('core.runners.adopt.paneClosed') });
       this.ev.exit(0, 'adopted pane closed');
       return;
     }
@@ -257,12 +258,12 @@ export class AdoptRunner implements Runner {
       this.busy = false;
       const delta = screenDelta(this.before, s, this.prompt);
       if (delta) this.ev.text(delta);
-      this.ev.turnEnd(tooLong ? { ok: false, error: '等待逾時（畫面一直在變）' } : { ok: true });
+      this.ev.turnEnd(tooLong ? { ok: false, error: t('core.runners.adopt.timeout') } : { ok: true });
     }
   }
 
   async send(text: string): Promise<void> {
-    if (this.dead) throw new Error('接入的 pane 已關閉');
+    if (this.dead) throw new Error(t('core.runners.adopt.paneClosed'));
     this.before = await this.screen().catch(() => this.last);
     this.prompt = text;
     this.changed = false;

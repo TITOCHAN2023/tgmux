@@ -1,11 +1,12 @@
 /** Dashboard API for roles (docs/dashboard-api.md "Roles"): /api/roles. Role ids are `<bot>:<chatId|default>`. */
 import { audit } from '../audit.js';
 import { ApiError, registerRoutes, type RouteContext } from '../dashboard/routes.js';
+import { t } from '../i18n/index.js';
 import type { RoleMode, RoleStore } from './store.js';
 
 function parseId(id: string): { bot: string; chatId?: number } {
   const m = /^([a-z0-9][a-z0-9_-]{0,31}):(default|-?\d+)$/.exec(id);
-  if (!m) throw new ApiError(404, '找不到這個角色');
+  if (!m) throw new ApiError(404, t('chat.roles.api.notFound'));
   return { bot: m[1], ...(m[2] !== 'default' ? { chatId: Number(m[2]) } : {}) };
 }
 
@@ -31,19 +32,19 @@ export function roleView(roles: RoleStore, bot: string, chatId?: number) {
 
 function checkMode(v: unknown): RoleMode {
   if (v === undefined) return 'replace';
-  if (v !== 'append' && v !== 'replace') throw new ApiError(400, 'mode 只能是 append 或 replace', { field: 'mode' });
+  if (v !== 'append' && v !== 'replace') throw new ApiError(400, t('chat.roles.api.mode'), { field: 'mode' });
   return v;
 }
 
 function checkText(v: unknown): string {
-  if (typeof v !== 'string') throw new ApiError(400, 'text 要是字串', { field: 'text' });
-  if (Buffer.byteLength(v) > 32 * 1024) throw new ApiError(400, '角色內容超過 32 KiB', { field: 'text' });
+  if (typeof v !== 'string') throw new ApiError(400, t('chat.roles.api.text'), { field: 'text' });
+  if (Buffer.byteLength(v) > 32 * 1024) throw new ApiError(400, t('chat.roles.api.tooLarge'), { field: 'text' });
   return v;
 }
 
 export function registerRoleRoutes(roles: RoleStore, bots: () => string[]): void {
   const knownBot = (b: unknown): string => {
-    if (typeof b !== 'string' || !bots().includes(b)) throw new ApiError(400, '沒有這個 bot', { field: 'bot' });
+    if (typeof b !== 'string' || !bots().includes(b)) throw new ApiError(400, t('chat.roles.api.noBot'), { field: 'bot' });
     return b;
   };
   registerRoutes('/api/roles', [
@@ -59,7 +60,7 @@ export function registerRoleRoutes(roles: RoleStore, bots: () => string[]): void
       handler: (c) => {
         const bot = knownBot(c.body?.bot);
         const chatId = c.body?.chatId === undefined || c.body?.chatId === null ? undefined : Number(c.body.chatId);
-        if (chatId !== undefined && !Number.isSafeInteger(chatId)) throw new ApiError(400, 'chatId 要是整數', { field: 'chatId' });
+        if (chatId !== undefined && !Number.isSafeInteger(chatId)) throw new ApiError(400, t('chat.roles.api.chatId'), { field: 'chatId' });
         roles.set(bot, chatId, checkText(c.body?.text), { mode: checkMode(c.body?.mode), by: byOf(c) });
         audit('role.set', { bot, chatId: chatId ?? 'default', by: byOf(c) });
         return roleView(roles, bot, chatId);

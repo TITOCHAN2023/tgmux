@@ -13,6 +13,8 @@ import { HttpError } from './http.js';
 import { scopeAllowsBot, scopeAllowsChat, type ApiTokenRec } from './tokens.js';
 import type { TurnLedger } from './turns.js';
 import { isVirtual, virtualTarget } from './virtual.js';
+import { t as tr } from '../i18n/index.js';
+import { localeForTarget } from '../i18n/resolve.js';
 
 /**
  * Task trigger API (botmux: api-task-trigger.md), Telegram edition.
@@ -546,7 +548,7 @@ export class TriggerService {
       audit('session.create', { session: rec.id, chatId: target.chatId, threadId: target.threadId ?? 0, agent, cwd: rec.cwd, via: 'trigger', actor: actorId(actor) });
       if (o.env) this.d.setSessionEnv?.(rec.id, o.env);
       if (!virtual && req.presentation?.topicMessage !== null && this.d.send) {
-        const msg = req.presentation?.topicMessage ?? `外部事件觸發：${sourceName}`;
+        const msg = req.presentation?.topicMessage ?? tr('integrations.api.trigger.topicMessage', { source: '{source}' }, localeForTarget(target));
         await this.d.send(target, escapeHtml(msg.replace(/\{source\}/g, sourceName))).catch((e) => warn('trigger topic message', e?.message));
       }
     } else if (rec && o.env) this.d.setSessionEnv?.(rec.id, o.env);

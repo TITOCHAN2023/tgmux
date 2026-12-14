@@ -190,3 +190,20 @@ test('redact masks secret keys, env maps and secret CLI flags', () => {
     command: ['x', '--api-key', '••••••', '--token=••••••', '--model', 'm'],
   });
 });
+
+test('i18n: /api/me carries the locale; X-Tgmux-Lang picks the language of API errors and pages', async () => {
+  const { cookie, csrf } = await login();
+  const me = await (await fetch(`${base}/api/me`, { headers: { cookie, 'x-tgmux-lang': 'en' } })).json();
+  assert.equal(me.locale, 'en');
+  assert.ok(me.defaultLocale === 'en' || me.defaultLocale === 'zh-TW');
+  assert.equal((await (await fetch(`${base}/api/me`, { headers: { 'x-tgmux-lang': 'zh-TW' } })).json()).locale, 'zh-TW');
+  const gone = '00000000-0000-4000-8000-000000000000';
+  const post = (lang: string) => fetch(`${base}/api/sessions/${gone}/close`, { method: 'POST', headers: { cookie, origin, 'x-tgmux-csrf': csrf, 'x-tgmux-lang': lang } });
+  const en = await post('en');
+  assert.equal(en.status, 404);
+  assert.equal((await en.json()).error, 'Session not found (it may have been closed)');
+  assert.equal((await (await post('zh-TW')).json()).error, '找不到這個會話（可能已關閉）');
+  const page = await (await fetch(`${base}/?token=nope`, { headers: { cookie: 'tgmux_lang=en' } })).text();
+  assert.match(page, /<html lang="en">/);
+  assert.doesNotMatch(page, /[一-鿿]/);
+});

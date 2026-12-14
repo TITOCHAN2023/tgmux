@@ -14,6 +14,8 @@ import type { Config } from '../config.js';
 import { ApiError, registerRoutes } from '../dashboard/routes.js';
 import type { SessionExtender } from '../extension.js';
 import { warn } from '../log.js';
+import { t } from '../i18n/index.js';
+import { withTargetLocale } from '../i18n/resolve.js';
 import { escapeHtml } from '../render.js';
 import type { SessionRec, Target } from '../store.js';
 import type { Button, Transport } from '../transport.js';
@@ -71,8 +73,8 @@ export function parseOptions(raw: string[]): DecisionOption[] {
     const m = /^([A-Za-z0-9][A-Za-z0-9_-]{0,7})\s*[=:：]\s*([\s\S]+)$/.exec(o.trim());
     const key = m ? m[1] : String.fromCharCode(65 + i);
     const label = (m ? m[2] : o).trim().slice(0, 300);
-    if (!label) throw new Error(`選項 ${i + 1} 是空的`);
-    if (out.some((x) => x.key.toLowerCase() === key.toLowerCase())) throw new Error(`選項代號 ${key} 重複`);
+    if (!label) throw new Error(t('chat.decide.optEmpty', { n: i + 1 }));
+    if (out.some((x) => x.key.toLowerCase() === key.toLowerCase())) throw new Error(t('chat.decide.optDup', { key }));
     out.push({ key, label });
   }
   return out;
@@ -123,39 +125,44 @@ export class DecisionService {
   // ------------------------------------------------------------ card
 
   cardHtml(dec: Decision): string {
-    const head = dec.state === 'pending' ? '🧭 <b>待你拍板</b>' : dec.state === 'answered' ? '✅ <b>已拍板</b>' : '🚫 <b>已取消</b>';
+    const head = dec.state === 'pending' ? t('chat.decide.card.pending') : dec.state === 'answered' ? t('chat.decide.card.answered') : t('chat.decide.card.cancelled');
     const lines = [`${head} · #${dec.id}`, '', `<b>${escapeHtml(dec.question)}</b>`];
     if (dec.context) lines.push('', escapeHtml(dec.context.slice(0, 1200)));
     if (dec.options.length) {
       lines.push('');
-      for (const o of dec.options) lines.push(`<b>${escapeHtml(o.key)}.</b> ${escapeHtml(o.label)}${dec.recommend === o.key ? '　⭐ 推薦' : ''}`);
+      for (const o of dec.options) lines.push(`<b>${escapeHtml(o.key)}.</b> ${escapeHtml(o.label)}${dec.recommend === o.key ? t('chat.decide.card.recommended') : ''}`);
     }
-    if (dec.reason) lines.push('', `<i>推薦理由：${escapeHtml(dec.reason.slice(0, 600))}</i>`);
-    const where = [dec.bot, dec.sessionTitle || dec.agent, dec.target.chatId > 0 ? '私聊' : `聊天 ${dec.target.chatId}${dec.target.threadId ? ` / ${dec.target.threadId}` : ''}`].filter(Boolean).join(' · ');
-    lines.push('', `<i>來自：${escapeHtml(where)}</i>`);
+    if (dec.reason) lines.push('', t('chat.decide.card.reason', { reason: escapeHtml(dec.reason.slice(0, 600)) }));
+    const where = [dec.bot, dec.sessionTitle || dec.agent, dec.target.chatId > 0 ? t('chat.decide.card.private') : t('chat.decide.card.chat', { id: dec.target.chatId, topic: dec.target.threadId ? ` / ${dec.target.threadId}` : '' })].filter(Boolean).join(' · ');
+    lines.push('', t('chat.decide.card.from', { where: escapeHtml(where) }));
     if (dec.answer) {
       const opt = dec.options.find((o) => o.key === dec.answer!.choice);
       const who = dec.answer.byName || (dec.answer.by ? String(dec.answer.by) : '');
-      const via = { telegram: 'Telegram', dashboard: '看板', cli: '本機' }[dec.answer.via];
-      lines.push('', `👉 <b>決定：</b>${opt ? `${escapeHtml(opt.key)}. ${escapeHtml(opt.label)}` : '（只有說明）'}`);
+      const via = { telegram: 'Telegram', dashboard: t('chat.decide.via.dashboard'), cli: t('chat.decide.via.cli') }[dec.answer.via];
+      lines.push('', t('chat.decide.card.decision', { choice: opt ? `${escapeHtml(opt.key)}. ${escapeHtml(opt.label)}` : t('chat.decide.card.textOnly') }));
       if (dec.answer.text) lines.push(`📝 ${escapeHtml(dec.answer.text.slice(0, 1500))}`);
       lines.push(`<i>${escapeHtml(who)}${who ? ' · ' : ''}${via}</i>`);
-      if (dec.delivery) lines.push(dec.delivery.ok ? '<i>已交回會話</i>' : `⚠️ 交回會話失敗：${escapeHtml(dec.delivery.error ?? '')}（可在看板重新投遞）`);
+      if (dec.delivery) lines.push(dec.delivery.ok ? t('chat.decide.card.delivered') : t('chat.decide.card.deliveryFailed', { error: escapeHtml(dec.delivery.error ?? '') }));
     }
     const url = this.d.boardUrl?.();
-    if (url && dec.state === 'pending') lines.push(`<a href="${escapeHtml(url)}/#decisions">在看板寫說明</a>`);
+    if (url && dec.state === 'pending') lines.push(t('chat.decide.card.boardLink', { url: escapeHtml(url) }));
     return lines.join('\n');
   }
 
   private buttons(dec: Decision): Button[][] | undefined {
     if (dec.state !== 'pending') return undefined;
     const rows: Button[][] = dec.options.map((o, i) => [{ text: `${dec.recommend === o.key ? '⭐ ' : ''}${o.key}. ${o.label}`.slice(0, 60), data: `dc:a:${dec.id}:${i}` }]);
-    rows.push([{ text: '🙈 略過，讓它自己判斷', data: `dc:s:${dec.id}` }]);
+    rows.push([{ text: t('chat.decide.btn.skip'), data: `dc:s:${dec.id}` }]);
     return rows;
   }
 
   private async postCard(dec: Decision): Promise<void> {
     const target = this.cardTarget(dec);
+    // i18n: the card is shown in its own chat (the steward's or the asking one), whoever triggered it.
+    return withTargetLocale(target, () => this.postCardIn(dec, target));
+  }
+
+  private async postCardIn(dec: Decision, target: Target): Promise<void> {
     const html = this.cardHtml(dec);
     if (dec.card) {
       try {
@@ -174,24 +181,25 @@ export class DecisionService {
   private async refreshCard(id: string): Promise<void> {
     const dec = this.store.get(id);
     if (!dec?.card) return;
-    await this.d.tx.edit(dec.card.target, dec.card.messageId, this.cardHtml(dec), { buttons: this.buttons(dec) ?? [] }).catch((e) => warn('decide: card edit', e?.message));
+    const card = dec.card;
+    await withTargetLocale(card.target, () => this.d.tx.edit(card.target, card.messageId, this.cardHtml(dec), { buttons: this.buttons(dec) ?? [] })).catch((e) => warn('decide: card edit', e?.message));
   }
 
   // ------------------------------------------------------------ actions
 
   async ask(rec: SessionRec, bot: string, a: AskInput): Promise<{ id: string; updated: boolean; card: Target }> {
     const question = String(a.question ?? '').trim();
-    if (!question) throw new Error('問題不能是空的');
-    if (question.length > 2000) throw new Error('問題太長（最多 2000 字）');
+    if (!question) throw new Error(t('chat.decide.err.noQuestion'));
+    if (question.length > 2000) throw new Error(t('chat.decide.err.tooLong'));
     const options = parseOptions((a.options ?? []).map(String));
-    if (options.length < 1 || options.length > 8) throw new Error('需要 1-8 個選項（--option "A=做法 → 後果"）');
+    if (options.length < 1 || options.length > 8) throw new Error(t('chat.decide.err.optCount'));
     const recommend = a.recommend ? options.find((o) => o.key.toLowerCase() === String(a.recommend).toLowerCase())?.key : undefined;
-    if (a.recommend && !recommend) throw new Error(`推薦的 ${a.recommend} 不在選項裡`);
-    if (a.key !== undefined && !/^[\w:.#/-]{1,80}$/.test(String(a.key))) throw new Error('--key 只能用英數與 _:.#/-，最多 80 字');
+    if (a.recommend && !recommend) throw new Error(t('chat.decide.err.badRecommend', { key: a.recommend }));
+    if (a.key !== undefined && !/^[\w:.#/-]{1,80}$/.test(String(a.key))) throw new Error(t('chat.decide.err.badKey'));
     const max = this.steward?.maxPendingPerSession ?? 10;
     const open = this.store.all().filter((x) => x.sessionId === rec.id && x.state === 'pending');
     const updating = !!a.key && open.some((x) => x.key === a.key);
-    if (!updating && open.length >= max) throw new Error(`這個會話已有 ${open.length} 個待拍板的決策，請先等回覆或取消（tgmux decide cancel <id>）`);
+    if (!updating && open.length >= max) throw new Error(t('chat.decide.err.tooMany', { n: open.length }));
     const { decision, updated } = this.store.upsert({
       sessionId: rec.id,
       bot,
@@ -213,12 +221,12 @@ export class DecisionService {
   /** Record an answer and route it into the asking conversation. */
   async answer(id: string, a: { choice?: string; text?: string; by?: number; byName?: string; via: 'telegram' | 'dashboard' | 'cli' }): Promise<Decision> {
     const cur = this.store.get(id);
-    if (!cur) throw new Error(`沒有這個決策：${id}`);
-    if (cur.state !== 'pending') throw new Error(cur.state === 'answered' ? '這個決策已經有答案了' : '這個決策已取消');
+    if (!cur) throw new Error(t('chat.decide.err.notFound', { id }));
+    if (cur.state !== 'pending') throw new Error(cur.state === 'answered' ? t('chat.decide.err.hasAnswer') : t('chat.decide.err.cancelled'));
     const choice = a.choice ? cur.options.find((o) => o.key.toLowerCase() === a.choice!.toLowerCase())?.key : undefined;
-    if (a.choice && !choice) throw new Error(`沒有選項 ${a.choice}`);
+    if (a.choice && !choice) throw new Error(t('chat.decide.err.noOption', { key: a.choice }));
     const text = a.text?.trim().slice(0, 4000) || undefined;
-    if (!choice && !text) throw new Error('請選一個選項或寫說明');
+    if (!choice && !text) throw new Error(t('chat.decide.err.needAnswer'));
     const dec = this.store.update(id, (x) => {
       x.state = 'answered';
       x.answer = { ...(choice ? { choice } : {}), ...(text ? { text } : {}), ...(a.by ? { by: a.by } : {}), ...(a.byName ? { byName: a.byName.slice(0, 64) } : {}), via: a.via, at: Date.now() };
@@ -230,10 +238,10 @@ export class DecisionService {
 
   async skip(id: string, by?: number): Promise<Decision> {
     const cur = this.store.get(id);
-    if (!cur || cur.state !== 'pending') throw new Error('這個決策已經處理過了');
+    if (!cur || cur.state !== 'pending') throw new Error(t('chat.decide.err.handled'));
     const dec = this.store.update(id, (x) => {
       x.state = 'cancelled';
-      x.answer = { text: '使用者略過，請自行判斷', ...(by ? { by } : {}), via: 'telegram', at: Date.now() };
+      x.answer = { text: t('chat.decide.skipText'), ...(by ? { by } : {}), via: 'telegram', at: Date.now() };
     })!;
     await this.deliver(dec);
     return this.store.get(id)!;
@@ -244,7 +252,7 @@ export class DecisionService {
     const dec = this.store.update(id, (x) => {
       if (x.state === 'pending') x.state = 'cancelled';
     });
-    if (!dec) throw new Error(`沒有這個決策：${id}`);
+    if (!dec) throw new Error(t('chat.decide.err.notFound', { id }));
     audit('decision.cancel', { id });
     await this.refreshCard(id);
     return dec;
@@ -252,19 +260,19 @@ export class DecisionService {
 
   messageFor(dec: Decision): string {
     const opt = dec.options.find((o) => o.key === dec.answer?.choice);
-    const lines = [`[tgmux 決策回覆 #${dec.id}]`, `問題：${dec.question}`];
-    if (dec.state === 'cancelled') lines.push('決定：使用者略過了這個決策，請你自行判斷後繼續。');
-    else lines.push(`決定：${opt ? `${opt.key} — ${opt.label}` : '（沒有選選項，見說明）'}`);
-    if (dec.answer?.text && dec.state !== 'cancelled') lines.push(`說明：${dec.answer.text}`);
-    if (!this.d.sessionActive(dec.sessionId)) lines.push('（提出這個問題的會話已經關閉，這是接續的新會話。）');
-    lines.push('請依照這個決定繼續。');
+    const lines = [t('chat.decide.msg.head', { id: dec.id }), t('chat.decide.msg.question', { q: dec.question })];
+    if (dec.state === 'cancelled') lines.push(t('chat.decide.msg.skipped'));
+    else lines.push(t('chat.decide.msg.decision', { choice: opt ? `${opt.key} — ${opt.label}` : t('chat.decide.msg.noChoice') }));
+    if (dec.answer?.text && dec.state !== 'cancelled') lines.push(t('chat.decide.msg.note', { text: dec.answer.text }));
+    if (!this.d.sessionActive(dec.sessionId)) lines.push(t('chat.decide.msg.newSession'));
+    lines.push(t('chat.decide.msg.continue'));
     return lines.join('\n');
   }
 
   async deliver(dec: Decision): Promise<void> {
     let delivery: Decision['delivery'];
     try {
-      await this.d.deliver(dec.target, this.messageFor(dec), dec.answer?.by);
+      await this.d.deliver(dec.target, withTargetLocale(dec.target, () => this.messageFor(dec)), dec.answer?.by);
       delivery = { ok: true, at: Date.now() };
     } catch (e: any) {
       delivery = { ok: false, at: Date.now(), error: String(e?.message || e).slice(0, 200) };
@@ -276,7 +284,7 @@ export class DecisionService {
 
   async redeliver(id: string): Promise<Decision> {
     const dec = this.store.get(id);
-    if (!dec || dec.state === 'pending') throw new Error('只有已回覆的決策可以重新投遞');
+    if (!dec || dec.state === 'pending') throw new Error(t('chat.decide.err.redeliver'));
     await this.deliver(dec);
     return this.store.get(id)!;
   }
@@ -286,20 +294,20 @@ export class DecisionService {
   /** Inline button `dc:a:<id>:<i>` (answer) / `dc:s:<id>` (skip). */
   async callback(data: string, userId: number): Promise<string> {
     const m = /^dc:(a|s):([0-9a-f]{8})(?::(\d))?$/.exec(data);
-    if (!m) return '看不懂的按鈕';
+    if (!m) return t('chat.decide.cb.unknown');
     const dec = this.store.get(m[2]);
-    if (!dec) return '這個決策不存在了';
-    if (!this.canAnswer(userId, dec)) return '只有決策的負責人可以拍板';
-    if (dec.state !== 'pending') return '這個決策已經處理過了';
+    if (!dec) return t('chat.decide.cb.gone');
+    if (!this.canAnswer(userId, dec)) return t('chat.decide.cb.ownerOnly');
+    if (dec.state !== 'pending') return t('chat.decide.err.handled');
     try {
       if (m[1] === 's') {
         await this.skip(dec.id, userId);
-        return '已略過，交回會話';
+        return t('chat.decide.cb.skipped');
       }
       const o = dec.options[Number(m[3])];
-      if (!o) return '沒有這個選項';
+      if (!o) return t('chat.decide.cb.noOption');
       await this.answer(dec.id, { choice: o.key, by: userId, via: 'telegram' });
-      return `已選 ${o.key}，交回會話`;
+      return t('chat.decide.cb.chosen', { key: o.key });
     } catch (e: any) {
       return e?.message || String(e);
     }
@@ -310,16 +318,16 @@ export class DecisionService {
     const id = arg.trim().replace(/^#/, '');
     if (id) {
       const dec = this.store.get(id);
-      if (!dec) return '沒有這個決策。';
-      if (!this.canAnswer(userId, dec)) return '只有決策的負責人可以查看。';
+      if (!dec) return t('chat.decide.cmd.notFound');
+      if (!this.canAnswer(userId, dec)) return t('chat.decide.cmd.ownerOnly');
       await this.d.tx.send(target, this.cardHtml(dec), { buttons: this.buttons(dec) });
       return '';
     }
     const pending = this.list({ state: 'pending' }).filter((x) => this.canAnswer(userId, x));
-    if (!pending.length) return '沒有待拍板的決策。';
-    const lines = [`🧭 <b>待拍板（${pending.length}）</b>`];
-    for (const x of pending.slice(0, 20)) lines.push(`• <code>${x.id}</code> ${escapeHtml(x.question.slice(0, 80))}　<i>${escapeHtml(x.bot)}${x.sessionTitle ? ` · ${escapeHtml(x.sessionTitle)}` : ''}</i>`);
-    lines.push('', '傳 <code>/decisions &lt;id&gt;</code> 叫出那張決策卡。');
+    if (!pending.length) return t('chat.decide.cmd.none');
+    const lines = [t('chat.decide.cmd.title', { n: pending.length })];
+    for (const x of pending.slice(0, 20)) lines.push(t('chat.decide.cmd.item', { id: x.id, q: escapeHtml(x.question.slice(0, 80)), bot: escapeHtml(x.bot), title: x.sessionTitle ? ` · ${escapeHtml(x.sessionTitle)}` : '' }));
+    lines.push('', t('chat.decide.cmd.hint'));
     return lines.join('\n');
   }
 
@@ -334,7 +342,7 @@ export class DecisionService {
       const lines = [
         'When the user must make a call you should not make yourself (irreversible, costly, or several valid directions), ask with',
         '  tgmux decide ask "<question>" --option "A=<choice → consequence>" --option "B=…" [--recommend A --reason "…"] [--context "…"]',
-        'The owner gets a decision card; the answer arrives later as a new message ("[tgmux 決策回覆 #id]"), so end your turn after asking. tgmux decide list / cancel <id> manage your open ones.',
+        `The owner gets a decision card; the answer arrives later as a new message ("${t('chat.decide.msg.head', { id: 'id' })}"), so end your turn after asking. tgmux decide list / cancel <id> manage your open ones.`,
       ];
       if (isSteward && s.chatId) lines.push('You are the steward: decisions from all sessions are collected in this chat. `tgmux decide list --all` lists every open one.');
       return { systemExtra: lines.join('\n'), claudeArgs: ['--allowedTools', 'Bash(tgmux decide:*)'] };
@@ -354,7 +362,7 @@ export class DecisionService {
       }
       case 'cancel': {
         const dec = this.store.get(String(req.id ?? ''));
-        if (!dec || dec.sessionId !== rec.id) throw new Error('只能取消這個會話自己提出的決策');
+        if (!dec || dec.sessionId !== rec.id) throw new Error(t('chat.decide.err.cancelOwn'));
         return this.cancel(dec.id);
       }
       default:
@@ -374,10 +382,10 @@ export class DecisionService {
         body: true,
         handler: async (c) => {
           const dec = this.store.get(c.params.id);
-          if (!dec) throw new ApiError(404, '沒有這個決策');
-          if (c.who.role !== 'owner' && !(c.who.userId && this.canAnswer(c.who.userId, dec))) throw new ApiError(403, '只有決策的負責人可以拍板');
+          if (!dec) throw new ApiError(404, t('chat.decide.api.notFound'));
+          if (c.who.role !== 'owner' && !(c.who.userId && this.canAnswer(c.who.userId, dec))) throw new ApiError(403, t('chat.decide.cb.ownerOnly'));
           try {
-            return view(await this.answer(dec.id, { choice: c.body?.choice || undefined, text: c.body?.text || undefined, by: c.who.userId, byName: c.who.userId ? undefined : '管理後台', via: 'dashboard' }));
+            return view(await this.answer(dec.id, { choice: c.body?.choice || undefined, text: c.body?.text || undefined, by: c.who.userId, byName: c.who.userId ? undefined : t('chat.decide.dashboardName'), via: 'dashboard' }));
           } catch (e: any) {
             throw new ApiError(400, e?.message || String(e));
           }

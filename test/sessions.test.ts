@@ -391,3 +391,36 @@ test('multi-bot: /sessions, /resume, /cot and /usage are scoped per bot in the s
   assert.ok(bots.has('id-main') && bots.has('id-codex'));
 });
 
+
+test('i18n: a chat set to English gets English command output (no CJK), zh-TW chats keep Chinese', async () => {
+  const CJK = /[　-〿㐀-䶿一-鿿＀-￯]/;
+  const { tx, m } = setup();
+  const E: Target = { chatId: -555, threadId: 3 };
+  assert.match((await m.command(E, 'lang', 'en'))!, /English|en/);
+  const help = (await m.command(E, 'help', ''))!;
+  assert.match(help, /\/new \[path\] start a new session/);
+  assert.match(help, /\/lang en\|zh-TW\|auto/);
+  assert.doesNotMatch(help, CJK);
+  assert.match((await m.command(T, 'help', ''))!, /\/new \[路徑\] 開新會話[\s\S]*\/lang en\|zh-TW\|auto/);
+  assert.equal(await m.command(E, 'stop', ''), 'No turn is running.');
+  assert.match((await m.command(E, 'status', ''))!, /^No session here yet\./);
+  await m.onMessage({ target: E, text: 'hello' });
+  await tick();
+  for (const cmd of ['cot', 'forklist', 'agent']) {
+    const out = (await m.command(E, cmd, ''))!;
+    assert.doesNotMatch(out, CJK, `/${cmd}: ${out}`);
+  }
+  const { withLocale } = await import('../src/i18n/index.ts');
+  assert.equal(withLocale('en', () => m.budgetCommand(E, '', 1)), 'No budgets configured (<code>budgets</code> in the config).');
+  // (the context-window part of the usage line comes from src/usage/ledger.ts footerText)
+  assert.match((await m.command(E, 'status', ''))!, /^Session <code>\w+<\/code>\nAgent: <code>cc<\/code>\nDirectory: [\s\S]*Process: idle\nUsage: total input 1\.1k · output 20/);
+  assert.match((await m.command(E, 'usage', ''))!, /This chat today: 1 turn ·/);
+  assert.match((await m.command(E, 'rename', 'job'))!, /Renamed session <code>\w+<\/code> to "job"/);
+  await m.command(E, 'close', '');
+  assert.equal(await m.command(E, 'sessions', ''), '');
+  const list = tx.last().html;
+  assert.match(list, /<b>Recently closed<\/b>/);
+  assert.match(list, /topic 3 · closed (just now|1 minute ago)/);
+  assert.doesNotMatch(list, CJK);
+  assert.match((await m.command(E, 'resume', ''))!, /^Resumed session <code>\w+<\/code> "job"/);
+});

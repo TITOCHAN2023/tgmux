@@ -310,7 +310,7 @@ test('slash commands: menu, reply from the host service, reload on disable; dash
   await until(async () => (await commands.cmd_hi({ chatId: 7, bot: 'main' }, 'x', 7)).startsWith('hello'));
 
   const { runTelegram } = await import('../src/tg.ts');
-  const fakeManager: any = { hasSession: () => false, sessionOf: () => undefined, isBusy: () => false, onMessage: async () => {}, command: async () => undefined, onButton: async () => '', restore: async () => {}, shutdown: async () => {} };
+  const fakeManager: any = { hasSession: () => false, sessionOf: () => undefined, isBusy: () => false, onMessage: async () => {}, command: async () => undefined, onButton: async () => '', restore: async () => {}, shutdown: async () => {}, localeFor: () => 'zh-TW' };
   const cfg: any = { allowedUsers: [7], admins: [7], agents: {}, defaultAgent: 'x' };
   const stop = await runTelegram(cfg, '555:XYZ', () => fakeManager, { lifecycle: false, bot: { name: 'main', allowedUsers: [7] }, commands, menuExtra: () => w.menu('main'), watchMenu: (cb) => w.watchMenu(cb) });
   try {

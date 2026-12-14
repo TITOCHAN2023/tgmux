@@ -4,6 +4,7 @@
  * and a thinking snippet. Pure functions; ReplyStream owns the state.
  */
 import { escapeHtml } from './render.js';
+import { t, type MessageKey } from './i18n/index.js';
 
 export type Phase = 'thinking' | 'tool' | 'writing' | 'waiting' | 'done' | 'error' | 'interrupted';
 
@@ -12,18 +13,18 @@ export type Phase = 'thinking' | 'tool' | 'writing' | 'waiting' | 'done' | 'erro
  * working blue, needs-you yellow, idle/done green, stalled/failed red, interrupted orange.
  * Telegram has no colored headers, so the color is the leading circle.
  */
-export const PHASE_LABEL: Record<Phase, string> = {
-  thinking: '🔵 思考中',
-  tool: '🔵 執行工具',
-  writing: '🔵 回覆中',
-  waiting: '🟡 等待你的回應',
-  done: '🟢 完成',
-  error: '🔴 出錯',
-  interrupted: '🟠 已中斷',
-};
+const PHASES: Phase[] = ['thinking', 'tool', 'writing', 'waiting', 'done', 'error', 'interrupted'];
+
+/** Phase → header label, in the active locale (getters, read at render time). */
+export const PHASE_LABEL: Readonly<Record<Phase, string>> = Object.defineProperties(
+  {} as Record<Phase, string>,
+  Object.fromEntries(PHASES.map((p) => [p, { enumerable: true, get: () => t(`core.status.phase.${p}` as MessageKey) }])),
+);
 
 /** botmux "stalled": shown instead of the phase when nothing happened for a while. */
-export const STALLED_LABEL = '⚠️ 長時間無進展';
+export function stalledLabel(): string {
+  return t('core.status.stalled');
+}
 
 /** No output / tool event for this long while busy = stalled (botmux shows 「长时间无进展」). */
 export const STALL_MS = 120_000;
@@ -91,15 +92,15 @@ export function isRunning(p: Phase): boolean {
 /** "<b>🔧 執行工具</b> · claude · 1m05s · <code>Bash: npm test</code>" */
 export function statusHeader(m: StatusModel, argMax = 60): string {
   const stalled = isStalled(m);
-  const parts = [`<b>${stalled ? STALLED_LABEL : PHASE_LABEL[m.phase]}</b>`];
-  if (stalled) parts.push(`最後動作 ${Math.floor(m.stalledMs! / 60_000)}m 前`);
+  const parts = [`<b>${stalled ? stalledLabel() : PHASE_LABEL[m.phase]}</b>`];
+  if (stalled) parts.push(t('core.status.lastAction', { m: Math.floor(m.stalledMs! / 60_000) }));
   if (m.agent) parts.push(escapeHtml(m.agent));
   parts.push(fmtElapsed(m.elapsedMs));
   const subs = isRunning(m.phase) ? runningSubtasks(m) : 0;
-  if (subs) parts.push(`🧩 子任務 ${subs} 個執行中`);
+  if (subs) parts.push(t('core.status.subtasks', { n: subs }));
   const cur = m.tools[m.tools.length - 1];
   if (m.phase === 'tool' && cur && m.showTools && argMax > 0) parts.push(`<code>${escapeHtml(clip(toolText(cur.s), argMax))}</code>`);
-  if (!isRunning(m.phase) && m.tools.length) parts.push(`${m.tools.length} 個工具`);
+  if (!isRunning(m.phase) && m.tools.length) parts.push(t('core.status.tools', { n: m.tools.length }));
   if (m.note) parts.push(escapeHtml(clip(m.note, 200)));
   return parts.join(' · ');
 }
@@ -110,14 +111,14 @@ export function toolTimeline(m: StatusModel, maxShown = 6, lineMax = 80): string
   const shown = m.tools.slice(-maxShown);
   const hidden = m.tools.length - shown.length;
   const running = isRunning(m.phase);
-  const lines = shown.map((t, i) => {
+  const lines = shown.map((tool, i) => {
     const last = i === shown.length - 1;
-    const mark = t.ok === true ? '✓' : t.ok === false ? '✗' : running && last && m.phase === 'tool' ? '▸' : '•';
-    return `${mark} ${escapeHtml(clip(toolText(t.s), lineMax))}`;
+    const mark = tool.ok === true ? '✓' : tool.ok === false ? '✗' : running && last && m.phase === 'tool' ? '▸' : '•';
+    return `${mark} ${escapeHtml(clip(toolText(tool.s), lineMax))}`;
   });
   if (hidden > 0) {
-    const failed = m.tools.slice(0, hidden).filter((t) => t.ok === false).length;
-    lines.unshift(`<i>…另外 ${hidden} 個工具${failed ? `（${failed} 個失敗）` : ''}</i>`);
+    const failed = m.tools.slice(0, hidden).filter((tool) => tool.ok === false).length;
+    lines.unshift(t('core.status.hiddenTools', { n: hidden, failed: failed ? t('core.status.hiddenFailed', { n: failed }) : '' }));
   }
   return `<blockquote expandable>${lines.join('\n')}</blockquote>`;
 }
@@ -156,5 +157,5 @@ export function statusPanel(m: StatusModel, budget: number): string {
     const s = parts.join('\n');
     if (s.length <= budget) return s;
   }
-  return `<b>${isStalled(m) ? STALLED_LABEL : PHASE_LABEL[m.phase]}</b>`;
+  return `<b>${isStalled(m) ? stalledLabel() : PHASE_LABEL[m.phase]}</b>`;
 }

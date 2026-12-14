@@ -28,6 +28,8 @@ import { TriggerService } from './trigger.js';
 import { TurnLedger } from './turns.js';
 import { isVirtual } from './virtual.js';
 import { ConnectorStore, WebhookService } from './webhook.js';
+import { t as tr } from '../i18n/index.js';
+import { localeForTarget } from '../i18n/resolve.js';
 
 export { virtualSink } from './virtual.js';
 
@@ -255,7 +257,7 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
     store.rebind(rec, target);
     if (b.title) store.update(rec, { title: b.title.slice(0, 50) });
     if (b.summary !== undefined) {
-      await m.onMessage({ target, text: b.summary, auto: { notice: `📣 <b>${escapeHtml(rec.title ?? '背景會話')}</b> 已發布到這裡；以下是到目前為止的總結。` } });
+      await m.onMessage({ target, text: b.summary, auto: { notice: tr('integrations.api.publish.notice', { title: escapeHtml(rec.title ?? tr('integrations.api.publish.untitled', undefined, localeForTarget(target))) }, localeForTarget(target)) } });
     } else if (b.replay !== 'none' && last?.state === 'completed' && last.output) {
       await d.tx.send(target, mdToHtml(last.output), { plain: last.output }).catch((e) => warn('bind replay', e?.message));
     }

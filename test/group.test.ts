@@ -12,7 +12,7 @@ const { placeholderTitle, truncateTitle, sanitizeTitleOutput, planTitler, genera
 const { createWorktree, validBranchName, autoBranchName } = await import('../src/group/worktree.ts');
 const { GroupService, startPrompt } = await import('../src/group/service.ts');
 const { GroupStore } = await import('../src/group/state.ts');
-const { NO_WORKSPACE_HELP, topicLink } = await import('../src/group/backends.ts');
+const { noWorkspaceHelp, topicLink } = await import('../src/group/backends.ts');
 const { Store } = await import('../src/store.ts');
 const { BUILTIN_AGENTS } = await import('../src/config.ts');
 
@@ -208,7 +208,7 @@ test('/g: no forum and no workspace gives the actionable setup help; forum creat
   assert.equal(await cmds.g({ chatId: -1001, bot: 'main' }, '需求', 7, GROUP as any), '');
   await h.svc.idle();
   assert.equal(h.sent.at(-1)!.html.includes('/workspace'), true);
-  assert.ok(h.sent.at(-1)!.html.includes(NO_WORKSPACE_HELP.split('\n')[0].slice(0, 10)));
+  assert.ok(h.sent.at(-1)!.html.includes(noWorkspaceHelp().split('\n')[0].slice(0, 10)));
 
   await cmds.g({ chatId: -1002, threadId: 9, bot: 'main' }, '卡片競態 bug', 7, { ...FORUM, rawText: '/g 卡片競態 bug' } as any);
   await h.svc.idle();
@@ -442,4 +442,22 @@ test('private topic mode without Threaded Mode falls back to the plain chat with
   assert.equal(topicLink(-1001234, 5, { chatUsername: 'pub' }), 'https://t.me/pub/5');
   assert.equal(topicLink(42, 5, { botUsername: 'b_bot' }), 'https://t.me/b_bot/5');
   assert.match(startPrompt('', { messageId: 3 }, { chatId: 1 }, { messageId: 2, chatType: 'private', rawText: '' }), /^（任務見下方引用的訊息）[\s\S]*來源：私聊/);
+});
+
+test('English: /g usage and errors, /reply-mode, start prompt, placeholder title', async () => {
+  const { withLocale } = await import('../src/i18n/index.ts');
+  const { groupUsage, replyModeHelp } = await import('../src/group/service.ts');
+  const cjk = /[㐀-鿿＀-￯　-〿]/;
+  await withLocale('en', async () => {
+    assert.throws(() => parseGroupArgs('x --dir'), /^Error: --dir is missing a value$/);
+    assert.ok(!cjk.test(groupUsage() + replyModeHelp() + noWorkspaceHelp()));
+    assert.match(placeholderTitle(new Date(Date.UTC(2026, 11, 14, 1, 2)), 'UTC'), /^New session 12\/14 01:02$/);
+    const p = startPrompt('', { messageId: 3 }, { chatId: 1 }, { messageId: 2, chatType: 'private', rawText: '' });
+    assert.match(p, /^\(The task is in the quoted message below\)[\s\S]*Source: private chat \(chat 1\)/);
+    assert.ok(!cjk.test(p), p);
+    const h = harness({});
+    const out = await h.svc.commands().reply({ chatId: 7, bot: 'main' }, '-mode group');
+    assert.match(out, /^Switched to <b>group<\/b>: /);
+    assert.ok(!cjk.test(out), out);
+  });
 });

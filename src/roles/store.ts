@@ -14,6 +14,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { t as tr } from '../i18n/index.js';
 
 export const ROLE_MAX = 32 * 1024;
 export const CAP_MAX = 120;
@@ -113,7 +114,7 @@ export class RoleStore {
   /** Save a role (chatId undefined = the bot's default). Empty text deletes. */
   set(bot: string, chatId: number | undefined, text: string, o: { mode?: RoleMode; by?: string } = {}): RoleVersion {
     const body = text.replace(/\s+$/, '');
-    if (Buffer.byteLength(body) > ROLE_MAX) throw new Error(`角色內容超過 ${ROLE_MAX / 1024} KiB`);
+    if (Buffer.byteLength(body) > ROLE_MAX) throw new Error(tr('chat.roles.tooLarge', { kib: ROLE_MAX / 1024 }));
     if (o.mode) this.setMeta(bot, chatId, { mode: o.mode });
     const mode = this.meta(bot, chatId).mode ?? 'replace';
     if (!body) {
@@ -156,7 +157,7 @@ export class RoleStore {
 
   rollback(bot: string, chatId: number | undefined, version: number, by?: string): RoleVersion {
     const v = this.versions(bot, chatId).find((x) => x.version === version);
-    if (!v) throw new Error(`沒有版本 ${version}`);
+    if (!v) throw new Error(tr('chat.roles.noVersion', { v: version }));
     return this.set(bot, chatId, v.deleted ? '' : v.text, { mode: v.mode, by });
   }
 
@@ -221,7 +222,7 @@ export class RoleStore {
   setCap(bot: string, text: string | undefined): void {
     const f = path.join(this.botDir(bot), 'cap.txt');
     const t = (text ?? '').replace(/\s+/g, ' ').trim();
-    if (t.length > CAP_MAX) throw new Error(`能力標籤最多 ${CAP_MAX} 字`);
+    if (t.length > CAP_MAX) throw new Error(tr('chat.roles.capTooLong', { n: CAP_MAX }));
     if (t) atomicWrite(f, t + '\n');
     else fs.rmSync(f, { force: true });
     for (const fn of this.listeners) fn(bot);
@@ -230,7 +231,7 @@ export class RoleStore {
   // ---- profiles
 
   private profileFile(name: string): string {
-    if (!PROFILE_RE.test(name)) throw new Error('profile 名稱只能用英數、.、_、-，最多 64 字');
+    if (!PROFILE_RE.test(name)) throw new Error(tr('chat.roles.badProfile'));
     return path.join(this.dir, 'profiles', `${name}.json`);
   }
 
@@ -260,7 +261,7 @@ export class RoleStore {
   setProfileEntry(name: string, bot: string, text: string | undefined): void {
     const bots = this.profile(name) ?? {};
     if (text?.trim()) {
-      if (Buffer.byteLength(text) > ROLE_MAX) throw new Error(`角色內容超過 ${ROLE_MAX / 1024} KiB`);
+      if (Buffer.byteLength(text) > ROLE_MAX) throw new Error(tr('chat.roles.tooLarge', { kib: ROLE_MAX / 1024 }));
       bots[bot] = text.trim();
     } else delete bots[bot];
     if (!Object.keys(bots).length) fs.rmSync(this.profileFile(name), { force: true });

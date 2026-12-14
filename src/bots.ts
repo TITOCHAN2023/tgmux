@@ -4,6 +4,7 @@ import { expandHome, loadToken, secrets } from './config.js';
 import { escapeHtml, mdToHtml } from './render.js';
 import { botOf, type SessionRec, type Target } from './store.js';
 import type { DraftOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
+import { t } from './i18n/index.js';
 
 /**
  * Several Telegram bots in one daemon.
@@ -282,34 +283,34 @@ export class BotHub {
   /** `tgmux handoff <bot> <message>` from inside a session. */
   async handoff(rec: SessionRec, ref: string, message: string): Promise<{ bot: string; username?: string }> {
     const text = message.trim();
-    if (!text) throw new Error('交接內容是空的');
-    if (text.length > 8000) throw new Error('交接內容太長（上限 8000 字）');
+    if (!text) throw new Error(t('core.bots.handoff.empty'));
+    if (text.length > 8000) throw new Error(t('core.bots.handoff.tooLong'));
     if (rec.status !== 'active') throw new Error('session is closed');
     const fromName = botOf(rec.target);
     const to = this.find(ref);
-    if (!to) throw new Error(`找不到 bot「${ref}」。用 tgmux bots 查看這個 daemon 的 bot。`);
-    if (to.spec.name === fromName) throw new Error('不能交接給自己');
+    if (!to) throw new Error(t('core.bots.handoff.notFound', { ref }));
+    if (to.spec.name === fromName) throw new Error(t('core.bots.handoff.self'));
     if ((await this.inChat(to, rec.target.chatId)) === false) {
-      throw new Error(`bot「${to.spec.name}」不在這個聊天室（或使用者還沒私訊過它），請先把它加進來。`);
+      throw new Error(t('core.bots.handoff.notInChat', { name: to.spec.name }));
     }
     this.rateLimit(rec.target);
     const from = this.bots.get(fromName);
     const fromLabel = from?.username ? `@${from.username}` : fromName;
     const toLabel = to.username ? `@${to.username}` : to.spec.name;
     // Visible message from the current bot, addressed to the other one.
-    await this.deps.tx.send(rec.target, `🤝 交接給 ${escapeHtml(toLabel)}\n${mdToHtml(text)}`, { plain: `🤝 交接給 ${toLabel}\n${text}` });
+    await this.deps.tx.send(rec.target, t('core.bots.handoff.notice', { to: escapeHtml(toLabel), text: mdToHtml(text) }), { plain: t('core.bots.handoff.notice', { to: toLabel, text }) });
     const target: Target = { ...rec.target, bot: to.spec.name };
-    await this.deps.deliver(target, `[來自 ${fromLabel}（bot）的交接]\n${text}`);
+    await this.deps.deliver(target, t('core.bots.handoff.prompt', { from: fromLabel, text }));
     audit('bot.handoff', { from: fromName, to: to.spec.name, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0, session: rec.id });
     return { bot: to.spec.name, username: to.username };
   }
 
   /** At most 12 hand-offs per chat/topic per 10 minutes: stops two bots from ping-ponging forever. */
-  private rateLimit(t: Target): void {
+  private rateLimit(tg: Target): void {
     const now = (this.deps.now ?? Date.now)();
-    const k = `${t.chatId}:${t.threadId ?? 0}`;
+    const k = `${tg.chatId}:${tg.threadId ?? 0}`;
     const hits = (this.recent.get(k) ?? []).filter((x) => now - x < 10 * 60e3);
-    if (hits.length >= 12) throw new Error('這個聊天室 10 分鐘內交接太多次，已暫停交接（避免 bot 互相無限交接）。');
+    if (hits.length >= 12) throw new Error(t('core.bots.handoff.rateLimited'));
     hits.push(now);
     this.recent.set(k, hits);
   }
@@ -366,19 +367,19 @@ export class LabeledTransport implements Transport {
 }
 
 export function formatBots(rows: BotRow[]): string {
-  if (!rows.length) return '沒有 bot';
+  if (!rows.length) return t('core.bots.list.none');
   const line = (r: BotRow) => {
-    const tags = [r.self ? '你自己' : '', r.primary ? '主 bot' : '', r.inChat === true ? '在此聊天室' : r.inChat === false ? '不在此聊天室' : '', r.remote ? (r.online ? '線上' : '離線') : '']
+    const tags = [r.self ? t('core.bots.list.self') : '', r.primary ? t('core.bots.list.primary') : '', r.inChat === true ? t('core.bots.list.inChat') : r.inChat === false ? t('core.bots.list.notInChat') : '', r.remote ? (r.online ? t('core.bots.list.online') : t('core.bots.list.offline')) : '']
       .filter(Boolean)
-      .join('、');
-    const caps = r.capabilities?.length ? `  能力：${r.capabilities.join(', ')}` : '';
-    return `${r.name}${r.username ? `  @${r.username}` : ''}${r.defaultAgent ? `  agent=${r.defaultAgent}` : ''}${caps}${tags ? `  （${tags}）` : ''}`;
+      .join(t('core.bots.list.sep'));
+    const caps = r.capabilities?.length ? t('core.bots.list.caps', { caps: r.capabilities.join(', ') }) : '';
+    return `${r.name}${r.username ? `  @${r.username}` : ''}${r.defaultAgent ? `  agent=${r.defaultAgent}` : ''}${caps}${tags ? t('core.bots.list.tags', { tags }) : ''}`;
   };
   const local = rows.filter((r) => !r.remote);
   const remote = rows.filter((r) => r.remote);
   const out = local.map(line);
   if (remote.length) {
-    out.push('', '其他機器（hub 名冊；自報資料，僅供參考。不在同一聊天室時 handoff 不到，請先把它加進來再 @ 它）：');
+    out.push('', t('core.bots.list.remoteHeader'));
     for (const r of remote) out.push(`  [${r.machine}] ${line(r)}`);
   }
   return out.join('\n');

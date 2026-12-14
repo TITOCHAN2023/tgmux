@@ -10,6 +10,7 @@
  * Pure: no I/O, no timers. src/sendmode/controller.ts feeds it.
  */
 import type { ResponseKind, SenderInfo } from './prompts.js';
+import { t } from '../i18n/index.js';
 import { splitSentinel } from './prompts.js';
 
 export type Verdict =
@@ -108,10 +109,10 @@ export class SendTurn {
   check(kind: ResponseKind): { ok: true } | { ok: false; error: string } {
     if (!this.open) return { ok: true };
     if (kind === 'final' && this.finalSent) {
-      return { ok: false, error: '本輪的最終答覆已經送出（每輪只能一次 final）。補充請用 --response-kind auxiliary；已送達的內容不要重發。' };
+      return { ok: false, error: t('prompts.sendmode.turn.finalTwice') };
     }
     if (kind === 'progress' && this.finalSent) {
-      return { ok: false, error: '本輪已宣告 final，不能再發 progress。補充請用 --response-kind auxiliary。' };
+      return { ok: false, error: t('prompts.sendmode.turn.progressAfterFinal') };
     }
     return { ok: true };
   }
