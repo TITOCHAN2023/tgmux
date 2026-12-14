@@ -163,9 +163,12 @@ export function isHostCaller(runDir: string, presented: unknown): boolean {
 }
 
 export function readHostToken(runDir: string): string | undefined {
-  try {
-    return readPrivateFile(hostTokenFile(runDir)).trim() || undefined;
-  } catch {
-    return undefined;
+  // The legacy run/ location: a CLI talking to a daemon that has not been restarted since the upgrade.
+  for (const f of [hostTokenFile(runDir), path.join(runDir, 'api-host.token')]) {
+    try {
+      const t = readPrivateFile(f).trim();
+      if (t) return t;
+    } catch {}
   }
+  return undefined;
 }

@@ -61,7 +61,7 @@ test('message trigger: an unaddressed group message fires a schedule whose reply
 test('/workflow: list, run (prompt step answered with tgmux send → next step), runs', async () => {
   await sleep(4000);
   const l = await e.cmd('/workflow list', /review/);
-  assert.match(l.text, /2 步/);
+  assert.match(l.text, /2 個節點/);
   const after = e.lastId();
   e.say('/workflow run review go');
   const res = await e.waitMsg(/^結果：/, { after, timeout: 40000 });
