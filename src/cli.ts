@@ -24,6 +24,13 @@ import { handleScheduleIpc, telegramSchedule } from './schedule/commands.js';
 import { dashboardSchedules, scheduleTimeZone } from './schedule/index.js';
 import { Scheduler, schedulesFile } from './schedule/scheduler.js';
 import { botsCmd, handoffCmd, scheduleCmd } from './automation-cli.js';
+import { calendarFile, WorkCalendars } from './schedule/calendar.js';
+import { makeDeliver } from './schedule/deliver.js';
+import { runPrecondition } from './schedule/precondition.js';
+import { runsFile } from './schedule/runs.js';
+import { MessageTriggers, ObservingTransport, type ObservedMessage } from './schedule/triggers.js';
+import { GroupContext } from './group-context.js';
+import { introduceText } from './introduce.js';
 import { runTelegram } from './tg.js';
 import { runDoctor } from './doctor.js';
 import { formatCode, mintPairingCode } from './pairing.js';
@@ -215,37 +222,115 @@ async function start(consoleMode: boolean): Promise<number> {
   const router = new BotRouter();
   const manager = new Manager(cfg, store, router, BIN_DIR);
   manager.setBotDefaults((name) => specs.find((sp) => sp.name === name) ?? {});
-  const botHub = new BotHub(specs, { tx: router, deliver: (target, text) => manager.onMessage({ target, text, auto: {} }) });
+  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text) => void (await manager.onMessage({ target, text, auto: {} })) });
   const historyBot = (name = specs[0].name) => tokens.get(name)?.split(':')[0] ?? (name === specs[0].name ? 'console' : `console-${name}`);
 
   // Message history: local JSONL, optionally pushed to a central hub. One recorder per bot.
   const history = createHistory({ home: paths.home, cfg: cfg.history, hub: cfg.hub, getSecret: (n) => secrets().get(n) });
   const sessionFor = (t: Target) => store.activeFor(keyOf(t))?.id;
   const recorders: RecordingTransport[] = [];
+  // Message triggers see what this daemon's bots post (outbound) and what they receive (inbound).
+  let triggers: MessageTriggers | undefined;
+  const observe = (m: ObservedMessage) => triggers?.observe(m);
   const wrap = (name: string, tx: Transport) => {
-    if (!history) return tx;
-    const r = new RecordingTransport(tx, { bot: historyBot(name), sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined });
-    recorders.push(r);
-    return r;
+    let out: Transport = tx;
+    if (history) {
+      const r = new RecordingTransport(tx, { bot: historyBot(name), sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined });
+      recorders.push(r);
+      out = r;
+    }
+    return new ObservingTransport(out, name, observe);
   };
-  const recordInbound = (name: string, m: Omit<Parameters<typeof inboundEvent>[0], 'bot'>) =>
+  const recordInbound = (name: string, m: Omit<Parameters<typeof inboundEvent>[0], 'bot'>) => {
     history?.record(inboundEvent({ ...m, bot: historyBot(name), sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined }));
+    const f = m.from;
+    observe({
+      target: m.target,
+      text: m.text,
+      messageId: m.messageId,
+      ts: m.ts,
+      from: { id: f?.id, name: [f?.first_name, f?.last_name].filter(Boolean).join(' ') || undefined, username: f?.username, isBot: f?.is_bot },
+    });
+  };
+  const allowedFor = (bot: string) => specs.find((sp) => sp.name === bot)?.allowedUsers ?? cfg.allowedUsers;
+  const sandboxed = (t: Target) => !!cfg.agents[manager.agentFor(t)]?.sandbox;
 
   // ---- schedules (src/schedule/)
   const tz = scheduleTimeZone(cfg);
   const scheduler = new Scheduler({
     file: schedulesFile(paths.home),
+    runsFile: runsFile(paths.home),
     tz,
-    deliver: async (s, o) => {
-      if (!router.has(botOf(s.target))) throw new Error(`bot「${botOf(s.target)}」沒有在執行`);
-      await manager.onMessage({ target: s.target, text: o.prompt, auto: { notice: o.notice, silent: o.silent } });
-      const rec = store.activeFor(keyOf(s.target));
-      if (rec) scheduler.noteDelivered(rec.id, s.id);
+    calendars: new WorkCalendars(calendarFile(paths.home, cfg.workCalendar), tz),
+    deliver: makeDeliver({
+      hasBot: (b) => router.has(b),
+      createTopic: (chatId, name, bot) => router.createTopic(chatId, name, bot),
+      onMessage: (m) => manager.onMessage(m),
+      noteDelivered: (sid, id) => scheduler.noteDelivered(sid, id),
+    }),
+    precondition: (s) => runPrecondition(s.precondition!.cmd, manager.cwdFor(s.target), s.precondition!.timeoutMs),
+    notify: async (s, text) => {
+      const uid = s.createdBy?.userId;
+      if (uid) {
+        // DM the creator (works once they have messaged the bot), else mention them in the task's chat.
+        const dm = await router.send({ chatId: uid, bot: botOf(s.target) }, escapeHtml(text)).then(() => true, () => false);
+        if (dm) return;
+        await router.send(s.target, `<a href="tg://user?id=${uid}">建立者</a> ${escapeHtml(text)}`);
+      } else await router.send(s.target, escapeHtml(text));
+    },
+    checks: {
+      agent: (a) => (cfg.agents[a] ? undefined : `沒有這個 agent：${a}（可用：${Object.keys(cfg.agents).join(', ')}）`),
+      bot: (ref) => (botHub.find(ref) || /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(ref) || /^\d{3,}$/.test(ref) ? undefined : `看不懂的 bot：${ref}（用 bot 名稱、@username 或數字 id）`),
+      creator: (t, uid) => (allowedFor(botOf(t)).includes(uid) ? undefined : `建立者 ${uid} 不在 bot「${botOf(t)}」的 allowedUsers 裡`),
     },
   });
+  triggers = new MessageTriggers({
+    scheduler,
+    senderAllowed: (bot, f) => (f.ownBot ? true : f.isBot ? !!f.id && !!specs.find((sp) => sp.name === bot)?.allowedBots?.includes(f.id) : !!f.id && allowedFor(bot).includes(f.id)),
+    fromBotMatches: (ref, f) => {
+      const r = ref.replace(/^@/, '').toLowerCase();
+      if (f.ownBot) {
+        const b = botHub.find(ref);
+        return !!b && b.spec.name === f.ownBot;
+      }
+      return !!f.isBot && (f.username?.toLowerCase() === r || String(f.id) === r);
+    },
+    creatorAllowed: (s) => !!s.createdBy?.userId && allowedFor(botOf(s.target)).includes(s.createdBy.userId),
+    notice: async (s, text) => void (await router.send(s.target, escapeHtml(text))),
+  });
+
+  // Group context sharing (src/group-context.ts): needs the message history.
+  if (history && cfg.groupContext?.enabled !== false) {
+    const gc = new GroupContext({
+      cfg: cfg.groupContext,
+      tz,
+      query: (q) => history.query(q),
+      bots: () => specs.map((sp) => ({ name: sp.name, historyId: historyBot(sp.name), username: botHub.runtime(sp.name)?.username })),
+    });
+    manager.setGroupContext((m) => gc.digest(m), (t) => gc.seen(t));
+  }
+
   const commands = {
-    schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId),
+    schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed }),
     bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.list(target)))}</pre>`,
+    introduce: async (target: Target) => {
+      const name = botOf(target);
+      const rt = botHub.runtime(name);
+      const agent = manager.agentFor(target);
+      const group = target.chatId < 0;
+      let canReadAll = rt?.canReadAll;
+      if (group && canReadAll === false && (await rt?.isAdmin?.(target.chatId))) canReadAll = true;
+      return introduceText({
+        name,
+        username: rt?.username,
+        agent,
+        agentDescription: cfg.agents[agent]?.description,
+        group,
+        canReadAll,
+        groupContext: !!history && cfg.groupContext?.enabled !== false,
+        peers: await botHub.list(target),
+      });
+    },
   };
 
   // Usage ledger and history access for /fork (before restore() starts any runner). One Manager serves
@@ -326,14 +411,22 @@ async function start(consoleMode: boolean): Promise<number> {
 
   const ipc = serveIpc(paths.sock, async (req) => {
     if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot) });
-    if (req.op === 'schedule') return handleScheduleIpc(req, scheduler, { rec: req.session !== undefined ? authSession(store, req) : undefined }, specs[0].name);
+    if (req.op === 'schedule') {
+      const rec = req.session !== undefined ? authSession(store, req) : undefined;
+      return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? !!cfg.agents[rec.agent]?.sandbox : false }, specs[0].name);
+    }
     if (req.op === 'bots') return botHub.list(authSession(store, req).target);
     if (req.op === 'handoff') return botHub.handoff(authSession(store, req), String(req.bot ?? ''), String(req.text ?? ''));
     return manager.onIpc(req);
   });
   log(`ipc listening on ${paths.sock}`);
 
-  const dashboard = await startDashboard(cfg, Object.assign(manager, { schedules: dashboardSchedules(scheduler) }));
+  const dashboard = await startDashboard(
+    cfg,
+    Object.assign(manager, {
+      schedules: dashboardSchedules(scheduler, { bots: specs.map((sp) => sp.name), agents: Object.keys(cfg.agents), primaryBot: specs[0].name }),
+    }),
+  );
   if (dashboard) manager.setTermLinker((id) => dashboard.termLink(id, 'write'));
 
   let exiting = false;
@@ -344,6 +437,7 @@ async function start(consoleMode: boolean): Promise<number> {
     ipc.close();
     await dashboard?.close().catch(() => {});
     scheduler.stop();
+    triggers?.stop();
     await stop().catch((e) => warn('shutdown', e?.message));
     for (const r of recorders) r.flush();
     await history?.close().catch((e) => warn('history close', e?.message));

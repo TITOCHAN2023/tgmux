@@ -1,7 +1,12 @@
 import { instantOf, isCron, nextCron, parseCron, wallOf } from './cron.js';
 
 /** How a schedule fires. `every` is a fixed interval anchored at `anchor`. */
-export type Rule = { kind: 'cron'; cron: string } | { kind: 'every'; everyMs: number; anchor: number } | { kind: 'once'; at: number };
+export type Rule =
+  | { kind: 'cron'; cron: string }
+  | { kind: 'every'; everyMs: number; anchor: number }
+  | { kind: 'once'; at: number }
+  /** No timer: the task only runs on message triggers (`--on-message`), `run`, or the dashboard. */
+  | { kind: 'trigger' };
 
 export const SPEC_EXAMPLES = `支援的時間寫法：
   0 9 * * 1-5            cron（5 欄：分 時 日 月 星期），依設定的時區
@@ -192,6 +197,7 @@ export function parseDeadline(s: string, now: number, tz: string): number {
 /** Next fire time strictly after `after`, or undefined if the rule is exhausted. */
 export function nextAfter(rule: Rule, after: number, tz: string): number | undefined {
   if (rule.kind === 'cron') return nextCron(parseCron(rule.cron), after, tz);
+  if (rule.kind === 'trigger') return undefined;
   if (rule.kind === 'every') {
     const k = Math.floor((after - rule.anchor) / rule.everyMs) + 1;
     return rule.anchor + Math.max(1, k) * rule.everyMs;
@@ -202,6 +208,7 @@ export function nextAfter(rule: Rule, after: number, tz: string): number | undef
 export function describeRule(rule: Rule): string {
   if (rule.kind === 'cron') return `cron ${rule.cron}`;
   if (rule.kind === 'every') return `每 ${formatDuration(rule.everyMs)}`;
+  if (rule.kind === 'trigger') return '只由訊息觸發';
   return '一次性';
 }
 

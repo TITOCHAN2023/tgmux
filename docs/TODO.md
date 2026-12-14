@@ -61,7 +61,10 @@
 - ✅ 排程持久化（0600、原子寫入）、先記錄再送出（重啟不重複）、補跑規則、帳本；管理後台「定時任務」分頁（暫停／恢復／立即執行／刪除）
 - ✅ 一個 daemon 多個 bot（`bots` 設定，向下相容），會話／偏好／紀錄按 bot 分開，舊狀態自動遷移
 - ✅ `tgmux bots`、`tgmux handoff`（daemon 內部直接送達，加可見的交接訊息、防無限互丟）；跨 daemon 用 `allowedBots` + BotFather 的 bot-to-bot 設定
-- ⬜ 定時任務：工作日曆（法定假日）、Bash 前置條件、每次開新話題（`createForumTopic`）、按任務指定模型、連續失敗通知建立者
-- ⬜ 定時任務：訊息觸發（其他 bot 的訊息觸發任務）、建立者身分（runAs）與權限分級
-- ⬜ 多 bot：群上下文共享（沒被 @ 的 bot 補看錯過的訊息）、`/introduce`、跨機器 bot 名冊
-- ⬜ 管理後台：新增／編輯定時任務、執行紀錄頁；`tgmux setup` 引導新增第二個 bot
+- ✅ 定時任務：工作日曆（`--workdays`／`--calendar`，使用者自備假日清單 JSON，不內建國家資料）、Bash 前置條件（`--if`，逾時、清乾淨的環境、沙箱 agent 拒絕）、每次開新話題（`--new-topic`，`createForumTopic`，不支援時退回）、按任務指定 agent／模型、連續失敗通知建立者（`--notify-failures`）、執行紀錄（每任務 50 筆，狀態／耗時／訊息連結；`tgmux schedule runs`、`/schedule runs`）
+- ✅ 定時任務：訊息觸發（`--on-message <regex> [--from-bot]`，含同 daemon 其他 bot 的輸出；去抖動、不自我觸發、每任務／每聊天室限速、需要建立者）
+- ✅ 多 bot：群上下文共享（`groupContext`，被叫到時補看錯過的訊息，含其他 bot 的紀錄）、`/introduce`、隱私模式偵測（`getMe` `can_read_all_group_messages`，doctor 和 `/introduce` 提醒）
+- ✅ 管理後台：新增／編輯定時任務（欄位檢查、預覽接下來 5 次）、執行紀錄頁；`tgmux setup --add-bot` 引導新增 bot
+- ⬜ 定時任務：認領／指定執行身分（runAs）與權限分級（建立者目前只用於通知和訊息觸發）、任務專屬話題（同一個任務固定一個話題）、私訊投遞、多群綁定、前置條件輸出（FD 3）附加到 prompt、`--reasoning-effort`
+- ⬜ 訊息觸發：關鍵字包含／排除過濾、每日上限、引用訊息（reply_to）附件下載
+- ⬜ 多 bot：跨機器 bot 名冊、`/context-sharing` 聊天室層級開關（目前是全域設定）、撤回訊息從近況中移除

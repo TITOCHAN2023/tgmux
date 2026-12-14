@@ -7,7 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { Writable } from 'node:stream';
-import { ensureHome, expandHome, loadConfig, loadToken, paths, storeBotToken, writeDefaultConfig, type Config } from './config.js';
+import { audit } from './audit.js';
+import { resolveBots } from './bots.js';
+import { ensureHome, expandHome, loadConfig, loadToken, paths, secrets, storeBotToken, writeDefaultConfig, type BotConfig, type Config } from './config.js';
+import { PRIVACY_HINT } from './introduce.js';
 import { formatCode, mintPairingCode, PAIR_TTL_MS } from './pairing.js';
 import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, type TokenCheck } from './probe.js';
 import { daemonPid, startDaemon } from './service.js';
@@ -32,6 +35,8 @@ export interface SetupFlags {
   pair: boolean;
   start: boolean;
   help: boolean;
+  /** `--add-bot [name]`: register another bot (token under secret bot-token-<name>, appended to `bots`). */
+  addBot?: string | true;
 }
 
 export function parseSetupArgs(argv: string[]): SetupFlags {
@@ -86,6 +91,14 @@ export function parseSetupArgs(argv: string[]): SetupFlags {
       case '--start':
         f.start = true;
         break;
+      case '--add-bot': {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('-')) {
+          f.addBot = next;
+          i++;
+        } else f.addBot = true;
+        break;
+      }
       case '-h':
       case '--help':
         f.help = true;
@@ -111,6 +124,12 @@ export const SETUP_HELP = `tgmux setup — 互動式設定（token、預設 agen
     --skip-verify              不呼叫 Telegram getMe 驗證 token
     --no-pair                  不產生配對碼
     --start                    完成後在背景啟動 daemon
+
+新增另一個 bot（同一個 daemon 跑多個 bot，各自的會話、偏好和紀錄分開）：
+  tgmux setup --add-bot [名稱]                         互動式
+  tgmux setup -y --add-bot <名稱> --token-stdin [--agent <id>] [--skip-verify]
+    token 存成加密的 secret「bot-token-<名稱>」，並把 { name, defaultAgent } 加到 config.json 的 bots
+    （原本沒有 bots 時，現有的 bot 會記成第一個、名稱 main）。改完執行 tgmux restart。
 `;
 
 const BOTFATHER_INTRO = `
@@ -279,7 +298,152 @@ export async function runSetup(argv: string[], deps: SetupDeps = DEFAULT_DEPS): 
     console.error(`無法讀取 ${paths.config}：${e?.message || e}\n請先修正或移走這個檔案再重跑 tgmux setup。`);
     return 1;
   }
+  if (f.addBot !== undefined) return f.nonInteractive ? addBotNonInteractive(f, cfg, deps) : addBotInteractive(f, cfg, deps);
   return f.nonInteractive ? setupNonInteractive(f, cfg, deps) : setupInteractive(f, cfg, deps);
+}
+
+// ---------------------------------------------------------------- another bot (multi-bot)
+
+/** Bot list after adding `name`; throws (zh-TW) for a bad or duplicate name. Pre-multi-bot configs keep their bot as "main". */
+export function botsWith(cfg: Pick<Config, 'bots'>, name: string, agent?: string): BotConfig[] {
+  const n = name.trim().toLowerCase();
+  const current: BotConfig[] = cfg.bots?.length ? cfg.bots : [{ name: 'main' }];
+  if (current.some((b) => String(b.name).toLowerCase() === n)) throw new Error(`已經有叫「${n}」的 bot`);
+  const next = [...current, { name: n, ...(agent ? { defaultAgent: agent } : {}) }];
+  try {
+    resolveBots({ bots: next });
+  } catch {
+    throw new Error(`bot 名稱「${name}」不合法：1–32 個小寫英數、_ 或 -，開頭是英數`);
+  }
+  return next;
+}
+
+/** Store the token as bot-token-<name> and append the bot to config.json. */
+export function saveExtraBot(cfg: Config, name: string, token: string, agent?: string): { secret: string; bots: BotConfig[] } {
+  const bots = botsWith(cfg, name, agent);
+  const spec = resolveBots({ bots }).find((b) => b.name === name.trim().toLowerCase())!;
+  ensureHome();
+  secrets().set(spec.tokenSecret, token.trim());
+  audit('secret.write', { name: spec.tokenSecret });
+  writeConfigPatch({ bots });
+  return { secret: spec.tokenSecret, bots };
+}
+
+function addBotDone(name: string, secret: string, username?: string, canReadAll?: boolean): void {
+  console.log(`✓ 已加入 bot「${name}」${username ? `（@${username}）` : ''}，token 存在 secret ${secret}`);
+  if (canReadAll === false) console.log(`提醒：這個 bot 的隱私模式開著，群組裡只看得到指令、@它 和回覆它的訊息。要用群上下文共享或訊息觸發：${PRIVACY_HINT}。`);
+  console.log(`下一步：把 bot 加進群組（Forum 群組要給「管理話題」權限才能 /fork、--new-topic），然後 ${daemonPid() ? '執行 tgmux restart 讓它上線' : '用 tgmux start -d 啟動'}。在群組裡傳 /introduce 讓它自我介紹。`);
+}
+
+async function addBotNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Promise<number> {
+  if (f.addBot === true) {
+    console.error('用法：tgmux setup -y --add-bot <名稱> --token-stdin [--agent <id>]');
+    return 1;
+  }
+  const name = f.addBot!;
+  try {
+    botsWith(cfg, name, f.agent);
+  } catch (e: any) {
+    console.error(e.message);
+    return 1;
+  }
+  if (f.agent && !cfg.agents[f.agent]) {
+    console.error(`沒有這個 agent：${f.agent}（可用：${Object.keys(cfg.agents).join(', ')}）`);
+    return 1;
+  }
+  const token = f.tokenStdin ? fs.readFileSync(0, 'utf8').trim() : f.token?.trim();
+  if (!token) {
+    console.error('缺少 token：用 --token-stdin');
+    return 1;
+  }
+  if (!looksLikeToken(token)) {
+    console.error('token 格式不對（應該像 123456789:AAH...）');
+    return 1;
+  }
+  if (token === existingToken()) {
+    console.error('這是主 bot 的 token；每個 bot 要用自己的 token（到 @BotFather /newbot 再建一個）');
+    return 1;
+  }
+  let username: string | undefined;
+  let canReadAll: boolean | undefined;
+  if (!f.skipVerify) {
+    const r = await deps.checkToken(token);
+    console.log(describeCheck(r));
+    if (!r.ok) return 1;
+    username = r.username;
+    canReadAll = r.canReadAll;
+  }
+  const { secret } = saveExtraBot(cfg, name, token, f.agent);
+  addBotDone(name.toLowerCase(), secret, username, canReadAll);
+  return 0;
+}
+
+async function addBotInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps, prompter?: Prompter): Promise<number> {
+  const p = prompter ?? new Prompter();
+  try {
+    console.log(`
+═══ 新增另一個 bot ═══
+同一個 daemon 可以跑多個 bot（例如一個用 Claude、一個用 Codex），會話、偏好和紀錄各自分開。
+  1. 在 @BotFather 傳 /newbot 再建一個 bot，拿到它的 token
+  2. 要讓它看到群組裡沒有 @ 它的訊息（群上下文共享、訊息觸發）：/setprivacy → 選它 → Disable
+`);
+    let name = typeof f.addBot === 'string' ? f.addBot : '';
+    for (;;) {
+      if (!name) name = await p.ask('bot 名稱（用在 tgmux handoff <名稱>，小寫英數）', `bot${(cfg.bots?.length || 1) + 1}`);
+      try {
+        botsWith(cfg, name);
+        break;
+      } catch (e: any) {
+        console.log(e.message);
+        name = '';
+      }
+    }
+    name = name.toLowerCase();
+    let token = '';
+    let username: string | undefined;
+    let canReadAll: boolean | undefined;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt >= 5) {
+        console.log('嘗試太多次，先結束。');
+        return 1;
+      }
+      token = await p.hidden(`貼上「${name}」的 bot token（輸入時不會顯示）`);
+      if (!looksLikeToken(token)) {
+        console.log('格式不對，token 應該像 123456789:AAH...');
+        continue;
+      }
+      if (token === existingToken()) {
+        console.log('這是主 bot 的 token；每個 bot 要用自己的 token。');
+        continue;
+      }
+      if (f.skipVerify) break;
+      process.stdout.write('驗證中…\n');
+      const r = await deps.checkToken(token);
+      console.log(describeCheck(r));
+      if (r.ok) {
+        username = r.username;
+        canReadAll = r.canReadAll;
+        break;
+      }
+      if (r.kind === 'unauthorized') continue;
+      if (await p.confirm('無法驗證，仍要儲存這個 token 嗎？', false)) break;
+    }
+    const rows = agentRows(cfg);
+    console.log(`\n「${name}」預設用哪個 agent？`);
+    const agent = await p.choose(
+      '選擇編號',
+      rows.map((r) => ({ id: r.id, label: `${r.installed ? '✓' : '✗'} ${r.id.padEnd(15)} ${r.description || r.cmd}` })),
+      f.agent && cfg.agents[f.agent] ? f.agent : pickDefaultAgent(cfg, rows),
+    );
+    const { secret } = saveExtraBot(cfg, name, token, agent);
+    addBotDone(name, secret, username, canReadAll);
+    return 0;
+  } catch (e: any) {
+    console.error(`\n${e?.message || e}`);
+    return 1;
+  } finally {
+    if (!prompter) p.close();
+  }
 }
 
 async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Promise<number> {
@@ -437,7 +601,12 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
     const hasUsers = cfg.allowedUsers.length > 0 || !!f.allowedUsers?.length;
     if (f.pair && (!hasUsers || (await p.confirm('要產生配對碼，加入其他 Telegram 使用者嗎？', false)))) printPairing();
 
-    // 6. start
+    // 6. more bots
+    if (await p.confirm('要再加一個 bot 嗎？（同一個 daemon 跑多個 bot，例如一個 Claude、一個 Codex）', false)) {
+      await addBotInteractive({ ...f, addBot: true }, loadConfig(), deps, p);
+    }
+
+    // 7. start
     if (daemonPid()) {
       console.log('\ndaemon 正在執行，執行 tgmux restart 讓新設定生效。');
     } else if (f.start || (await p.confirm('\n現在在背景啟動 tgmux 嗎？', true))) {

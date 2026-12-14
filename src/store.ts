@@ -38,6 +38,8 @@ export interface SessionRec {
   usage?: UsageTotals;
   /** Latest context-window measurement reported by the CLI. */
   context?: { used: number; window?: number };
+  /** Model override for this session (scheduled task --model); passed to the CLI at launch. */
+  model?: string;
 }
 
 /** Chat-wide (all topics) preferences. */

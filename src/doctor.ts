@@ -9,6 +9,9 @@ import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, versio
 import { agyHookInstalled, agyHooksPath } from './runners/agy-hooks.js';
 import { sandboxAvailable } from './runners/sandbox.js';
 import { cronInstalled, daemonPid, systemdUserAvailable, unitName, unitPath } from './service.js';
+import { loadBotToken, resolveBots, type BotSpec } from './bots.js';
+import { PRIVACY_HINT } from './introduce.js';
+import { calendarFile, WorkCalendars } from './schedule/calendar.js';
 
 export type Status = 'ok' | 'warn' | 'fail' | 'info';
 export interface Check {
@@ -198,11 +201,20 @@ export async function runDoctor(opts: { offline?: boolean } = {}): Promise<numbe
 
   if (token && !opts.offline) {
     const r = await checkBotToken(token, 15);
-    if (r.ok) print({ status: 'ok', title: 'Telegram 連線', detail: `@${r.username}（${proxyDescription()}）` });
+    if (r.ok) {
+      print({ status: 'ok', title: 'Telegram 連線', detail: `@${r.username}（${proxyDescription()}）` });
+      print(privacyCheck(r.username, r.canReadAll, cfg));
+    }
     else if (r.kind === 'unauthorized') print({ status: 'fail', title: 'Telegram 連線', detail: `token 無效：${r.error}`, hint: '到 @BotFather 用 /token 重新取得，再跑 tgmux setup' });
     else print({ status: 'fail', title: 'Telegram 連線', detail: `${r.error}（${proxyDescription()}）`, hint: '連不到 api.telegram.org：設定 HTTPS_PROXY 或 TGMUX_PROXY（daemon 用的話寫進 TGMUX_HOME/env）' });
   } else if (opts.offline) {
     print({ status: 'info', title: 'Telegram 連線', detail: '已略過（--offline）' });
+  }
+
+  if (cfg) for (const c of await extraBotChecks(cfg, !!opts.offline)) print(c);
+  if (cfg) {
+    const c = calendarCheck(cfg);
+    if (c) print(c);
   }
 
   print(checkSocketPath());
@@ -224,4 +236,58 @@ export async function runDoctor(opts: { offline?: boolean } = {}): Promise<numbe
   const warns = checks.filter((c) => c.status === 'warn').length;
   console.log(`\n${fails ? `✗ ${fails} 項失敗` : '✓ 沒有失敗項目'}${warns ? `，${warns} 項警告` : ''}`);
   return fails ? 1 : 0;
+}
+
+// ---- multi-bot / group context / schedules
+
+/** Telegram privacy mode: in groups the bot only sees commands, @mentions and replies to it. */
+export function privacyCheck(username: string, canReadAll: boolean | undefined, cfg?: Config): Check {
+  const title = `群組訊息（@${username}）`;
+  if (canReadAll) return { status: 'ok', title, detail: '隱私模式已關閉，看得到群組所有訊息' };
+  return {
+    status: cfg?.groupContext?.enabled === false ? 'info' : 'warn',
+    title,
+    detail: '隱私模式開著：群組裡只看得到指令、@它 和回覆它的訊息；群上下文共享和訊息觸發看不到其他訊息（群組管理員例外）',
+    hint: PRIVACY_HINT,
+  };
+}
+
+/** Additional bots (config `bots[1..]`): token present and, online, getMe + privacy mode. */
+async function extraBotChecks(cfg: Config, offline: boolean): Promise<Check[]> {
+  let specs: BotSpec[];
+  try {
+    specs = resolveBots(cfg);
+  } catch (e: any) {
+    return [{ status: 'fail', title: 'bots', detail: e?.message || String(e), hint: `修正 ${paths.config} 的 bots` }];
+  }
+  const out: Check[] = [];
+  for (const sp of specs.filter((s) => !s.primary)) {
+    let token: string;
+    try {
+      token = loadBotToken(sp);
+    } catch (e: any) {
+      out.push({ status: 'warn', title: `bot ${sp.name}`, detail: e?.message || String(e), hint: `tgmux setup --add-bot ${sp.name}` });
+      continue;
+    }
+    if (offline) {
+      out.push({ status: 'ok', title: `bot ${sp.name}`, detail: `token 已設定（${sp.tokenSecret}）` });
+      continue;
+    }
+    const r = await checkBotToken(token, 15);
+    if (!r.ok) {
+      out.push({ status: 'fail', title: `bot ${sp.name}`, detail: r.error, hint: r.kind === 'unauthorized' ? `到 @BotFather 重新取得 token：tgmux secret set ${sp.tokenSecret}` : undefined });
+      continue;
+    }
+    out.push({ status: 'ok', title: `bot ${sp.name}`, detail: `@${r.username}` });
+    out.push(privacyCheck(r.username, r.canReadAll, cfg));
+  }
+  return out;
+}
+
+/** The work calendar file used by `--workdays`, when present. */
+function calendarCheck(cfg: Config): Check | undefined {
+  const cal = new WorkCalendars(calendarFile(paths.home, cfg.workCalendar), 'UTC').list();
+  if (!cal.exists) return undefined;
+  if (cal.errors.length) return { status: 'warn', title: '工作日曆', detail: `${cal.file}：${cal.errors.join('；')}`, hint: 'tgmux schedule calendars 看格式' };
+  return { status: 'ok', title: '工作日曆', detail: `${cal.file}（${cal.names.join(', ') || '沒有日曆'}）` };
 }

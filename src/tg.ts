@@ -130,7 +130,15 @@ export interface TelegramHooks {
   /** Extra slash commands handled outside the Manager (e.g. /schedule); return HTML. */
   commands?: Record<string, (target: Target, arg: string, userId: number) => Promise<string>>;
   /** Called after login with the bot's identity and a membership probe. */
-  onReady?: (info: { id: number; username: string; canPost: (chatId: number) => Promise<boolean | undefined> }) => void;
+  onReady?: (info: {
+    id: number;
+    username: string;
+    canPost: (chatId: number) => Promise<boolean | undefined>;
+    /** getMe can_read_all_group_messages: false = privacy mode on (groups: only commands, mentions, replies). */
+    canReadAll?: boolean;
+    /** Is the bot an admin of the chat (admins see every message even with privacy mode on)? */
+    isAdmin?: (chatId: number) => Promise<boolean | undefined>;
+  }) => void;
   /** false: the caller restores and shuts down the shared Manager itself (several bots). */
   lifecycle?: boolean;
 }
@@ -169,6 +177,15 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         return true;
       } catch (e) {
         return e instanceof GrammyError && (e.error_code === 400 || e.error_code === 403) ? false : undefined;
+      }
+    },
+    canReadAll: me.can_read_all_group_messages,
+    isAdmin: async (chatId) => {
+      try {
+        const m = await bot.api.getChatMember(chatId, me.id);
+        return m.status === 'administrator' || m.status === 'creator';
+      } catch {
+        return undefined;
       }
     },
   });
@@ -295,6 +312,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     { command: 'usage', description: 'token 用量' },
     ...(hooks.commands?.schedule ? [{ command: 'schedule', description: '定時任務（list / 新增 / 刪除）' }] : []),
     ...(hooks.commands?.bots ? [{ command: 'bots', description: '這個 daemon 的 bot' }] : []),
+    ...(hooks.commands?.introduce ? [{ command: 'introduce', description: '自我介紹（agent、能力、怎麼叫我、其他 bot）' }] : []),
     { command: 'help', description: '說明' },
   ]).catch((e) => warn('setMyCommands', e.message));
 
