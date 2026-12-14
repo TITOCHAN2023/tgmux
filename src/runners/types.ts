@@ -80,6 +80,10 @@ export interface Runner {
   attachCommand?(): string;
   /** Set the CLI's own session/thread name (/rename). Resolves false when the CLI cannot do it now. */
   setName?(name: string): Promise<boolean>;
+  /** A prompt was just sent: a turn is open (tmux runners track turn ends). */
+  turnStarted?(): void;
+  /** Transcript read position, persisted so a turn in flight survives a daemon restart (Claude tmux). */
+  position?(): { transcript?: string; offset: number };
   /** setName works during a turn (protocol call), instead of typing into a busy TUI. */
   readonly setNameWhileBusy?: boolean;
 }

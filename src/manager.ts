@@ -10,7 +10,7 @@ import { expandHome, paths } from './config.js';
 import type { IpcRequest } from './ipc.js';
 import { log, warn } from './log.js';
 import { escapeHtml, mdToHtml } from './render.js';
-import { ReplyStream } from './reply.js';
+import { ReplyStream, type ReplySnapshot } from './reply.js';
 import { capturePane, DisplayHub, type DisplayMode } from './display.js';
 import { AcpRunner } from './runners/acp.js';
 import { CodexAppRunner, CodexTmuxRunner } from './runners/codex.js';
@@ -20,7 +20,7 @@ import { tuiProfile, TuiRunner } from './runners/tui.js';
 import type { AskRequest, Runner, RunnerEvents, UsageDelta } from './runners/types.js';
 import { describeAnswers } from './runners/ask.js';
 import { ASK_WAIT_MS } from './ask-hook.js';
-import { botOf, botOfKey, keyOf, type SessionRec, type Store, type Target } from './store.js';
+import { botOf, botOfKey, keyOf, type SessionRec, type Store, type Target, type TurnState } from './store.js';
 import type { Button, Transport } from './transport.js';
 import type { HistoryEvent, HistoryQuery } from './history/types.js';
 import { addTotals, deltaOf, fmtTokens, footerText, summarize, tokensOf, UsageLedger, type UsageContext, type UsageGroupBy, type UsageSummary, type UsageTotals } from './usage/ledger.js';
@@ -48,6 +48,10 @@ interface Live {
   pendingForks?: { target: Target; task: string }[];
   /** /rename while busy: synced to the CLI's native session name when the turn ends. */
   pendingName?: string;
+  /** restore(): transcript offset to resume a turn from (Claude tmux). */
+  resumeOffset?: number;
+  /** Message the current turn replies to (persisted with the turn). */
+  replyTo?: number;
   /** Automation: resolved when the current turn ends (schedule run history). */
   turnWaiters?: ((state: 'done' | 'error' | 'interrupted') => void)[];
 }
@@ -172,7 +176,7 @@ export class Manager {
 
     if (m.auto?.notice) noticeId = await this.tx.send(m.target, m.auto.notice).catch((e) => void warn('auto notice', e?.message));
     if (m.auto?.silent && !live.busy) {
-      live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0 });
+      live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0, silent: true });
       live.busy = true;
       this.creds.beginTurn(rec.id);
     } else if (live.busy) {
@@ -184,10 +188,16 @@ export class Manager {
       this.creds.beginTurn(rec.id);
       await live.reply.begin();
     }
+    const opened = live.reply;
     this.display.poke(rec); // display: refresh the live screenshot +1 s after input
 
     try {
       const runner = await this.ensureRunner(live);
+      // A new turn: remember where it starts, so a daemon restart can pick the reply up again.
+      if (opened && live.reply === opened && !rec.turn) {
+        runner.turnStarted?.();
+        this.saveTurn(live, runner.position?.());
+      }
       await runner.send(prompt);
     } catch (e: any) {
       warn('send to cli failed', e?.message);
@@ -1090,6 +1100,8 @@ export class Manager {
       noScreen: (rec) => (isTmuxAgent(this.spec(rec)) ? undefined : noScreenText(rec.agent)),
       shot: { fonts: shot?.fonts, fontSize: shot?.fontSize, scale: shot?.scale },
       intervalMs: shot?.intervalMs,
+      defaultMode: shot?.defaultMode,
+      update: shot?.update,
     });
   }
 
@@ -1158,6 +1170,7 @@ export class Manager {
         cwd: r.cwd,
         running: !!this.live.get(r.id)?.runner?.alive(),
         busy: !!this.live.get(r.id)?.busy,
+        ...(this.live.get(r.id)?.busy && r.turn ? { busySince: r.turn.startedAt } : {}),
         attach: isTmuxAgent(this.cfg.agents[r.agent]) ? tmuxAttach(r) : undefined,
       }));
     }
@@ -1212,11 +1225,86 @@ export class Manager {
 
   // ---------------------------------------------------------------- lifecycle
 
-  /** Reconnect to tmux sessions that survived a daemon restart. */
+  /** Reconnect to tmux sessions that survived a daemon restart, and pick up turns that were in flight. */
   async restore(): Promise<void> {
     for (const rec of this.store.listActive()) {
-      if (isTmuxAgent(this.cfg.agents[rec.agent]) && tmuxHasSession(tmuxName(rec))) {
-        await this.ensureRunner(this.liveOf(rec)).catch((e) => warn('restore', rec.id, e.message));
+      const spec = this.cfg.agents[rec.agent];
+      const alive = isTmuxAgent(spec) && tmuxHasSession(tmuxName(rec));
+      if (rec.turn) await this.resumeTurn(rec, alive).catch((e) => warn('resume turn', rec.id.slice(0, 8), e?.message));
+      else if (alive) await this.ensureRunner(this.liveOf(rec)).catch((e) => warn('restore', rec.id, e.message));
+    }
+  }
+
+  /**
+   * A turn was in flight when the daemon stopped. Claude tmux: bind a reply to the same
+   * message (or draft), re-read the transcript from where the turn started (nothing lost or
+   * duplicated: the reply is rebuilt from scratch), and end it on the Stop hook, a turn-end
+   * marker written while the daemon was down, or an idle pane. Other drivers cannot replay
+   * their output: the reply is closed with a note.
+   */
+  private async resumeTurn(rec: SessionRec, alive: boolean): Promise<void> {
+    const turn = rec.turn!;
+    const live = this.liveOf(rec);
+    const snap: ReplySnapshot = { startedAt: turn.startedAt, msgIds: turn.msgIds ?? [], ...(turn.draftId ? { draftId: turn.draftId } : {}) };
+    const claude = this.cfg.agents[rec.agent]?.driver === 'claude-tmux';
+    if (alive && claude && (turn.transcript || rec.transcriptPath)) {
+      log(`resume: turn in flight in ${rec.id.slice(0, 8)} (started ${Math.round((Date.now() - turn.startedAt) / 1000)}s ago)`);
+      live.reply = this.newReply(live, turn.replyTo, snap);
+      live.busy = true;
+      this.creds.beginTurn(rec.id);
+      void live.reply.begin();
+      const file = turn.transcript ?? rec.transcriptPath!;
+      if (file !== rec.transcriptPath) this.store.update(rec, { transcriptPath: file });
+      // Without a recorded offset (transcript not known at turn start), read from where it is now; the idle check ends it.
+      live.resumeOffset = turn.offset ?? (fs.existsSync(file) ? fs.statSync(file).size : 0);
+      try {
+        await this.ensureRunner(live);
+      } finally {
+        live.resumeOffset = undefined;
+      }
+      return;
+    }
+    // Close the reply that was left open.
+    const reply = this.newReply(live, turn.replyTo, snap, { quiet: true });
+    const note = alive ? 'daemon 重新啟動，這個回合的即時輸出中斷了；CLI 仍在背景執行，可用 /screenshot 查看' : 'daemon 重新啟動時這個回合已中斷';
+    await reply.finish('interrupted', note);
+    live.lastReply = reply;
+    live.lastReplyAt = Date.now();
+    this.store.update(rec, { turn: undefined });
+    if (alive) await this.ensureRunner(live).catch((e) => warn('restore', rec.id, e.message));
+  }
+
+  /** Persist (or update) the in-flight turn of a session. */
+  private saveTurn(live: Live, pos?: { transcript?: string; offset: number }, snap?: ReplySnapshot): void {
+    const reply = live.reply;
+    if (!reply || reply.isNull) return;
+    const s = snap ?? reply.snapshot();
+    const prev = live.rec.turn;
+    const turn: TurnState = {
+      startedAt: s.startedAt,
+      msgIds: s.msgIds,
+      ...(s.draftId && reply.native() ? { draftId: s.draftId } : {}),
+      ...(live.replyTo !== undefined ? { replyTo: live.replyTo } : prev?.replyTo !== undefined ? { replyTo: prev.replyTo } : {}),
+      agent: live.rec.agent,
+      stream: reply.native() ? 'native' : 'edit',
+      ...(pos?.transcript ? { transcript: pos.transcript, offset: pos.offset } : prev?.transcript ? { transcript: prev.transcript, offset: prev.offset } : {}),
+    };
+    this.store.update(live.rec, { turn });
+  }
+
+  /** Sessions with a turn running (for `tgmux status --json` / waiting restarts). */
+  busySessions(): { id: string; agent: string; since?: number }[] {
+    return [...this.live.values()].filter((l) => l.busy).map((l) => ({ id: l.rec.id, agent: l.rec.agent, since: l.rec.turn?.startedAt }));
+  }
+
+  /** The user tapped the native stop button of a streamed draft (Update stopped_message_generation). */
+  async onDraftStopped(target: Target, draftId: number): Promise<void> {
+    for (const live of this.live.values()) {
+      if (live.busy && live.reply?.nativeDraftId === draftId && live.rec.target.chatId === target.chatId) {
+        log(`draft stop: interrupting ${live.rec.id.slice(0, 8)}`);
+        await this.interrupt(live);
+        this.display.poke(live.rec);
+        return;
       }
     }
   }
@@ -1226,6 +1314,18 @@ export class Manager {
     this.display.disposeAll();
     for (const live of this.live.values()) {
       live.stopping = true;
+      const reply = live.reply;
+      if (reply?.running) {
+        if (live.runner?.persistent && live.rec.turn) {
+          // Survives the restart: flush pending edits; restore() picks the turn up again.
+          this.saveTurn(live);
+          await reply.settle().catch((e) => warn('shutdown flush', e?.message));
+        } else {
+          // The CLI process dies with the daemon: close the reply properly.
+          await reply.finish('interrupted', 'daemon 重新啟動，回合已中斷').catch((e) => warn('shutdown flush', e?.message));
+          if (live.rec.turn) this.store.update(live.rec, { turn: undefined });
+        }
+      }
       // tmux sessions keep running on purpose; headless processes are resumed later.
       if (live.runner && !live.runner.persistent) await live.runner.stop();
     }
@@ -1311,18 +1411,20 @@ export class Manager {
     this.store.close(rec);
   }
 
-  private newReply(live: Live, replyTo?: number): ReplyStream {
+  private newReply(live: Live, replyTo?: number, resume?: ReplySnapshot, o: { quiet?: boolean } = {}): ReplyStream {
     live.turnUsage = undefined;
     live.turnCtx = undefined;
+    live.replyTo = replyTo;
     // display: only the newest finished reply keeps its 🔁 / 📸 buttons.
     live.lastReply?.clearButtons();
     const rec = live.rec;
     const tmuxed = isTmuxAgent(this.cfg.agents[rec.agent]);
     const isPrivate = rec.target.chatId > 0;
+    const mode = this.cfg.streamMode ?? 'auto';
     const reply = new ReplyStream(this.tx, rec.target, {
       intervalMs: this.cfg.editIntervalMs,
       // Groups share a 20 msg/min budget: refresh the elapsed time less often there.
-      tickMs: isPrivate ? 5000 : 10_000,
+      tickMs: o.quiet ? 0 : isPrivate ? 5000 : 10_000,
       agent: rec.agent,
       stopData: `stop:${rec.id}`,
       shotData: tmuxed ? `shot:${rec.id}` : undefined,
@@ -1331,10 +1433,15 @@ export class Manager {
       restartData: `restart:${rec.id}`,
       replyTo,
       showTools: this.store.chatSettings(rec.target.chatId, botOf(rec.target)).cot !== false,
-      draft: (this.cfg.streamMode === 'draft' || this.cfg.streamMode === 'rich') && isPrivate,
-      rich: this.cfg.streamMode === 'rich',
+      // Native streaming (drafts) in private chats unless streamMode is "edit".
+      draft: isPrivate && mode !== 'edit',
+      rich: mode === 'rich' || (mode === 'auto' && isPrivate),
+      resume,
+      onState: (snap) => {
+        if (live.reply === reply && live.rec.turn) this.saveTurn(live, undefined, snap);
+      },
     });
-    if (tmuxed) this.display.turnStart(rec);
+    if (tmuxed && !o.quiet) this.display.turnStart(rec);
     return reply;
   }
 
@@ -1344,6 +1451,8 @@ export class Manager {
       live.reply = this.newReply(live);
       live.busy = true;
       this.creds.beginTurn(live.rec.id);
+      // Started outside Telegram (typed into the TUI, queued message): persist from here on.
+      this.saveTurn(live, live.runner?.position?.());
     }
     return live.reply;
   }
@@ -1359,10 +1468,13 @@ export class Manager {
     live.busy = false;
     live.interrupting = false;
     live.lastActive = Date.now();
-    void this.display.turnEnd(live.rec);
+    if (live.rec.turn) this.store.update(live.rec, { turn: undefined });
     this.creds.endTurn(live.rec.id);
     for (const w of live.turnWaiters?.splice(0) ?? []) w(state);
-    if (reply?.running) await reply.finish(state, note);
+    // The final screenshot first, then the final reply, so the answer is the last message.
+    const shotShown = this.display.isLive(live.rec);
+    await this.display.turnEnd(live.rec).catch((e) => warn('final screenshot', e?.message));
+    if (reply?.running) await reply.finish(state, note, { repost: shotShown && !reply.native() });
     void this.afterTurn(live).catch((e) => warn('after turn', e?.message));
   }
 
@@ -1404,6 +1516,7 @@ export class Manager {
       sessionName: tmuxName(rec),
       hookCommand: `${shq(process.execPath)} ${shq(path.join(this.binDir, '..', 'dist', 'cli.js'))} hook`,
       transcriptPath: rec.transcriptPath,
+      resumeOffset: this.live.get(rec.id)?.resumeOffset,
       sandbox: this.cfg.agents[rec.agent]?.sandbox,
     };
   }
@@ -1453,6 +1566,8 @@ export class Manager {
       toolResult: (id, ok) => live.reply?.toolResult(id, ok),
       thinking: (d) => this.replyFor(live).think(d),
       turnEnd: (info) => {
+        // A late turn-end (e.g. a Stop after the user already interrupted) has nothing to close.
+        if (!live.busy && !live.reply) return;
         const state = live.interrupting ? 'interrupted' : info.ok ? 'done' : 'error';
         const note = info.ok ? (info.costUsd ? `累計 $${info.costUsd.toFixed(3)}` : undefined) : state === 'error' ? info.error : undefined;
         void this.endTurn(live, state, note);

@@ -35,7 +35,20 @@ export interface TmuxRunnerOptions extends RunnerOptions {
   hookCommand: string;
   /** Transcript path from an earlier run, for reattaching to a live tmux session. */
   transcriptPath?: string;
+  /**
+   * Reattach in the middle of a turn (daemon restart): re-read the transcript from this byte
+   * offset (where the turn started) instead of its end, and end the turn even if its Stop hook
+   * fired while the daemon was down.
+   */
+  resumeOffset?: number;
 }
+
+/** Transcript entries Claude Code writes after a turn's Stop hooks ran. */
+const TURN_END_MARKERS = new Set(['stop_hook_summary', 'turn_duration']);
+/** A turn-end marker without a Stop hook call (the hook could not reach the daemon) ends the turn after this. */
+const MISSED_STOP_MS = 2500;
+/** Claude's busy line in the pane ("esc to interrupt"). */
+const BUSY_RE = /esc to (?:interrupt|cancel)/i;
 
 /**
  * Runs interactive `claude` inside tmux so a human can `tmux attach` to the real TUI.
@@ -53,6 +66,11 @@ export class TmuxRunner implements Runner {
   private liveTimer?: NodeJS.Timeout;
   private dead = false;
   private usage = new ClaudeTranscriptUsage();
+  /** The current turn already ended (Stop hook or turn-end marker); reset by the next prompt. */
+  private turnEnded = true;
+  private endedByFallback = false;
+  private missedStop?: NodeJS.Timeout;
+  private idleWatch?: NodeJS.Timeout;
 
   constructor(private o: TmuxRunnerOptions, private ev: RunnerEvents) {}
 
@@ -62,8 +80,14 @@ export class TmuxRunner implements Runner {
 
   async start(): Promise<void> {
     if (tmuxHasSession(this.o.sessionName)) {
-      log(`tmux: reattach ${this.o.sessionName}`);
-      if (this.o.transcriptPath) this.follow(this.o.transcriptPath, true);
+      log(`tmux: reattach ${this.o.sessionName}${this.o.resumeOffset !== undefined ? ` (turn in flight, transcript from ${this.o.resumeOffset})` : ''}`);
+      if (this.o.transcriptPath) {
+        if (this.o.resumeOffset !== undefined) {
+          this.turnEnded = false;
+          this.follow(this.o.transcriptPath, false, this.o.resumeOffset);
+          this.watchIdle();
+        } else this.follow(this.o.transcriptPath, true);
+      }
       this.markReady();
     } else {
       await this.spawn();
@@ -138,8 +162,64 @@ export class TmuxRunner implements Runner {
       if (payload.session_id) this.ev.init(payload.session_id, payload.transcript_path);
       this.markReady();
     } else if (event === 'stop') {
-      void this.drainThenEnd();
+      // The hook is authoritative; skip it only when a fallback already ended this very turn.
+      this.readNew();
+      if (this.turnEnded && this.endedByFallback) return;
+      this.turnEnded = false;
+      void this.endTurnOnce(false);
     }
+  }
+
+  /** One turnEnd per turn, whether the Stop hook, a transcript marker or the idle pane noticed it first. */
+  private endTurnOnce(fallback = true): Promise<void> {
+    if (this.turnEnded) return Promise.resolve();
+    this.turnEnded = true;
+    this.endedByFallback = fallback;
+    clearTimeout(this.missedStop);
+    this.stopIdleWatch();
+    return this.drainThenEnd();
+  }
+
+  /**
+   * After a restart mid-turn: without transcript markers (older Claude builds) the turn is
+   * over when the pane has no busy line and the transcript stays quiet for a while.
+   */
+  private watchIdle(): void {
+    let idleSince = 0;
+    let lastOffset = -1;
+    const deadline = Date.now() + 6 * 3600_000;
+    this.idleWatch = setInterval(() => {
+      if (this.turnEnded || this.dead || Date.now() > deadline) return this.stopIdleWatch();
+      void tmux(['capture-pane', '-p', '-t', this.target])
+        .then((screen) => {
+          if (this.turnEnded) return;
+          this.readNew();
+          const quiet = this.offset === lastOffset;
+          lastOffset = this.offset;
+          if (BUSY_RE.test(screen) || !quiet) idleSince = 0;
+          else if (!idleSince) idleSince = Date.now();
+          else if (Date.now() - idleSince >= 5000) {
+            log(`tmux: ${this.o.sessionName} is idle; ending the turn that was in flight at restart`);
+            void this.endTurnOnce();
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+  }
+
+  private stopIdleWatch(): void {
+    clearInterval(this.idleWatch);
+    this.idleWatch = undefined;
+  }
+
+  /** Where the transcript has been read up to (complete lines), for resuming a turn after a restart. */
+  position(): { transcript?: string; offset: number } {
+    return { transcript: this.transcript, offset: Math.max(0, this.offset - Buffer.byteLength(this.partial)) };
+  }
+
+  /** The manager sent a prompt: a turn is open until its end is seen. */
+  turnStarted(): void {
+    this.turnEnded = false;
   }
 
   /** The Stop hook can fire before the last assistant entry is flushed; wait until the transcript is quiet. */
@@ -178,10 +258,10 @@ export class TmuxRunner implements Runner {
     });
   }
 
-  private follow(file: string, fromEnd: boolean): void {
+  private follow(file: string, fromEnd: boolean, at?: number): void {
     this.transcript = file;
     this.partial = '';
-    this.offset = fromEnd && fs.existsSync(file) ? fs.statSync(file).size : 0;
+    this.offset = at !== undefined ? at : fromEnd && fs.existsSync(file) ? fs.statSync(file).size : 0;
     if (!this.pollTimer) this.pollTimer = setInterval(() => this.readNew(), 400);
   }
 
@@ -213,7 +293,20 @@ export class TmuxRunner implements Runner {
       return;
     }
     if (e.isSidechain) return;
+    if (e.type === 'system' && TURN_END_MARKERS.has(e.subtype)) {
+      // Normally the Stop hook got here first. If it could not reach the daemon, end the turn anyway.
+      if (!this.turnEnded && !this.missedStop) {
+        this.missedStop = setTimeout(() => {
+          this.missedStop = undefined;
+          if (!this.turnEnded) log(`tmux: ${this.o.sessionName} turn ended without a Stop hook call`);
+          void this.endTurnOnce();
+        }, MISSED_STOP_MS);
+      }
+      return;
+    }
     if (e.type === 'user') {
+      // A new prompt (typed in Telegram or straight into the TUI) opens a turn.
+      if (typeof e.message?.content === 'string' || (Array.isArray(e.message?.content) && e.message.content.some((b: any) => b?.type === 'text'))) this.turnEnded = false;
       for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
         if (b?.type === 'tool_result') this.ev.toolResult?.(b.tool_use_id, !b.is_error);
       }
@@ -280,6 +373,8 @@ export class TmuxRunner implements Runner {
     this.dead = true;
     clearInterval(this.pollTimer);
     clearInterval(this.liveTimer);
+    clearTimeout(this.missedStop);
+    this.stopIdleWatch();
     this.pollTimer = this.liveTimer = undefined;
   }
 

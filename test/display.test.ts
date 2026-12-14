@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mock, test } from 'node:test';
 import { DisplayHub, textSnapshot, type PaneShot } from '../src/display.ts';
-import { ReplyStream, splitBody } from '../src/reply.ts';
+import { nativeFallback, ReplyStream, splitBody } from '../src/reply.ts';
 import { cellWidth, layoutCells, loadCanvas, renderAnsiPng, strWidth, ansiToText } from '../src/screenshot.ts';
 import { fmtElapsed, statusHeader, statusPanel, toolTimeline, type StatusModel } from '../src/status.ts';
 import { Store, type SessionRec, type Target } from '../src/store.ts';
@@ -210,30 +210,87 @@ test('reply stream: /cot off hides tools and thinking but keeps the state', asyn
   assert.match(tx.last(), /🟠 已中斷/);
 });
 
-test('reply stream: draft mode streams the body via sendMessageDraft and sends it at the end', async () => {
+test('reply stream: native draft mode streams header + body via sendMessageDraft, final message at the end', async () => {
+  nativeFallback.clear();
   const tx = new MemTx() as MemTx & { draft: Transport['draft'] };
-  tx.draft = async (_t, _id, html) => {
+  const dopts: any[] = [];
+  tx.draft = async (_t, _id, html, o) => {
     tx.drafts.push(html);
+    dopts.push(o);
   };
-  const r = new ReplyStream(tx, T, { intervalMs: 0, tickMs: 0, draft: true });
+  const r = new ReplyStream(tx, T, { intervalMs: 0, tickMs: 0, draft: true, agent: 'claude' });
+  assert.equal(r.streamLevel, 'html');
   await r.begin();
   r.text('partial answer');
   await settle();
-  assert.equal(tx.drafts.at(-1), 'partial answer');
-  assert.doesNotMatch(tx.last(), /partial/, 'status message has no body while drafting');
+  assert.match(tx.drafts.at(-1)!, /🔵 回覆中.*claude/);
+  assert.match(tx.drafts.at(-1)!, /partial answer/);
+  assert.equal(tx.msgs.size, 0, 'no message while streaming natively');
+  assert.equal(dopts.at(-1).canStop, true);
+  assert.ok(r.nativeDraftId);
   await r.finish('done');
+  assert.equal(tx.msgs.size, 1);
+  assert.match(tx.last(), /🟢 完成/);
   assert.match(tx.last(), /partial answer/);
-  // A failing draft falls back to edits.
+  assert.equal(r.nativeDraftId, undefined);
+  // A refused draft (400) falls back to edits for this chat, remembered for the next reply.
+  const T2: Target = { chatId: 77 };
   const tx2 = new MemTx() as MemTx & { draft: Transport['draft'] };
+  let tries = 0;
   tx2.draft = async () => {
-    throw new Error('Bad Request: method not found');
+    tries++;
+    throw Object.assign(new Error('Bad Request: method not found'), { error_code: 400 });
   };
-  const r2 = new ReplyStream(tx2, T, { intervalMs: 0, tickMs: 0, draft: true });
+  const r2 = new ReplyStream(tx2, T2, { intervalMs: 0, tickMs: 0, draft: true });
   r2.text('hello');
   await settle();
   await settle();
   assert.match(tx2.last(), /hello/);
+  assert.equal(r2.streamLevel, 'edit');
   await r2.finish('done');
+  const r3 = new ReplyStream(tx2, T2, { intervalMs: 0, tickMs: 0, draft: true });
+  assert.equal(r3.streamLevel, 'edit', 'fallback is per chat and sticky');
+  assert.equal(tries, 1);
+  await r3.finish('done');
+  // A transient error does not fall back.
+  const tx4 = new MemTx() as MemTx & { draft: Transport['draft'] };
+  let n4 = 0;
+  tx4.draft = async () => {
+    if (++n4 === 1) throw new Error('socket hang up');
+  };
+  const r4 = new ReplyStream(tx4, { chatId: 78 }, { intervalMs: 0, tickMs: 0, draft: true });
+  await r4.begin();
+  r4.text('x');
+  await settle();
+  assert.equal(r4.streamLevel, 'html');
+  assert.equal(n4, 2);
+  await r4.finish('done');
+});
+
+test('reply stream: native draft keeps ticking the elapsed time and re-sends before the 30 s preview expires', async () => {
+  nativeFallback.clear();
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 5_000_000 });
+  try {
+    const tx = new MemTx() as MemTx & { draft: Transport['draft'] };
+    tx.draft = async (_t, _id, html) => void tx.drafts.push(html);
+    const r = new ReplyStream(tx, T, { intervalMs: 1500, tickMs: 5000, draft: true, agent: 'claude' });
+    await r.begin();
+    await flush();
+    assert.match(tx.drafts.at(-1)!, /思考中.*0s/);
+    let prev = 0;
+    for (let i = 0; i < 6; i++) {
+      mock.timers.tick(5000);
+      await flush();
+      mock.timers.tick(1500);
+      await flush();
+      const sec = Number(/思考中.* (\d+)s/.exec(tx.drafts.at(-1)!)?.[1]);
+      assert.ok(sec > prev, `elapsed advances without any event (${prev} → ${sec})`);
+      prev = sec;
+    }
+    await r.finish('done');
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test('reply stream: elapsed time refreshes on the tick', async () => {
@@ -265,12 +322,13 @@ test('display mode persists on the session record', async () => {
   const { store, file } = tmpStore();
   const rec = store.create(T, '/', 'fake');
   const hub = new DisplayHub({ tx: new MemTx(), capture: async () => undefined, saveMode: (r, m) => store.update(r, { display: m }) });
-  assert.equal(hub.mode(rec), 'hidden');
-  await hub.setMode(rec, 'screenshot', false);
+  assert.equal(hub.mode(rec), 'screenshot', 'live screenshots are the default (botmux parity)');
+  assert.equal(new DisplayHub({ tx: new MemTx(), capture: async () => undefined, saveMode: () => {}, defaultMode: 'hidden' }).mode(rec), 'hidden');
+  await hub.setMode(rec, 'hidden', false);
   store.flush();
   const again = new Store(file);
-  assert.equal(again.get(rec.id)?.display, 'screenshot');
-  assert.equal(hub.mode(again.get(rec.id)!), 'screenshot');
+  assert.equal(again.get(rec.id)?.display, 'hidden');
+  assert.equal(hub.mode(again.get(rec.id)!), 'hidden');
 });
 
 test('live screenshots: 10 s cadence, +1 s after an action, hash dedupe, final frame, per-chat gap', async () => {

@@ -1,13 +1,16 @@
 /**
  * Terminal screenshots for tmux-backed sessions (botmux "display mode" parity):
  * - one-shot photos (/screenshot, the 📸 button after a turn)
- * - per-session display mode `screenshot`: while a turn runs, ONE photo message is
- *   kept up to date via editMessageMedia every 10 s, plus a one-shot +1 s after user
- *   input or a button action; identical frames are skipped (hash), a final frame is
- *   taken when the turn ends.
+ * - per-session display mode `screenshot` (the default): while a turn runs, a new frame
+ *   every 10 s, plus a one-shot +1 s after user input or a button action. Like botmux, each
+ *   frame is sent as a new photo and the previous one deleted, so the latest frame sits at
+ *   the bottom of the chat (`screenshot.update: 'edit'` edits one photo in place instead;
+ *   when deleting is not allowed it falls back to editing). Identical frames are skipped
+ *   (hash); a final frame without buttons is kept when the turn ends.
  * Without @napi-rs/canvas the same flow sends / edits a `<pre>` text snapshot.
  */
 import crypto from 'node:crypto';
+import { chatBudget, type ChatBudget } from './chat-budget.js';
 import { warn } from './log.js';
 import { escapeHtml } from './render.js';
 import { tmux } from './runners/tmux.js';
@@ -44,7 +47,16 @@ export interface DisplayDeps {
   actionDelayMs?: number;
   /** Min gap between screenshot sends/edits in one chat. Default 3 s. */
   chatGapMs?: number;
+  /** Mode of sessions that never chose one. Default 'screenshot'. */
+  defaultMode?: DisplayMode;
+  /** 'resend' (default): new photo, then delete the previous one. 'edit': editMessageMedia in place. */
+  update?: 'resend' | 'edit';
+  /** Group send budget shared with status edits. Default: process-wide. */
+  budget?: ChatBudget;
 }
+
+/** Groups: at least this long between live frames (20 messages / minute per group). */
+const GROUP_MIN_INTERVAL_MS = 10_000;
 
 /** Parse `display-message` output of PANE_INFO. */
 export function parsePaneInfo(info: string): { cols: number; rows: number; cursor?: { x: number; y: number }; scrolled: number } {
@@ -102,6 +114,8 @@ class LiveShot {
   private pending?: NodeJS.Timeout;
   private inFlight?: Promise<void>;
   private stopped = false;
+  /** deleteMessage was refused here: edit the frame in place from now on. */
+  private noDelete = false;
 
   constructor(
     private hub: DisplayHub,
@@ -115,7 +129,8 @@ class LiveShot {
 
   private loop(): void {
     clearInterval(this.interval);
-    this.interval = setInterval(() => void this.frame(), this.hub.intervalMs);
+    const group = this.rec.target.chatId < 0;
+    this.interval = setInterval(() => void this.frame(), group ? Math.max(GROUP_MIN_INTERVAL_MS, this.hub.intervalMs) : this.hub.intervalMs);
   }
 
   /** One frame +1 s after an action, then the regular cadence again. */
@@ -169,20 +184,34 @@ class LiveShot {
       if (!final) return; // the next tick catches up
       await sleep(wait);
     }
+    // Groups: live frames are optional traffic and leave room for the reply itself.
+    if (!final && !this.hub.budget.allow(chat)) return;
     const caption = `🖥 <b>終端畫面</b> · ${final ? '最後畫面' : '即時'} · ${clock()}${scrollNote(shot)}`;
     const buttons: Button[][] | undefined = final ? undefined : [[{ text: '🙈 隱藏截圖', data: `disp:${this.rec.id}:hidden` }]];
     this.hub.gate.mark(chat);
+    this.hub.budget.note(chat);
     const t = this.rec.target;
+    const tx = this.hub.deps.tx;
     const png = this.kind === 'text' ? undefined : await this.hub.renderPng(shot);
-    if (png && this.hub.deps.tx.sendPhoto) {
+    const resend = this.msgId !== undefined && this.hub.update === 'resend' && !this.noDelete && !!tx.deleteMessage;
+    const old = this.msgId;
+    if (png && tx.sendPhoto) {
       this.kind = 'photo';
-      if (this.msgId === undefined) this.msgId = await this.hub.deps.tx.sendPhoto(t, png, { caption, buttons });
-      else await this.hub.deps.tx.editPhoto!(t, this.msgId, png, { caption, buttons });
+      if (this.msgId === undefined || resend) this.msgId = await tx.sendPhoto(t, png, { caption, buttons });
+      else await tx.editPhoto!(t, this.msgId, png, { caption, buttons });
     } else {
       this.kind = 'text';
       const html = `${caption}\n${textSnapshot(shot.ansi)}`;
-      if (this.msgId === undefined) this.msgId = await this.hub.deps.tx.send(t, html, { buttons });
-      else await this.hub.deps.tx.edit(t, this.msgId, html, { buttons });
+      if (this.msgId === undefined || resend) this.msgId = await tx.send(t, html, { buttons });
+      else await tx.edit(t, this.msgId, html, { buttons });
+    }
+    // Send first, then delete: there is never a moment without a frame.
+    if (resend && old !== undefined) {
+      await tx.deleteMessage!(t, old).catch((e: any) => {
+        // Too old (48 h) or no rights in this group: keep editing the newest frame instead.
+        warn('screenshot: deleting the previous frame failed, editing in place from now on', e?.description || e?.message || e);
+        this.noDelete = true;
+      });
     }
     this.lastHash = hash;
   }
@@ -198,10 +227,14 @@ export class DisplayHub {
   readonly gate: ChatGate;
   readonly intervalMs: number;
   readonly actionDelayMs: number;
+  readonly update: 'resend' | 'edit';
+  readonly budget: ChatBudget;
   private lives = new Map<string, LiveShot>();
 
   constructor(readonly deps: DisplayDeps) {
     this.gate = new ChatGate(deps.chatGapMs ?? 3000);
+    this.update = deps.update ?? 'resend';
+    this.budget = deps.budget ?? chatBudget;
     this.intervalMs = deps.intervalMs ?? 10_000;
     this.actionDelayMs = deps.actionDelayMs ?? 1000;
   }
@@ -215,7 +248,7 @@ export class DisplayHub {
   }
 
   mode(rec: SessionRec): DisplayMode {
-    return rec.display === 'screenshot' ? 'screenshot' : 'hidden';
+    return rec.display ?? this.deps.defaultMode ?? 'screenshot';
   }
 
   isLive(rec: SessionRec): boolean {

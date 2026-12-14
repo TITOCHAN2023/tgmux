@@ -24,6 +24,13 @@ export interface SendOpts {
   rich?: boolean;
 }
 
+/** Bot API 10.3 draft options: a native stop button (Update stopped_message_generation). */
+export interface DraftOpts {
+  canStop?: boolean;
+  /** Keep the partial draft visible for a moment after the user taps stop. */
+  keepOnStop?: boolean;
+}
+
 /** What the core needs from a chat platform. Telegram implements it; the console does for local testing. */
 export interface Transport {
   send(t: Target, html: string, opts?: SendOpts): Promise<number>;
@@ -38,8 +45,10 @@ export interface Transport {
   sendPhoto?(t: Target, png: Buffer, opts?: PhotoOpts): Promise<number>;
   /** Replace the photo of a message sent with sendPhoto (editMessageMedia). */
   editPhoto?(t: Target, messageId: number, png: Buffer, opts?: PhotoOpts): Promise<void>;
-  /** Bot API 9.3 sendMessageDraft: stream partial text (private chats). Throws where unsupported. */
-  draft?(t: Target, draftId: number, html: string): Promise<void>;
-  /** Bot API 10.1 sendRichMessageDraft (private chats; streamMode "rich"). Throws where unsupported. */
-  richDraft?(t: Target, draftId: number, markdown: string): Promise<void>;
+  /** Bot API 9.3 sendMessageDraft: stream partial text (private chats). Empty html = "Thinking…" placeholder. Throws where unsupported. */
+  draft?(t: Target, draftId: number, html: string, opts?: DraftOpts): Promise<void>;
+  /** Bot API 10.1 sendRichMessageDraft (private chats). Markdown may hold a <tg-thinking> block. Throws where unsupported. */
+  richDraft?(t: Target, draftId: number, markdown: string, opts?: DraftOpts): Promise<void>;
+  /** Delete a message (live screenshots are re-sent, the previous frame is deleted). Throws when not allowed. */
+  deleteMessage?(t: Target, messageId: number): Promise<void>;
 }

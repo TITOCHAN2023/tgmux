@@ -44,6 +44,23 @@ export interface SessionRec {
   callerId?: number;
   /** Model override for this session (scheduled task --model); passed to the CLI at launch. */
   model?: string;
+  /** A turn in flight (cleared when it ends): lets a daemon restart pick the reply up again. */
+  turn?: TurnState;
+}
+
+/** In-flight turn, persisted so a restarted daemon can finish the same reply. */
+export interface TurnState {
+  startedAt: number;
+  /** Reply messages (edit mode) or the native draft id (private-chat streaming). */
+  msgIds: number[];
+  draftId?: number;
+  replyTo?: number;
+  /** Agent that ran the turn and how the reply streamed. */
+  agent: string;
+  stream: 'native' | 'edit';
+  /** Claude tmux: transcript and byte offset where the turn started (re-read after a restart). */
+  transcript?: string;
+  offset?: number;
 }
 
 /** Chat-wide (all topics) preferences. */
