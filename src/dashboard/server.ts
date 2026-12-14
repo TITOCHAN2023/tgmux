@@ -34,6 +34,10 @@ import { captureScreen, pasteText, sendKeys, sendText, MAX_PASTE, type Screen } 
 import { FrameEncoder, TerminalHub } from './termhub.js';
 import { parseTime } from '../history/cli.js';
 import type { UsageGroupBy, UsageSummary } from '../usage/ledger.js';
+// ---- data
+import type { HistoryEvent } from '../history/types.js';
+import type { WorkflowEngine } from '../workflow/engine.js';
+import { listWorkflows } from '../workflow/spec.js';
 
 const WEB_DIR = fileURLToPath(new URL('../../web/dashboard/', import.meta.url));
 
@@ -51,6 +55,11 @@ export interface DashboardBackend {
   resumeById?(id: string): Promise<{ ok: boolean; message: string }>;
   /** Usage ledger summary (read-only). */
   usageSummary?(q: { since?: number; until?: number; by: UsageGroupBy }): UsageSummary;
+  // ---- data (read-only API routes; UI can live in its own tab file)
+  /** Workflows (src/workflow/): definitions and runs. */
+  workflows?: { dir: string; engine: WorkflowEngine };
+  /** Full-text history search (local store). */
+  historySearch?(q: { query?: string; chatId?: number; bot?: string; limit?: number }): Promise<HistoryEvent[]>;
 }
 
 const USAGE_GROUPS: UsageGroupBy[] = ['day', 'agent', 'chat', 'session', 'model'];
@@ -252,6 +261,32 @@ export class Dashboard {
       if (p === '/api/agents') return this.json(res, 200, { agents: this.agents() });
       if (p === '/api/config') return this.json(res, 200, { config: redact(this.cfg), dashboard: this.publicSettings() });
       if (p === '/api/usage') return this.usage(res, url);
+      // ---- data: workflows and history search (GET only)
+      if (p === '/api/workflows') {
+        const wf = this.backend.workflows;
+        return wf ? this.json(res, 200, { dir: wf.dir, workflows: listWorkflows(wf.dir), runs: wf.engine.list(undefined, 50) }) : this.json(res, 404, { error: 'workflows unavailable' });
+      }
+      const wfRun = /^\/api\/workflows\/runs\/([0-9a-f]{4,8})$/.exec(p);
+      if (wfRun) {
+        const wf = this.backend.workflows;
+        try {
+          return wf ? this.json(res, 200, { run: wf.engine.get(wfRun[1]) }) : this.json(res, 404, { error: 'workflows unavailable' });
+        } catch (e: any) {
+          return this.json(res, 404, { error: e?.message || 'not found' });
+        }
+      }
+      if (p === '/api/history/search') {
+        if (!this.backend.historySearch) return this.json(res, 404, { error: 'history unavailable' });
+        const q = url.searchParams.get('q')?.slice(0, 500) || undefined;
+        const chat = url.searchParams.get('chat');
+        const chatId = chat ? Number(chat) : undefined;
+        if (!q && chatId === undefined) return this.json(res, 400, { error: 'q or chat is required' });
+        if (chatId !== undefined && !Number.isSafeInteger(chatId)) return this.json(res, 400, { error: 'bad chat' });
+        const bot = url.searchParams.get('bot') || undefined;
+        if (bot !== undefined && !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(bot)) return this.json(res, 400, { error: 'bad bot' });
+        const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+        return this.json(res, 200, { events: await this.backend.historySearch({ query: q, chatId, bot, limit }) });
+      }
       if (p === '/api/logs') {
         const n = Math.min(1000, Math.max(1, Number(url.searchParams.get('n')) || 200));
         return this.json(res, 200, { lines: recentLogs(n) });

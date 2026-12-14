@@ -11,12 +11,15 @@ export interface HistoryArgs {
   since?: number;
   until?: number;
   query?: string;
+  replyTo?: number;
   json: boolean;
 }
 
 export const HISTORY_USAGE =
-  'tgmux history [--scope session|topic|chat] [--limit N] [--since T] [--until T] [--query text] [--json]\n' +
-  '  T: ISO time (2026-12-14T09:00) or relative (30m, 2h, 7d)';
+  'tgmux history [--scope session|topic|chat] [--limit N] [--since T] [--until T] [--query text] [--reply-to MSG_ID] [--json]\n' +
+  '  T: ISO time (2026-12-14T09:00) or relative (30m, 2h, 7d)\n' +
+  '  --query: full-text search; every word must occur (case-insensitive, CJK ok), "quoted phrase" stays together\n' +
+  '  --reply-to: only messages that quote/reply to that message id';
 
 /** ISO date/time or a relative duration ago ("90s", "30m", "2h", "7d"). */
 export function parseTime(s: string, now = Date.now()): number {
@@ -68,6 +71,12 @@ export function parseHistoryArgs(argv: string[], now = Date.now()): HistoryArgs 
       case '-q':
         a.query = val();
         break;
+      case '--reply-to': {
+        const n = Number(val());
+        if (!Number.isSafeInteger(n) || n <= 0) throw new Error('--reply-to must be a message id');
+        a.replyTo = n;
+        break;
+      }
       case '--json':
         a.json = true;
         break;
@@ -80,7 +89,7 @@ export function parseHistoryArgs(argv: string[], now = Date.now()): HistoryArgs 
 
 /** Build the query for a session. The chat/topic always come from the session record, never from the caller. */
 export function scopedQuery(rec: SessionRec, bot: string | undefined, a: Omit<HistoryArgs, 'json'>): HistoryQuery {
-  const q: HistoryQuery = { bot, chatId: rec.target.chatId, since: a.since, until: a.until, query: a.query, limit: a.limit };
+  const q: HistoryQuery = { bot, chatId: rec.target.chatId, since: a.since, until: a.until, query: a.query, limit: a.limit, ...(a.replyTo ? { replyTo: a.replyTo } : {}) };
   if (a.scope === 'topic' || a.scope === 'session') q.threadId = rec.target.threadId ?? 0;
   if (a.scope === 'session') q.sessionId = rec.id;
   return q;
@@ -96,6 +105,7 @@ export interface HistoryIpcReq {
   since?: number;
   until?: number;
   query?: string;
+  replyTo?: number;
 }
 
 /** Daemon side of `tgmux history`: authenticate the session, then read only its own chat/topic. */
@@ -121,6 +131,7 @@ export async function handleHistoryIpc(
     since: num(req.since),
     until: num(req.until),
     query: typeof req.query === 'string' ? req.query.slice(0, 500) : undefined,
+    replyTo: Number.isSafeInteger(req.replyTo) && req.replyTo! > 0 ? req.replyTo : undefined,
   });
   audit('history.read', { session: rec.id, scope, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0 });
   return deps.history.query(q);
@@ -138,8 +149,11 @@ export function formatEvents(events: HistoryEvent[]): string {
     .map((e) => {
       const who = e.direction === 'out' ? 'bot' : e.sender.name || (e.sender.username ? '@' + e.sender.username : `user ${e.sender.id ?? '?'}`);
       const att = e.attachments?.length ? `\n  [附件] ${e.attachments.join(', ')}` : '';
+      const quote = e.replyTo
+        ? `\n  ↪ 回覆 msg ${e.replyTo.messageId}${e.replyTo.from ? `（${e.replyTo.from}）` : ''}${e.replyTo.text ? `：${e.replyTo.text.replace(/\s+/g, ' ').slice(0, 120)}` : ''}${e.replyTo.attachments?.length ? ` [附件 ${e.replyTo.attachments.length} 個]` : ''}`
+        : '';
       const topic = e.threadId ? ` #${e.threadId}` : '';
-      return `[${fmtTime(e.ts)}${topic}] ${who}${e.messageId ? ` (msg ${e.messageId})` : ''}: ${e.text}${att}`;
+      return `[${fmtTime(e.ts)}${topic}] ${who}${e.messageId ? ` (msg ${e.messageId})` : ''}: ${e.text}${quote}${att}`;
     })
     .join('\n');
 }

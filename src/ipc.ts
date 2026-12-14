@@ -3,6 +3,7 @@ import net from 'node:net';
 import { warn } from './log.js';
 import type { AskRequest } from './runners/types.js';
 import type { ScheduleIpcReq } from './schedule/commands.js';
+import type { WorkflowIpcReq } from './workflow/commands.js';
 
 /** Session credentials: the long-lived secret, plus the per-turn token when the client has one (src/turn-cred.ts). */
 export interface SessionCred {
@@ -15,13 +16,15 @@ export type IpcRequest =
   /** `dm`: a Telegram user id (the session's caller or an admin) instead of the session's chat. */
   | ({ op: 'send'; text?: string; files?: string[]; dm?: number | 'caller' } & SessionCred)
   | ({ op: 'hook'; event: string; payload: Record<string, unknown> } & SessionCred)
-  | ({ op: 'history'; scope?: 'session' | 'topic' | 'chat'; limit?: number; since?: number; until?: number; query?: string } & SessionCred)
+  | ({ op: 'history'; scope?: 'session' | 'topic' | 'chat'; limit?: number; since?: number; until?: number; query?: string; replyTo?: number } & SessionCred)
   | ({ op: 'ask'; agent?: string; questions: AskRequest['questions']; timeoutMs?: number } & SessionCred)
   | { op: 'status' }
   // ---- automation / multi-bot
   | (ScheduleIpcReq & { turn?: string })
-  | ({ op: 'bots' } & SessionCred)
-  | ({ op: 'handoff'; bot: string; text: string } & SessionCred);
+  | ({ op: 'bots'; remote?: boolean } & SessionCred)
+  | ({ op: 'handoff'; bot: string; text: string } & SessionCred)
+  // ---- workflows (src/workflow/)
+  | (WorkflowIpcReq & { turn?: string });
 
 export type IpcHandler = (req: IpcRequest) => Promise<unknown>;
 

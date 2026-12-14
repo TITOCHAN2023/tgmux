@@ -65,6 +65,9 @@ export interface BotConfig {
    * never need it: their handoffs are delivered in-process.
    */
   allowedBots?: number[];
+  /** Self-reported capability tags and a one-line description (`tgmux bots`, hub roster). */
+  capabilities?: string[];
+  description?: string;
   // ---- /g group creation (src/group/)
   /** Defaults for /g from this bot: agents, autoStart, dir, backend, privateReplyMode. */
   groupCreation?: GroupCreationDefaults;
@@ -89,7 +92,14 @@ export interface Config {
   /** Extra args appended to every claude launch. */
   extraArgs: string[];
   /** Optional central context hub; without it history is stored locally. */
-  hub?: { url: string; tokenFile?: string };
+  hub?: {
+    url: string;
+    tokenFile?: string;
+    /** Machine label in the hub's bot roster (default: the host name). */
+    machineName?: string;
+    /** Register this daemon's bots at the hub and list other machines' bots (default true). */
+    roster?: boolean;
+  };
   /** Message history (local JSONL; also pushed to the hub when `hub` is set). */
   history?: { enabled?: boolean; retentionDays?: number; maxPerChat?: number; /** Tag records with this machine's hostname (sent to the hub). Default off. */ recordHost?: boolean };
   /** Management web + web terminal. Defaults: enabled, 127.0.0.1:7895 (see src/dashboard/settings.ts). */
@@ -106,6 +116,10 @@ export interface Config {
   timezone?: string;
   /** Holiday list for `tgmux schedule --workdays` (format: src/schedule/calendar.ts). Default $TGMUX_HOME/work-calendar.json. */
   workCalendar?: string;
+  /** Schedule permission tiers (src/schedule/commands.ts SchedulePolicy). */
+  schedule?: { permissions?: { create?: 'allowed' | 'admins'; manage?: 'allowed' | 'creator' | 'admins'; claim?: 'allowed' | 'admins' } };
+  /** Workflows (src/workflow/): JSON definitions in `dir` (default $TGMUX_HOME/workflows). */
+  workflows?: { enabled?: boolean; dir?: string; maxConcurrent?: number };
   /** Group context sharing: an addressed bot first sees what it missed in the group (src/group-context.ts). Default on. */
   groupContext?: { enabled?: boolean; maxMessages?: number; maxChars?: number };
   /**

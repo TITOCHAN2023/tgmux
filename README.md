@@ -27,7 +27,9 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 - 用量帳本：每回合的 token 用量寫進 `~/.tgmux/usage/`，回覆結尾顯示輸入／輸出 token 與上下文用量，`/usage`、`tgmux usage`、後台「用量」頁可查
 - 定時任務：`/schedule` 和 `tgmux schedule`（cron、`every 2h`、`30m`、`每天9:00`、`--until-done` 跟進）；工作日曆、Bash 前置條件、每次開新話題、按任務指定 agent／模型、連續失敗通知、執行紀錄；訊息觸發（群裡的訊息或其他 bot 的訊息觸發任務）；後台可新增、編輯、預覽
 - `/g`：一個需求一個專屬空間（新話題，或選用用你自己的帳號建真群組），整個空間是一個會話；`--start` 直接開工、`--agents` 帶上其他 bot、`--dir`／`--branch` 綁目錄和 git worktree、自動起標題；`/t`、`/tw`、私聊 `/reply-mode`
-- 一個 daemon 跑多個 bot，同一個群裡分工；`tgmux bots`、`tgmux handoff` 讓 bot 互相交接；群上下文共享（被叫到的 bot 先補看錯過的群組訊息）、`/introduce` 自我介紹
+- 一個 daemon 跑多個 bot，同一個群裡分工；`tgmux bots`、`tgmux handoff` 讓 bot 互相交接；群上下文共享（被叫到的 bot 先補看錯過的群組訊息，每個群可用 `/context-sharing` 開關）、`/introduce` 自我介紹；接了 hub 時 `tgmux bots` 也列出其他機器上的 bot
+- Workflow：用 JSON 定義多步驟流程（依序把 prompt 交給不同 bot／agent、等回合結束、把輸出傳給下一步、條件跳過或中止），`/workflow run <名稱>`、`tgmux workflow run`
+- 訊息紀錄全文搜尋（`tgmux history --query`、hub `/v1/search`，中文兩個字也找得到）；回覆（引用）一則訊息再叫 bot，bot 會看到被引用的內容和附件
 
 ## 安裝
 
@@ -154,7 +156,9 @@ tgmux service uninstall
 | `/display screenshot\|hidden` | 這個會話的即時截圖開關（會保存）：開啟時，回合執行中會持續更新同一張截圖 |
 | `/usage` | 目前會話、這個聊天今天和近 7 天的 token 用量 |
 | `/schedule …` | 定時任務：`/schedule 每天9:00 內容` 新增（可加 `新話題`、`靜默`、`--workdays`、`--if '…'` 等選項），`/schedule list`、`/schedule runs <id>`、`/schedule update <id> --…`、`/schedule remove\|pause\|resume\|run <id>` 管理 |
-| `/bots` | 列出這個 daemon 的 bot 和它們在不在這個聊天室 |
+| `/bots` | 列出這個 daemon 的 bot 和它們在不在這個聊天室；接了 hub 時也列出其他機器的 bot |
+| `/workflow …` | `/workflow list`、`/workflow run <名稱> [參數=值 …] [輸入文字]`、`/workflow status`、`/workflow runs`、`/workflow cancel <runId>`，見下方「Workflow」 |
+| `/context-sharing on\|off\|default` | 這個群組的群上下文共享開關（覆蓋全域設定）；不帶參數顯示目前狀態 |
 | `/g [名稱] [選項]`（`/group`） | 一個需求一個專屬空間（新話題或真群組），見下方「一個需求一個空間」 |
 | `/t [標題]`、`/tw [標題]` | 在這個 Forum 群組開新話題和新會話；`/tw` 先建 git worktree |
 | `/reply-mode chat\|topic\|group` | 私聊裡每則新訊息怎麼開會話 |
@@ -163,6 +167,8 @@ tgmux service uninstall
 | `/introduce` | bot 自我介紹：用哪個 agent、能做什麼、怎麼叫它、同一個 daemon 的其他 bot；隱私模式開著時會提醒 |
 
 其他以 `/` 開頭的訊息會原樣交給 Claude。
+
+**引用訊息**：回覆（引用）一則訊息再叫 bot 時，prompt 前面會加上「使用者引用了訊息 #N（誰）：「內容」」；被引用的訊息有圖片或檔案時也會一起下載，路徑交給 agent（每則最多 20 MB，和一般附件相同）。Forum 話題裡自動帶的「話題開頭」不算引用。
 
 ### 管理者指令（`/admin`）
 
@@ -359,7 +365,12 @@ tgmux schedule add "every 30m" "看部署結果" --if 'test -f deploy.done' --if
 tgmux schedule add "每天17:30" "產生今天的討論摘要" --new-topic    # 每次開一個新話題
 tgmux schedule add "every 30m" "檢查服務，異常才報" --silent --agent codex --model gpt-5-mini
 tgmux schedule add "every 1h" "巡檢" --notify-failures 3          # 連續失敗 3 次通知建立者（預設 3，0 = 不通知）
-tgmux schedule update <id> --no-workdays --no-if --no-new-topic --no-agent --no-model
+tgmux schedule add "每天9:00" "整理日報" --task-topic --reasoning-effort high   # 固定一個話題、思考強度 high
+tgmux schedule add "0 18 * * 1-5" "今天的待辦" --dm --run-as 123456789          # 私訊給執行身分
+tgmux schedule add "every 1h" "巡檢" --chats '-100123,-100456/7'                 # 同時送到其他聊天室
+tgmux schedule add "every 30m" "看磁碟" --if 'df -h / >&3; test -f /srv/ready'   # FD 3 的輸出附在 prompt 後面
+tgmux schedule claim <id>                                       # 認領任務，之後以你的身分執行
+tgmux schedule update <id> --no-workdays --no-if --no-new-topic --no-agent --no-model --no-task-topic --no-dm --no-chats --no-run-as
 tgmux schedule runs <id>                                         # 最近的執行紀錄
 tgmux schedule preview "0 9 * * *" --workdays                    # 接下來 5 次
 ```
@@ -403,6 +414,16 @@ tgmux schedule preview "0 9 * * *" --workdays                    # 接下來 5 �
 - **每次開新話題**（`--new-topic`，或 `/schedule … 新話題 …`）：每次執行都用 `createForumTopic` 開一個新話題（名稱是任務名稱或 prompt 開頭加日期時間），在新話題的新會話裡跑。聊天室不是 Forum 群組、或 bot 沒有「管理話題」權限時，退回任務原本的位置執行，執行紀錄會註明。
 - **指定 agent／模型**（`--agent <id>`、`--model <名稱>`）：只影響這個任務自己開出來的新會話（`--new-topic` 每次都是新會話，所以每次都生效）；目標位置已經有會話時沿用它原本的 agent 和模型，執行紀錄會註明。Claude 系列用 `--model` 參數，其他 CLI 用 agent 的 `options.model`。
 - **連續失敗通知**（`--notify-failures N`，預設 3）：連續失敗 N 次時通知建立者一次（私訊；對方沒私訊過 bot 時改在任務的聊天室 @ 他），成功一次後重新計算。失敗包括：送不出去、回合以錯誤結束、前置條件逾時、日曆檔壞掉。
+- **執行身分**：任務以「認領者 → `--run-as <user id>` → 建立者」中第一個有效的人的身分執行：他就是這些回合的發起人（`tgmux send --dm caller` 私訊他、用量記在他名下）。這個人被移出 `allowedUsers` 後任務照樣執行但沒有身分，並且每天在任務的聊天室提示一次，附「🙋 認領」按鈕；別人按下（或 `/schedule claim <id>`、`tgmux schedule claim <id>`）就成為新的執行身分。`--run-as` 只能在主機終端或後台設定。
+- **權限分級**（config `schedule.permissions`）：`create`（`allowed`｜`admins`，誰能建立）、`manage`（`allowed`｜`creator`｜`admins`，誰能修改、暫停、刪除；預設 `creator`：建立者、認領者和管理者）、`claim`（`allowed`｜`admins`，誰能認領失去身分的任務；身分還有效時要有 manage 權限才能認領）。`admins` 是空的時，所有 `allowedUsers` 都算管理者。會話裡的 `tgmux schedule` 用目前回合發起人的身分判斷；沒有發起人的回合（例如任務自己的回合）只能對 `self` 做 pause／remove／done。
+  ```json
+  "schedule": { "permissions": { "create": "allowed", "manage": "creator", "claim": "allowed" } }
+  ```
+- **任務專屬話題**（`--task-topic`，或 `/schedule … 專屬話題 …`）：第一次執行時開一個話題（名稱是任務名稱），之後每次都在同一個話題、同一個會話裡跑；話題被刪掉時自動重開，執行紀錄會註明。和 `--new-topic`（每次一個新話題）只能選一個。
+- **私訊投遞**（`--dm`，或 `/schedule … 私訊 …`）：每次執行都送到執行身分的私聊（對方要先私訊過 bot）。沒有執行身分時不能設定。
+- **綁定多個聊天室**（`--chats '-100123,-100456/7,42'`，主機終端或後台設定）：同一個任務每次執行時也送到這些聊天室（`chatId[/話題 id]`，最多再綁 4 個，私聊對象必須在 `allowedUsers`），每個位置各自的會話分別執行；部分失敗時執行紀錄寫明哪些失敗，全部失敗才算失敗。`--no-chats` 取消。不能和 `--dm`、`--task-topic` 並用。
+- **前置條件附加資訊（FD 3）**：`--if` 的指令寫到 file descriptor 3 的內容（最多 8000 字）會附在 prompt 後面，標成「前置條件補充資訊（FD 3）」，例如 `--if 'df -h / >&3; test -f ready'`。stdout／stderr 仍然只進執行紀錄。**注意**：FD 3 的內容會直接送給模型，不要寫機敏資料。
+- **思考強度**（`--reasoning-effort low|medium|high|xhigh|max|minimal`，`--no-reasoning-effort` 取消）：和 `--agent`／`--model` 一樣只影響任務新開的會話。Claude 用 `--effort`（不支援 `minimal`），Codex 用 app-server 的 `model_reasoning_effort` 設定（不支援 `xhigh`、`max`）；其他 CLI 不支援，指定了 agent 時會拒絕。
 - **執行紀錄**：每個任務保留最近 50 次（`~/.tgmux/schedule-runs.json`，權限 600）：開始時間、觸發方式（排程、補跑、手動、訊息觸發）、狀態（完成、失敗、跳過、中斷）、耗時（等到 CLI 回合結束；30 分鐘內沒結束記為已送出）、執行位置、說明，以及開始通知訊息的連結（超級群才有 t.me 連結）。`tgmux schedule runs <id>`、`/schedule runs <id>`、後台「紀錄」頁都看得到。
 
 ### 訊息觸發
@@ -410,6 +431,7 @@ tgmux schedule preview "0 9 * * *" --workdays                    # 接下來 5 �
 ```bash
 tgmux schedule add --on-message '部署失敗|deploy failed' "查一下失敗原因，整理給大家" [--from-bot ci] [--max-per-hour 6] [--debounce 30s]
 tgmux schedule add "0 9 * * *" "每日巡檢" --on-message '巡檢一下'     # 定時和訊息觸發可以並用
+tgmux schedule add --on-message '.' "照需求取數" --trigger-include '取數,撈資料' --trigger-exclude '測試' --max-per-day 20
 tgmux schedule update <id> --no-on-message
 ```
 
@@ -422,6 +444,9 @@ tgmux schedule update <id> --no-on-message
 - 不會自己觸發自己：任務所屬 bot 自己發的訊息一律不算。
 - 要有建立者：在 Telegram 建立的任務記錄發訊息的人；在會話裡用 `tgmux schedule` 建立的記錄目前回合的發話人；在主機終端或後台建立時要加 `--creator <Telegram user id>`（必須在這個 bot 的 `allowedUsers` 裡）。建立者之後被移出 `allowedUsers`，觸發就停止。
 - 防洪：`--debounce`（預設 30 秒）內符合的多則訊息合併成一次執行（最多附 5 則）；每個任務每小時最多 `--max-per-hour` 次（預設 6，最多 60），同一個聊天室／話題所有任務合計每小時最多 20 次，超過時在聊天室提示一次；任務還在執行時，新的觸發會等它結束再跑（最多等 10 分鐘）。這些限制也擋住兩個 bot 互相觸發的無限迴圈。
+- **關鍵字過濾**：`--trigger-include '取數,報表'` 要再包含其中一個關鍵字、`--trigger-exclude '測試'` 包含任一個就不觸發（不分大小寫，逗號分隔，各最多 20 個），在正規表示式之後判斷。
+- **每日上限**：`--max-per-day N`（最多 500）：任務 24 小時內最多觸發 N 次，計數存在任務裡，重啟不歸零。
+- **引用的附件**：觸發的訊息是回覆（引用）別的訊息時，資料區會附上被引用訊息的編號、作者、內容；被引用的訊息有檔案時，執行時會下載，路徑一併附上（下載失敗時註明原因）。
 - 不寫時間只寫 `--on-message`，就是只靠訊息觸發的任務；暫停後訊息也不會觸發。一次性任務和 `--until-done` 任務不能設訊息觸發。
 - Telegram 的限制：群組裡的 bot 預設開著隱私模式，只收得到指令、@它 和回覆它的訊息，其他人的一般訊息收不到，也就無法觸發。要比對所有訊息，請在 @BotFather 關掉隱私模式，或把 bot 設為群組管理員（見下方「群上下文共享」）。同一個 daemon 的 bot 發的訊息不受影響，在 daemon 內部直接比對。
 
@@ -566,13 +591,60 @@ MSG
 "groupContext": { "enabled": true, "maxMessages": 20, "maxChars": 4000 }
 ```
 
+- **每個群組各自開關**：`/context-sharing on|off` 只改這個群組（存在 state.json，記稽核），`/context-sharing default` 改回跟全域設定，不帶參數顯示目前狀態。全域 `enabled: false` 時也可以只對某幾個群組打開。
+- **編輯與刪除**：使用者編輯過的訊息，近況裡顯示編輯後的內容（`edited_message` 會更新紀錄）。Telegram Bot API **不會**通知 bot 訊息被刪除，所以刪掉的訊息仍會出現在近況和紀錄裡，這是平台限制，無法做到。
 - 只在群組生效（私聊沒有東西會錯過）；只往回看 7 天；超過 `maxMessages` 則或 `maxChars` 字時保留最新的，並註明省略了幾則。單則訊息最多 600 字。
 - 這段文字會算進模型的輸入 token；不想要時設 `"enabled": false`。訊息紀錄關掉（`history.enabled: false`）時這個功能也不會作用。
 - **Telegram 隱私模式**：bot 在群組裡預設只看得到指令、@它 和回覆它的訊息。要讓它看到所有訊息，在 @BotFather 傳 `/setprivacy` → 選 bot → `Disable`（改完要把 bot 移出群組再加回來才生效），或把 bot 設為群組管理員。`tgmux doctor` 會用 `getMe` 的 `can_read_all_group_messages` 檢查每個 bot，`/introduce` 在群組裡也會提醒。
 
 `/introduce` 讓 bot 在聊天室裡自我介紹：它用哪個 agent、能做什麼、在群組裡怎麼叫它、同一個 daemon 還有哪些 bot（以及在不在這個聊天室）。多個 bot 剛加進同一個群時各傳一次，大家就知道該叫誰。
 
+**其他機器上的 bot（hub 名冊）**：設定了 `hub` 的 daemon 會在啟動後和每 10 分鐘把自己的 bot（名稱、username、預設 agent、`capabilities`、`description`）登記到 hub，`tgmux bots` 和 `/bots` 會多列一段「其他機器」，30 分鐘內沒更新的標成「離線」。只看得到 hub token 範圍（`--bot`）內的 bot；名冊是各 daemon 自己回報的，只用來讓人和 agent 知道有誰可以叫，不是授權依據。`tgmux bots --local` 只列本機。
+
+```jsonc
+"bots": [{ "name": "main", "capabilities": ["review", "ops"], "description": "審 PR、看監控" }],
+"hub": { "url": "https://hub.example.com", "machineName": "build-box", "roster": true }
+```
+
 **跨 daemon 的 bot**：Telegram bot 預設看不到其他 bot 的訊息。Bot API 10.0（2026 年 5 月）起可以在 @BotFather 為 bot 開啟 bot 對 bot 通訊（兩邊都要開）。開啟後，把對方 bot 的 user id 加進自己這個 bot 的 `allowedBots`，對方 @ 你的 bot 或回覆它的訊息就會被當成一般請求處理。同一個 daemon 裡的 bot 不需要這個設定：它們的交接走內部傳遞，彼此經由 Telegram 收到的訊息一律忽略，不會重複處理。
+
+## Workflow
+
+把固定的多步驟流程寫成 JSON 檔，放在 `~/.tgmux/workflows/<名稱>.json`（config `workflows.dir` 可改；只有主機上的人能新增，聊天室和 agent 都改不了定義）：
+
+```json
+{
+  "description": "審查並修正",
+  "params": { "focus": { "default": "安全性", "description": "審查重點" } },
+  "steps": [
+    { "id": "review", "prompt": "審查這次的改動，重點是 {{params.focus}}。{{input}}\n沒問題就只回 LGTM。", "timeout": "20m" },
+    { "id": "stop", "send": "審查結果：LGTM，不用修。", "when": { "step": "review", "contains": "LGTM" } },
+    { "id": "gate", "send": "審查意見：\n{{steps.review.output}}", "abortIf": { "step": "review", "contains": "LGTM" }, "abortMessage": "審查通過，結束" },
+    { "id": "fix", "bot": "codex", "prompt": "照這些意見修：\n{{steps.review.output}}", "effort": "high", "onError": "continue" },
+    { "id": "report", "when": { "step": "fix", "status": "ok" }, "prompt": "總結這次修了什麼：{{steps.fix.output}}" }
+  ]
+}
+```
+
+```text
+/workflow list
+/workflow run review-fix focus=效能 順便看一下 #123
+/workflow status          /workflow runs          /workflow cancel <runId>
+```
+
+```bash
+tgmux workflow validate ~/.tgmux/workflows/review-fix.json   # 不需要 daemon
+tgmux workflow run review-fix --param focus=效能 --input "看 #123"          # 在會話裡：在目前的聊天室／話題跑
+tgmux workflow run review-fix --chat -100123 --thread 7                     # 主機終端要指定位置
+tgmux workflow status [runId] | runs | cancel <runId> | list | show <名稱>
+```
+
+- **步驟**依序執行。`prompt` 步驟把文字送進（同一個聊天室／話題裡）那個 bot 的會話，等回合結束，這個回合最後的回覆就是這一步的輸出；`send` 步驟只發一則訊息。可以指定 `bot`（同一個 daemon 的其他 bot）、`agent`、`model`、`effort`（只影響新開的會話，和定時任務一樣）、`timeout`（預設 30 分鐘，10 秒到 6 小時；逾時會停止那個回合）。
+- **樣板**：`{{input}}`、`{{params.名稱}}`、`{{steps.<id>.output}}`、`{{steps.<id>.status}}`、`{{prev.output}}`、`{{run.id}}`。引用的步驟必須在前面、參數必須在 `params` 宣告，`validate` 會檢查。輸出超過 8000 字時截斷。
+- **條件**：`when`（不成立就跳過）、`abortIf`（成立就中止整個流程，`abortMessage` 是理由）。條件寫法 `{ "step": "<id>", "contains" | "matches" | "equals": "…" }`、`{ "step": "<id>", "status": "ok|error|skipped" }`、`{ "param": "<名稱>", "equals": "…" }`，加 `"not": true` 反過來；沒寫 `step` 時看上一步。`onError: "continue"` 讓失敗（錯誤、被中斷、逾時）的步驟不中止流程。
+- **狀態**：開始時在聊天室發一則狀態訊息，每一步都會更新（✅／❌／⏭／⏳）；結束時另發一則結果。最近 100 次執行存在 `~/.tgmux/workflow-runs.json`（權限 600），含每一步的輸出。管理後台有唯讀 API（`/api/workflows`、`/api/workflows/runs/<id>`）。
+- **限制**：同一個聊天室／話題一次只跑一個 workflow，全部最多 `workflows.maxConcurrent`（預設 3）個。會話正在忙時，步驟會等它閒下來再送。daemon 重啟時進行中的執行記為「中斷」，不會自動接續。`/workflow run` 的發起人就是每一步回合的發起人。
+- **刻意不做的**：沒有平行分支、DAG、迴圈、人工核准節點，也沒有 botmux 那種多群目標編排與進度看板；步驟之間只傳文字輸出。需要更複雜的流程時，讓 agent 自己在一個步驟裡用 `tgmux handoff`／`tgmux schedule` 組合。
 
 ## 架構
 
@@ -619,7 +691,14 @@ tgmux history                          # 目前話題最近 50 則
 tgmux history --scope session          # 只看這個會話期間的訊息
 tgmux history --scope chat --since 2h  # 整個聊天室最近兩小時
 tgmux history --query 部署 --limit 20 --json
+tgmux history --scope chat --query '"build failed" prod'   # 多個詞都要出現；引號內是完整片語
+tgmux history --scope chat --reply-to 1234                  # 回覆（引用）了訊息 1234 的訊息
 ```
+
+- **全文搜尋**：`--query` 依空白拆成多個詞，全部都要出現（不分大小寫、不分順序），`"…"` 是完整片語；比對文字、發話人、附件名稱和被引用訊息的內容。每個聊天室旁邊有一份索引檔 `<聊天室>.fts`（字元 bigram 倒排索引，中文兩個字的詞也能找），增量更新，壞掉或被刪掉會自動重建；它只是快取，候選結果最後都會再用原始紀錄比對一次。
+- **引用**：每筆紀錄會記下它回覆（引用）了哪則訊息（編號、作者、內容片段、附件），`tgmux history` 顯示成「↪ 回覆 msg N」。bot 自己的回覆也記錄它回覆的是哪一則。
+- **編輯**：使用者編輯訊息時，紀錄改成編輯後的內容（同一個 key，較新的版本）。Telegram 不會通知訊息被刪除，所以刪掉的訊息會留在紀錄裡。
+- **為什麼不用 SQLite**：Node 20 沒有內建 SQLite，要用就得每次寫入都叫外部的 `sqlite3`／`python3` 行程，而紀錄是在收訊息的同步路徑上寫的；FTS5 是否編進去也因系統而異，trigram tokenizer 又找不到兩個字的中文詞。所以保留 JSONL（可直接 `grep`、壞一行不影響其他行），另外加一個可丟棄的索引檔。儲存介面 `HistoryBackend` 仍然抽象，之後 Node 22 的 `node:sqlite` 普及時可以加 SQLite 後端。
 
 `--since`／`--until` 接 ISO 時間或 `30m`、`2h`、`7d` 這種相對時間。config.json 可以設定保存期限：
 
@@ -634,6 +713,7 @@ tgmux history --query 部署 --limit 20 --json
 ```bash
 # hub 機器
 tgmux hub serve --port 8787                       # 預設只綁 127.0.0.1
+tgmux hub serve --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem --rate 300
 tgmux hub token create --name laptop              # token 只顯示一次
 tgmux hub token create --name ci --bot 123456 --chat -100123 --read-only
 tgmux hub token list
@@ -648,7 +728,9 @@ tgmux hub token revoke <id>
 
 - daemon 一定會留一份本機紀錄；推送前先寫進本機 spool，hub 連不上時會退避重試，重啟後繼續推，不會掉資料。hub 讀不到時改讀本機。
 - API：`POST /v1/events`（批次、依訊息 key 冪等）、`GET /v1/history`、`GET /v1/search`、`GET /healthz`。認證用 `Authorization: Bearer <token>`，hub 只存 token 的 SHA-256。每個 token 可以限制 bot、聊天室和讀寫權限。
-- hub 本身是純 HTTP。跨機器使用時請在前面加 TLS 反向代理（Caddy、nginx），或走 SSH tunnel／WireGuard，不要把明文埠直接開到網路上。
+- API 另有 `GET /v1/search?q=…`（全文搜尋，同上規則）或 `?reply_to=<訊息編號>`，`GET /v1/history` 也接受 `reply_to`；紀錄裡的 `replyTo` 欄位原樣保存。`GET|POST /v1/bots` 是跨機器 bot 名冊（見「多 bot 協作」）。
+- **TLS**：`tgmux hub serve --tls-cert cert.pem --tls-key key.pem` 直接提供 HTTPS（PEM 檔在啟動時讀取，換憑證要重啟）。也可以照舊在前面加 TLS 反向代理（Caddy、nginx），或走 SSH tunnel／WireGuard；不要把明文埠直接開到網路上。
+- **速率限制**：每個 token 每分鐘最多 `--rate` 次請求（預設 600，`0` 關閉；`--rate-burst` 是可以連續打的次數），搜尋算 5 次；認證失敗的來源 IP 每分鐘最多 30 次。超過時回 `429` 和 `Retry-After` 標頭，daemon 推送時會照它等待，並記進 hub 的稽核日誌（`hub.rate_limited`）。
 
 ## 開發
 

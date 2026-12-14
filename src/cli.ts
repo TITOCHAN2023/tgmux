@@ -20,10 +20,13 @@ import type { Transport } from './transport.js';
 import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots } from './bots.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
 import { escapeHtml } from './render.js';
-import { handleScheduleIpc, telegramSchedule } from './schedule/commands.js';
+import { claimSchedule, handleScheduleIpc, schedulePolicy, telegramSchedule } from './schedule/commands.js';
 import { dashboardSchedules, scheduleTimeZone } from './schedule/index.js';
 import { Scheduler, schedulesFile } from './schedule/scheduler.js';
-import { botsCmd, handoffCmd, scheduleCmd } from './automation-cli.js';
+import { botsCmd, handoffCmd, scheduleCmd, workflowCmd } from './automation-cli.js';
+import { WorkflowEngine } from './workflow/engine.js';
+import { handleWorkflowIpc, telegramWorkflow } from './workflow/commands.js';
+import { contextSharingCommand, effortCheck, rosterSync, workflowsDir } from './data-wiring.js';
 import { calendarFile, WorkCalendars } from './schedule/calendar.js';
 import { makeDeliver } from './schedule/deliver.js';
 import { runPrecondition } from './schedule/precondition.js';
@@ -42,6 +45,8 @@ import { UsageLedger } from './usage/ledger.js';
 import { usageCmd } from './usage/cli.js';
 // ---- /g group creation (src/group/)
 import { groupCmd, makeGroupService } from './group/index.js';
+import type { CommandMeta } from './group/types.js';
+import { adminsFor } from './admin.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -68,7 +73,9 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
                              (inside a session) read earlier messages of this chat/topic
   tgmux schedule add|list|update|remove|pause|resume|run|done ...
                              scheduled prompts (cron, every 2h, 30m, 每天9:00; --until-done); tgmux schedule --help
-  tgmux bots                 (inside a session) list the bots of this daemon and whether they are in this chat
+  tgmux bots [--local]       (inside a session) list the bots of this daemon (and, with a hub, of other machines)
+  tgmux workflow list|show|run|status|runs|cancel|validate ...
+                             file-defined multi-step workflows ($TGMUX_HOME/workflows/*.json); tgmux workflow --help
   tgmux handoff <bot> [text] (inside a session) hand the next step to another bot in this chat/topic; text may come from stdin
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
@@ -115,6 +122,9 @@ async function main(argv: string[]): Promise<number> {
       return scheduleCmd(rest);
     case 'bots':
       return botsCmd(rest);
+    case 'workflow':
+    case 'workflows':
+      return workflowCmd(rest);
     case 'handoff':
       return handoffCmd(rest);
     case 'hub':
@@ -230,7 +240,9 @@ async function start(consoleMode: boolean): Promise<number> {
   const router = new BotRouter();
   const manager = new Manager(cfg, store, router, BIN_DIR);
   manager.setBotDefaults((name) => specs.find((sp) => sp.name === name) ?? {});
-  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text) => void (await manager.onMessage({ target, text, auto: {} })) });
+  // data: the hub roster (other machines' bots) is filled in below once the history/hub client exists.
+  let remoteBots: (() => Promise<import('./bots.js').RemoteBot[]>) | undefined;
+  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text) => void (await manager.onMessage({ target, text, auto: {} })), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])) });
   const historyBot = (name = specs[0].name) => tokens.get(name)?.split(':')[0] ?? (name === specs[0].name ? 'console' : `console-${name}`);
 
   // Message history: local JSONL, optionally pushed to a central hub. One recorder per bot.
@@ -249,8 +261,10 @@ async function start(consoleMode: boolean): Promise<number> {
     }
     return new ObservingTransport(out, name, observe);
   };
-  const recordInbound = (name: string, m: Omit<Parameters<typeof inboundEvent>[0], 'bot'>) => {
-    history?.record(inboundEvent({ ...m, bot: historyBot(name), sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined }));
+  const recordInbound = (name: string, m: Omit<Parameters<typeof inboundEvent>[0], 'bot'> & { editedAt?: number; fetchQuoted?: () => Promise<string[]> }) => {
+    const { editedAt, fetchQuoted, ...ev } = m;
+    history?.record(inboundEvent({ ...ev, bot: historyBot(name), sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined, ...(editedAt ? { rev: editedAt } : {}) }));
+    if (editedAt) return; // an edit updates the record; it never triggers tasks again
     const f = m.from;
     observe({
       target: m.target,
@@ -258,6 +272,8 @@ async function start(consoleMode: boolean): Promise<number> {
       messageId: m.messageId,
       ts: m.ts,
       from: { id: f?.id, name: [f?.first_name, f?.last_name].filter(Boolean).join(' ') || undefined, username: f?.username, isBot: f?.is_bot },
+      ...(m.replyTo ? { replyTo: m.replyTo } : {}),
+      ...(fetchQuoted ? { fetchQuoted } : {}),
     });
   };
   const allowedFor = (bot: string) => specs.find((sp) => sp.name === bot)?.allowedUsers ?? cfg.allowedUsers;
@@ -275,6 +291,7 @@ async function start(consoleMode: boolean): Promise<number> {
       createTopic: (chatId, name, bot) => router.createTopic(chatId, name, bot),
       onMessage: (m) => manager.onMessage(m),
       noteDelivered: (sid, id) => scheduler.noteDelivered(sid, id),
+      probe: (t) => router.typing(t),
     }),
     precondition: (s) => runPrecondition(s.precondition!.cmd, manager.cwdFor(s.target), s.precondition!.timeoutMs),
     notify: async (s, text) => {
@@ -289,9 +306,13 @@ async function start(consoleMode: boolean): Promise<number> {
     checks: {
       agent: (a) => (cfg.agents[a] ? undefined : `沒有這個 agent：${a}（可用：${Object.keys(cfg.agents).join(', ')}）`),
       bot: (ref) => (botHub.find(ref) || /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(ref) || /^\d{3,}$/.test(ref) ? undefined : `看不懂的 bot：${ref}（用 bot 名稱、@username 或數字 id）`),
-      creator: (t, uid) => (allowedFor(botOf(t)).includes(uid) ? undefined : `建立者 ${uid} 不在 bot「${botOf(t)}」的 allowedUsers 裡`),
+      creator: (t, uid) => (allowedFor(botOf(t)).includes(uid) ? undefined : `使用者 ${uid} 不在 bot「${botOf(t)}」的 allowedUsers 裡`),
+      effort: (agent, e) => effortCheck(cfg, agent, e),
     },
+    // data: the run identity left allowedUsers → a claim button in the task's chat.
+    claimNotice: async (s, text) => void (await router.send(s.target, escapeHtml(text), { buttons: [[{ text: '🔑 認領，以我的身分執行', data: `sch:claim:${s.id}` }]] })),
   });
+  const policy = schedulePolicy(cfg.schedule?.permissions, (bot) => adminsFor(cfg, bot));
   triggers = new MessageTriggers({
     scheduler,
     senderAllowed: (bot, f) => (f.ownBot ? true : f.isBot ? !!f.id && !!specs.find((sp) => sp.name === bot)?.allowedBots?.includes(f.id) : !!f.id && allowedFor(bot).includes(f.id)),
@@ -303,28 +324,51 @@ async function start(consoleMode: boolean): Promise<number> {
       }
       return !!f.isBot && (f.username?.toLowerCase() === r || String(f.id) === r);
     },
-    creatorAllowed: (s) => !!s.createdBy?.userId && allowedFor(botOf(s.target)).includes(s.createdBy.userId),
+    // data: the run identity (claimer / --run-as / creator) must still be allowed.
+    creatorAllowed: (s) => !!scheduler.validIdentity(s).userId,
     notice: async (s, text) => void (await router.send(s.target, escapeHtml(text))),
   });
 
   // Group context sharing (src/group-context.ts): needs the message history.
-  if (history && cfg.groupContext?.enabled !== false) {
+  // data: always built with history, so `/context-sharing on` can enable a chat while the global default is off.
+  if (history) {
     const gc = new GroupContext({
       cfg: cfg.groupContext,
       tz,
       query: (q) => history.query(q),
       bots: () => specs.map((sp) => ({ name: sp.name, historyId: historyBot(sp.name), username: botHub.runtime(sp.name)?.username })),
+      enabledFor: (t) => store.chatSettings(t.chatId, specs[0].name).contextSharing,
     });
     manager.setGroupContext((m) => gc.digest(m), (t) => gc.seen(t));
   }
 
+  // ---- workflows (src/workflow/)
+  const wfDir = workflowsDir(cfg, paths.home);
+  const workflows = new WorkflowEngine({
+    dir: wfDir,
+    runsFile: path.join(paths.home, 'workflow-runs.json'),
+    deliver: async (target, text, o) => (await manager.onMessage({ target, text, ...(o.fromId ? { fromId: o.fromId } : {}), auto: { notice: o.notice, agent: o.agent, model: o.model, effort: o.effort } })) || undefined,
+    send: (t, html) => router.send(t, html),
+    edit: (t, id, html) => router.edit(t, id, html),
+    createTopic: (chatId, name, bot) => router.createTopic(chatId, name, bot),
+    busy: (t) => manager.listSessions().some((v) => v.status === 'busy' && keyOf(v.target) === keyOf(t)),
+    stop: async (t) => void (await manager.command(t, 'stop', '')),
+    hasBot: (b) => specs.some((sp) => sp.name === b),
+    checkAgent: (a) => (cfg.agents[a] ? undefined : `沒有這個 agent：${a}`),
+    maxConcurrent: cfg.workflows?.maxConcurrent,
+  });
+  const workflowsOn = cfg.workflows?.enabled !== false;
+
   // ---- /g group creation (src/group/): one requirement = one topic / group
   const groupSvc = makeGroupService({ cfg, specs, store, manager, router, canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined), tz });
 
-  const commands = {
+  const commands: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>> = {
     ...groupSvc.commands(),
-    schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed }),
-    bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.list(target)))}</pre>`,
+    schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed, policy }),
+    bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.listAll(target)))}</pre>`,
+    ...(workflowsOn ? { workflow: (target: Target, arg: string, userId: number) => telegramWorkflow(target, arg, workflows, wfDir, userId) } : {}),
+    context_sharing: async (target: Target, arg: string, userId: number) =>
+      contextSharingCommand({ target, arg, userId, cfg, store, primaryBot: specs[0].name, historyOn: !!history, botHub }),
     introduce: async (target: Target) => {
       const name = botOf(target);
       const rt = botHub.runtime(name);
@@ -339,7 +383,7 @@ async function start(consoleMode: boolean): Promise<number> {
         agentDescription: cfg.agents[agent]?.description,
         group,
         canReadAll,
-        groupContext: !!history && cfg.groupContext?.enabled !== false,
+        groupContext: !!history && (store.chatSettings(target.chatId, specs[0].name).contextSharing ?? cfg.groupContext?.enabled !== false),
         peers: await botHub.list(target),
       });
     },
@@ -367,7 +411,9 @@ async function start(consoleMode: boolean): Promise<number> {
       const line = at && name !== specs[0].name ? at[2] : input;
       const target: Target = { chatId: 0, bot: name };
       if (!line.startsWith('/btn')) queueMicrotask(() => recordInbound(name, { target, text: line, from: { first_name: 'console' } }));
-      const m = line.match(/^\/([a-z_]+)\s*(.*)$/i);
+      let m = line.match(/^\/([a-z_]+)\s*(.*)$/i);
+      const hy = line.match(/^\/([a-z_]+(?:-[a-z_]+)+)\s*(.*)$/i); // same hyphen alias as tg.ts
+      if (hy && commands[hy[1].toLowerCase().replace(/-/g, '_')]) m = [hy[0], hy[1].replace(/-/g, '_'), hy[2]] as unknown as RegExpMatchArray;
       try {
         if (m && m[1] === 'btn') {
           console.log('toast:', await manager.onButton(m[2].trim()));
@@ -404,6 +450,16 @@ async function start(consoleMode: boolean): Promise<number> {
             onInbound: (m) => recordInbound(sp.name, m),
             bot: { name: sp.name, allowedUsers: sp.allowedUsers, allowedBots: sp.allowedBots, ownIds: () => botHub.ownIds() },
             commands,
+            // data: inline buttons outside the Manager (schedule claim).
+            callbacks: {
+              sch: async (data, userId) => {
+                const m = data.match(/^sch:claim:([0-9a-f]{8})$/);
+                if (!m) return '看不懂的按鈕';
+                const v = claimSchedule(scheduler, m[1], userId, policy);
+                await router.send(v.target, escapeHtml(`🔑 定時任務 ${v.id} 已由 ${userId} 認領，之後以這個身分執行。`)).catch(() => {});
+                return `已認領 ${v.id}`;
+              },
+            },
             onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info)),
             addressed: (t, raw) => groupSvc.addressed(t, raw),
             route: (m) => groupSvc.route(m),
@@ -423,15 +479,27 @@ async function start(consoleMode: boolean): Promise<number> {
   }
   scheduler.start();
   log(`schedules: ${scheduler.all().filter((x) => x.state === 'active').length} active (time zone ${tz})`);
+  // data: cross-machine bot roster through the hub (register + list, cached).
+  const roster = history?.hub && cfg.hub?.roster !== false ? rosterSync({ hub: history.hub, cfg, specs, botHub, historyBot }) : undefined;
+  if (roster) remoteBots = roster.list;
 
   const ipc = serveIpc(paths.sock, async (req) => {
     // Per-turn credentials (src/turn-cred.ts): read ops take the session secret, chat ops need a turn token or the secret in the turn window.
     if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot), auth: (r) => manager.authIpc(r, 'read') });
     if (req.op === 'schedule') {
       const rec = req.session !== undefined ? manager.authIpc(req, 'chat') : undefined;
-      return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? !!cfg.agents[rec.agent]?.sandbox : false }, specs[0].name);
+      return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? !!cfg.agents[rec.agent]?.sandbox : false, policy }, specs[0].name);
     }
-    if (req.op === 'bots') return botHub.list(manager.authIpc(req, 'read').target);
+    if (req.op === 'bots') {
+      const rec = manager.authIpc(req, 'read');
+      return req.remote === false ? botHub.list(rec.target) : botHub.listAll(rec.target);
+    }
+    if (req.op === 'workflow') {
+      if (!workflowsOn) throw new Error('workflows are disabled in config (workflows.enabled = false)');
+      const readOnly = req.action === 'list' || req.action === 'show' || req.action === 'status' || req.action === 'runs';
+      const rec = req.session !== undefined ? manager.authIpc(req as any, readOnly ? 'read' : 'chat') : undefined;
+      return handleWorkflowIpc(req, workflows, wfDir, { rec, userId: rec ? manager.callerOf(rec.id) : undefined }, specs[0].name);
+    }
     if (req.op === 'handoff') return botHub.handoff(manager.authIpc(req, 'chat'), String(req.bot ?? ''), String(req.text ?? ''));
     return manager.onIpc(req);
   });
@@ -441,6 +509,9 @@ async function start(consoleMode: boolean): Promise<number> {
     cfg,
     Object.assign(manager, {
       schedules: dashboardSchedules(scheduler, { bots: specs.map((sp) => sp.name), agents: Object.keys(cfg.agents), primaryBot: specs[0].name }),
+      // data: read-only workflow and history-search API routes
+      workflows: { dir: wfDir, engine: workflows },
+      ...(history ? { historySearch: (q: { query?: string; chatId?: number; bot?: string; limit?: number }) => history.local.query({ ...q, bot: q.bot ? historyBot(q.bot) : undefined }) } : {}),
     }),
   );
   if (dashboard) manager.setTermLinker((id) => dashboard.termLink(id, 'write'));
@@ -454,6 +525,8 @@ async function start(consoleMode: boolean): Promise<number> {
     await dashboard?.close().catch(() => {});
     scheduler.stop();
     triggers?.stop();
+    workflows.stop();
+    roster?.stop();
     await stop().catch((e) => warn('shutdown', e?.message));
     for (const r of recorders) r.flush();
     await history?.close().catch((e) => warn('history close', e?.message));

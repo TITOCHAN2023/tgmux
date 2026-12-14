@@ -29,12 +29,15 @@ export async function historyCmd(args: string[]): Promise<number> {
     since: a.since,
     until: a.until,
     query: a.query,
+    replyTo: a.replyTo,
   });
   console.log(a.json ? JSON.stringify(events, null, 2) : formatEvents(events));
   return 0;
 }
 
 const HUB_USAGE = `tgmux hub serve [--port 8787] [--host 127.0.0.1] [--data DIR] [--retention-days N] [--max-per-chat N]
+                [--tls-cert cert.pem --tls-key key.pem]     serve HTTPS directly (PEM files, read at start)
+                [--rate N] [--rate-burst N]                 requests per minute per token (default 600; 0 = off) → 429 + Retry-After
 tgmux hub token create --name NAME [--bot ID]... [--chat ID]... [--read-only | --write-only] [--data DIR]
 tgmux hub token list [--data DIR]
 tgmux hub token revoke <id> [--data DIR]`;
@@ -60,7 +63,21 @@ export async function hubCmd(args: string[]): Promise<number> {
     const port = Number(opt(args, '--port') ?? 8787);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('bad --port');
     const num = (k: string) => (opt(args, k) !== undefined ? Number(opt(args, k)) : undefined);
-    const server = await serveHub({ dir, port, host: opt(args, '--host'), retentionDays: num('--retention-days'), maxPerChat: num('--max-per-chat') });
+    const cert = opt(args, '--tls-cert');
+    const key = opt(args, '--tls-key');
+    if (!!cert !== !!key) throw new Error('--tls-cert and --tls-key go together');
+    const rate = num('--rate');
+    if (rate !== undefined && !(Number.isFinite(rate) && rate >= 0)) throw new Error('bad --rate');
+    const server = await serveHub({
+      dir,
+      port,
+      host: opt(args, '--host'),
+      retentionDays: num('--retention-days'),
+      maxPerChat: num('--max-per-chat'),
+      ...(cert && key ? { tls: { cert: path.resolve(cert), key: path.resolve(key) } } : {}),
+      ...(rate !== undefined ? { ratePerMinute: rate } : {}),
+      ...(num('--rate-burst') !== undefined ? { rateBurst: num('--rate-burst') } : {}),
+    });
     const stop = () => server.close(() => process.exit(0));
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);

@@ -14,6 +14,7 @@ import { handlePairMessage, PairLimiter } from './pairing.js';
 import { escapeHtml } from './render.js';
 import { isRichUnsupported, richState } from './rich.js';
 import type { Target } from './store.js';
+import type { ReplyRef } from './history/types.js';
 import type { PhotoOpts, SendOpts, Transport } from './transport.js';
 import type { CommandMeta, RouteMessage } from './group/types.js';
 
@@ -186,7 +187,16 @@ export interface TelegramHooks {
     text: string;
     attachments?: string[];
     ts: number;
+    // ---- data (src/history, src/schedule/triggers.ts)
+    /** The quoted message (reply_to), if any. */
+    replyTo?: ReplyRef;
+    /** Downloads the quoted message's files (lazy: only message triggers that fire call it). */
+    fetchQuoted?: () => Promise<string[]>;
+    /** Set for edited_message updates: a newer revision of an already recorded message. */
+    editedAt?: number;
   }) => void;
+  /** Inline-button callbacks by data prefix (`<prefix>:...`), e.g. schedule claim; return the toast text. */
+  callbacks?: Record<string, (data: string, userId: number) => Promise<string>>;
   // ---- multi-bot / automation (src/bots.ts, src/schedule/)
   /** Which configured bot this is; its allowedUsers override the global list. */
   bot?: { name: string; allowedUsers?: number[]; allowedBots?: number[]; ownIds?: () => Set<number> };
@@ -211,6 +221,26 @@ export interface TelegramHooks {
   }) => void;
   /** false: the caller restores and shuts down the shared Manager itself (several bots). */
   lifecycle?: boolean;
+}
+
+/**
+ * The message this one quotes. In forum topics every message implicitly "replies" to the
+ * topic's service message; that is not a quote.
+ */
+export function quotedRef(msg: NonNullable<Context['message']>): ReplyRef | undefined {
+  const r = msg.reply_to_message;
+  if (!r || r.forum_topic_created || (msg.is_topic_message && r.message_id === msg.message_thread_id)) return undefined;
+  const text = (msg.quote?.text ?? r.text ?? r.caption ?? '').slice(0, 500);
+  const from = r.from ? [r.from.first_name, r.from.last_name].filter(Boolean).join(' ') || (r.from.username ? `@${r.from.username}` : String(r.from.id)) : undefined;
+  const files = fileRefs(r as NonNullable<Context['message']>);
+  return { messageId: r.message_id, ...(text ? { text } : {}), ...(from ? { from } : {}), ...(files.length ? { attachments: files } : {}) };
+}
+
+/** One line in front of the prompt: which message the user quoted. */
+export function quotePrefix(r: ReplyRef, ownMessage: boolean): string {
+  const excerpt = r.text ? `：「${r.text.replace(/\s+/g, ' ').slice(0, ownMessage ? 120 : 300)}${r.text.length > (ownMessage ? 120 : 300) ? '…' : ''}」` : '';
+  const files = r.attachments?.length ? '（引用的附件已一併下載）' : '';
+  return `[使用者引用了訊息 #${r.messageId}${ownMessage ? '（你先前的回覆）' : r.from ? `（${r.from}）` : ''}${excerpt}${files}]`;
 }
 
 /** /g: what command hooks get to know about the message (src/group/types.ts). */
@@ -303,6 +333,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   bot.on('callback_query:data', async (ctx) => {
     if (!allowed.has(ctx.from.id)) return ctx.answerCallbackQuery({ text: '未授權' });
     const data = ctx.callbackQuery.data;
+    const cb = hooks.callbacks?.[data.split(':')[0]];
+    if (cb) return ctx.answerCallbackQuery({ text: (await cb(data, ctx.from.id).catch((e) => `錯誤：${e?.message || e}`)).slice(0, 190) });
     // display: 🖥 runs the /term flow (the writable link only ever goes to a private chat).
     if (data.startsWith('term:')) {
       const target = manager.sessionTarget(data.slice(5));
@@ -321,9 +353,12 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     // Bots of this daemon hand off in-process; other bots only if listed (Bot API 10.0 bot-to-bot).
     if (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id))) return;
     const raw = msg.text ?? msg.caption ?? '';
+    // ---- data: quoted message (reply_to), recorded and offered to triggers / the prompt
+    const replyTo = quotedRef(msg);
+    const fetchQuoted = replyTo?.attachments?.length ? () => downloadAttachments(bot, token, msg.reply_to_message as any, agent) : undefined;
     const record = (attachments?: string[]) => {
       try {
-        hooks.onInbound?.({ target, messageId: msg.message_id, from: msg.from!, text: raw, attachments, ts: msg.date * 1000 });
+        hooks.onInbound?.({ target, messageId: msg.message_id, from: msg.from!, text: raw, attachments, ts: msg.date * 1000, replyTo, fetchQuoted });
       } catch (e: any) {
         warn('record inbound', e?.message);
       }
@@ -360,7 +395,11 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     }
 
     const text = raw.replace(mentionRe, '').trim();
-    const cmd = text.match(/^\/([a-z_]+)(?:@\w+)?\s*([\s\S]*)$/i);
+    let cmd = text.match(/^\/([a-z_]+)(?:@\w+)?\s*([\s\S]*)$/i);
+    // data: `/context-sharing` style names map to the `context_sharing` hook when one exists
+    // (Telegram command entities stop at "-"); otherwise unchanged (group's `reply` + "-mode").
+    const hy = text.match(/^\/([a-z_]+(?:-[a-z_]+)+)(?:@\w+)?\s*([\s\S]*)$/i);
+    if (hy && hooks.commands?.[hy[1].toLowerCase().replace(/-/g, '_')]) cmd = [hy[0], hy[1].replace(/-/g, '_'), hy[2]] as unknown as RegExpMatchArray;
     if (cmd?.[1].toLowerCase() === 'term') {
       await sendTermLink(bot, tx, manager, target, msg.chat.type === 'private', msg.from.id);
       return;
@@ -386,7 +425,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     if (extra) {
       record(fileRefs(msg));
       const out = await extra(target, cmd![2].trim(), msg.from.id, commandMeta(msg, raw)).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
-      if (out) await tx.send(target, out);
+      if (out) await tx.send(target, out); // '' = the command already posted what it had to say
       return;
     }
     if (cmd) {
@@ -404,7 +443,9 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
     let attachments: string[] = [];
     try {
-      attachments = await downloadAttachments(bot, token, ctx, agent);
+      attachments = await downloadAttachments(bot, token, msg, agent);
+      // data: files of the quoted message come along ("what is in this picture?" as a reply).
+      if (fetchQuoted) attachments.push(...(await fetchQuoted()));
     } catch (e: any) {
       record(fileRefs(msg));
       await tx.send(target, escapeHtml(`附件下載失敗：${e?.message || e}`));
@@ -420,9 +461,24 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       }
     }
     // Do not block the update loop (the stop button must stay responsive while Claude starts).
-    void manager.onMessage({ target, text, messageId: msg.message_id, attachments, fromId: msg.from.id }).catch((e) => warn('onMessage', e?.message || e));
+    const prompt = replyTo && !cmd ? `${quotePrefix(replyTo, msg.reply_to_message?.from?.id === me.id)}\n${text}` : text;
+    void manager.onMessage({ target, text: prompt, messageId: msg.message_id, attachments, fromId: msg.from.id }).catch((e) => warn('onMessage', e?.message || e));
     // After onMessage's synchronous part, so a session created for this message is already active.
     if (!cmd) record(attachments.length ? attachments : undefined);
+  });
+
+  // ---- data: edits replace the recorded text (Telegram sends no update when a message is deleted).
+  bot.on('edited_message', (ctx) => {
+    const msg = ctx.editedMessage;
+    if (!msg.from || !hooks.onInbound) return;
+    if (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id))) return;
+    if (msg.chat.type === 'private' && !allowed.has(msg.from.id)) return;
+    const target: Target = { chatId: msg.chat.id, threadId: msg.is_topic_message ? msg.message_thread_id : undefined, ...(hooks.bot?.name ? { bot: hooks.bot.name } : {}) };
+    try {
+      hooks.onInbound({ target, messageId: msg.message_id, from: msg.from, text: msg.text ?? msg.caption ?? '', attachments: fileRefs(msg as any), ts: msg.date * 1000, replyTo: quotedRef(msg as any), editedAt: (msg.edit_date ?? msg.date) * 1000 });
+    } catch (e: any) {
+      warn('record edit', e?.message);
+    }
   });
 
   bot.catch((err) => warn('telegram handler error', err.error instanceof Error ? err.error.message : err.error));
@@ -452,6 +508,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     ...(hooks.commands?.schedule ? [{ command: 'schedule', description: '定時任務（list / 新增 / 刪除）' }] : []),
     ...(hooks.commands?.bots ? [{ command: 'bots', description: '這個 daemon 的 bot' }] : []),
     ...(hooks.commands?.introduce ? [{ command: 'introduce', description: '自我介紹（agent、能力、怎麼叫我、其他 bot）' }] : []),
+    ...(hooks.commands?.workflow ? [{ command: 'workflow', description: 'Workflow（list / run / status / cancel）' }] : []),
+    ...(hooks.commands?.['context_sharing'] ? [{ command: 'context_sharing', description: '群組近況共享 on / off / status' }] : []),
     ...(hooks.commands?.g
       ? [
           { command: 'g', description: '一個需求一個專屬空間（新話題／新群組）' },
@@ -469,7 +527,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   if (hooks.lifecycle !== false) await manager.restore();
   // Long polling: no public endpoint or webhook needed.
-  void bot.start({ allowed_updates: ['message', 'callback_query'], onStart: () => log('telegram: polling') });
+  void bot.start({ allowed_updates: ['message', 'edited_message', 'callback_query'], onStart: () => log('telegram: polling') });
 
   return async () => {
     accessEvents.off('revoke', onRevoke);
@@ -555,8 +613,7 @@ async function sendTermLink(bot: Bot, tx: Transport, manager: Manager, target: T
   }
 }
 
-async function downloadAttachments(bot: Bot, token: string, ctx: Context, agent?: HttpsProxyAgent<string>): Promise<string[]> {
-  const msg = ctx.message!;
+async function downloadAttachments(bot: Bot, token: string, msg: NonNullable<Context['message']>, agent?: HttpsProxyAgent<string>): Promise<string[]> {
   const files: { id: string; name: string; size?: number }[] = [];
   if (msg.photo?.length) {
     const p = msg.photo[msg.photo.length - 1];

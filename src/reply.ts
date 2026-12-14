@@ -231,6 +231,11 @@ export class ReplyStream {
     };
   }
 
+  /** Plain text of the reply so far (workflows pass it to the next step). */
+  outputText(): string {
+    return this.raw();
+  }
+
   /** Suggestions under a stalled header, naming only the buttons this reply has. */
   private stallHint(): string {
     const o = this.opts;

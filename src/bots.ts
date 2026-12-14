@@ -139,6 +139,25 @@ export interface BotRow {
   defaultAgent?: string;
   /** Present in this chat (true / false / unknown). */
   inChat?: boolean;
+  // ---- data: cross-machine roster (hub)
+  capabilities?: string[];
+  description?: string;
+  /** Registered by another daemon through the hub. */
+  remote?: boolean;
+  machine?: string;
+  online?: boolean;
+}
+
+/** A bot another daemon registered at the hub (src/hub/roster.ts). */
+export interface RemoteBot {
+  id: string;
+  name: string;
+  username?: string;
+  agent?: string;
+  capabilities?: string[];
+  description?: string;
+  machine: string;
+  online: boolean;
 }
 
 export interface HandoffDeps {
@@ -146,6 +165,8 @@ export interface HandoffDeps {
   deliver: (target: Target, text: string) => Promise<void>;
   tx: Transport;
   now?: () => number;
+  /** Bots of other daemons from the hub roster (cached by the caller). */
+  remote?: () => Promise<RemoteBot[]>;
 }
 
 /** Bot registry plus `tgmux bots` / `tgmux handoff`. */
@@ -216,6 +237,38 @@ export class BotHub {
         self: s.name === self,
         defaultAgent: s.defaultAgent,
         inChat: where && b ? (s.name === self ? true : await this.inChat(b, where.chatId)) : undefined,
+        ...(s.capabilities?.length ? { capabilities: s.capabilities } : {}),
+        ...(s.description ? { description: s.description } : {}),
+      });
+    }
+    return rows;
+  }
+
+  /** Local bots plus the hub roster's bots of other machines (never duplicates of our own ids). */
+  async listAll(where?: Target): Promise<BotRow[]> {
+    const rows = await this.list(where);
+    if (!this.deps.remote) return rows;
+    const own = new Set([...this.bots.values()].map((b) => (b.id !== undefined ? String(b.id) : undefined)).filter(Boolean));
+    let remote: RemoteBot[] = [];
+    try {
+      remote = await this.deps.remote();
+    } catch {
+      return rows;
+    }
+    for (const r of remote) {
+      if (own.has(r.id)) continue;
+      rows.push({
+        name: r.name,
+        username: r.username,
+        id: /^\d+$/.test(r.id) ? Number(r.id) : undefined,
+        primary: false,
+        self: false,
+        defaultAgent: r.agent,
+        ...(r.capabilities?.length ? { capabilities: r.capabilities } : {}),
+        ...(r.description ? { description: r.description } : {}),
+        remote: true,
+        machine: r.machine,
+        online: r.online,
       });
     }
     return rows;
@@ -296,10 +349,19 @@ export class LabeledTransport implements Transport {
 
 export function formatBots(rows: BotRow[]): string {
   if (!rows.length) return '沒有 bot';
-  return rows
-    .map((r) => {
-      const tags = [r.self ? '你自己' : '', r.primary ? '主 bot' : '', r.inChat === true ? '在此聊天室' : r.inChat === false ? '不在此聊天室' : ''].filter(Boolean).join('、');
-      return `${r.name}${r.username ? `  @${r.username}` : ''}${r.defaultAgent ? `  agent=${r.defaultAgent}` : ''}${tags ? `  （${tags}）` : ''}`;
-    })
-    .join('\n');
+  const line = (r: BotRow) => {
+    const tags = [r.self ? '你自己' : '', r.primary ? '主 bot' : '', r.inChat === true ? '在此聊天室' : r.inChat === false ? '不在此聊天室' : '', r.remote ? (r.online ? '線上' : '離線') : '']
+      .filter(Boolean)
+      .join('、');
+    const caps = r.capabilities?.length ? `  能力：${r.capabilities.join(', ')}` : '';
+    return `${r.name}${r.username ? `  @${r.username}` : ''}${r.defaultAgent ? `  agent=${r.defaultAgent}` : ''}${caps}${tags ? `  （${tags}）` : ''}`;
+  };
+  const local = rows.filter((r) => !r.remote);
+  const remote = rows.filter((r) => r.remote);
+  const out = local.map(line);
+  if (remote.length) {
+    out.push('', '其他機器（hub 名冊；自報資料，僅供參考。不在同一聊天室時 handoff 不到，請先把它加進來再 @ 它）：');
+    for (const r of remote) out.push(`  [${r.machine}] ${line(r)}`);
+  }
+  return out.join('\n');
 }

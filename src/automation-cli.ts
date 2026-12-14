@@ -5,6 +5,10 @@ import { formatBots, type BotRow } from './bots.js';
 import { callIpc } from './ipc.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
 import { formatResult, parseScheduleArgv, SCHEDULE_USAGE } from './schedule/commands.js';
+import { formatWorkflowResult, parseWorkflowArgv, WORKFLOW_USAGE } from './workflow/commands.js';
+import { parseWorkflowText } from './workflow/spec.js';
+import { loadConfig } from './config.js';
+import { workflowsDir } from './data-wiring.js';
 
 /** Client side of `tgmux schedule|bots|handoff`. Inside a session the call is authenticated with TGMUX_SESSION/TGMUX_SECRET. */
 
@@ -36,7 +40,7 @@ export async function botsCmd(args: string[]): Promise<number> {
     console.error('tgmux bots only works inside a tgmux session (TGMUX_SESSION is not set)');
     return 1;
   }
-  const rows: BotRow[] = await callIpc(paths.sock, { op: 'bots', ...auth });
+  const rows: BotRow[] = await callIpc(paths.sock, { op: 'bots', ...auth, ...(args.includes('--local') ? { remote: false } : {}) });
   console.log(args.includes('--json') ? JSON.stringify(rows, null, 2) : formatBots(rows));
   return 0;
 }
@@ -60,5 +64,40 @@ export async function handoffCmd(args: string[]): Promise<number> {
   }
   const r = await callIpc(paths.sock, { op: 'handoff', ...auth, bot, text }, 120_000);
   console.log(`已交接給 ${r.username ? '@' + r.username : r.bot}`);
+  return 0;
+}
+
+/** `tgmux workflow ...`: inside a session (its own chat) or on the host (needs --chat for run). */
+export async function workflowCmd(args: string[]): Promise<number> {
+  if (!args.length || args.includes('--help') || args.includes('-h')) {
+    console.log(WORKFLOW_USAGE);
+    return args.length ? 0 : 1;
+  }
+  let req: ReturnType<typeof parseWorkflowArgv>;
+  try {
+    req = parseWorkflowArgv(args);
+  } catch (e: any) {
+    console.error(e?.message || e);
+    return 1;
+  }
+  const { json, file, ...rest } = req;
+  if ((rest.action as string) === 'validate') {
+    const f = path.resolve(file!);
+    const name = path.basename(f).replace(/\.json$/, '');
+    try {
+      const def = parseWorkflowText(fs.readFileSync(f, 'utf8'), name);
+      console.log(`OK：${name}，${def.steps.length} 個步驟（${def.steps.map((s) => s.id).join(' → ')}）`);
+      return 0;
+    } catch (e: any) {
+      console.error(`${f}：${e?.message || e}`);
+      return 1;
+    }
+  }
+  const res = await callIpc(paths.sock, { op: 'workflow', ...sessionAuth(), ...rest }, 120_000);
+  let dir = '$TGMUX_HOME/workflows';
+  try {
+    dir = workflowsDir(loadConfig(), paths.home);
+  } catch {}
+  console.log(json ? JSON.stringify(res, null, 2) : formatWorkflowResult(rest.action, res, dir));
   return 0;
 }

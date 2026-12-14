@@ -10,12 +10,17 @@ import { scrubEnv } from '../env.js';
  * - with the daemon's environment minus TGMUX_* / BOTMUX_* (no bot token, no session secret),
  * - in its own process group, killed on timeout,
  * - outside any agent sandbox: it is host code, so it is refused for sandboxed agents.
+ *
+ * Whatever it writes to file descriptor 3 (`echo "…" >&3`) is appended to the prompt of
+ * that run (botmux parity); stdout/stderr only go to the run history.
  */
 
 export const DEFAULT_IF_TIMEOUT_MS = 30_000;
 export const MAX_IF_TIMEOUT_MS = 10 * 60_000;
 export const MAX_IF_LENGTH = 2000;
 const MAX_OUTPUT = 4096;
+/** Max FD 3 text appended to the prompt. */
+export const MAX_FD3 = 8000;
 
 export interface PreconditionResult {
   /** true = exit code 0: fire. */
@@ -26,6 +31,8 @@ export interface PreconditionResult {
   error?: string;
   /** First bytes of stdout+stderr, for the run history. */
   output: string;
+  /** What the command wrote to FD 3 (appended to the prompt when it passes). */
+  extra?: string;
   durationMs: number;
 }
 
@@ -45,13 +52,19 @@ export function runPrecondition(cmd: string, cwd: string, timeoutMs = DEFAULT_IF
       return;
     }
     let out = '';
+    let fd3 = '';
     let timedOut = false;
-    const child = spawn('bash', ['-c', cmd], { cwd, env: scrubEnv(process.env), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const child = spawn('bash', ['-c', cmd], { cwd, env: scrubEnv(process.env), stdio: ['ignore', 'pipe', 'pipe', 'pipe'], detached: true });
     const collect = (b: Buffer) => {
       if (out.length < MAX_OUTPUT) out += b.toString('utf8').slice(0, MAX_OUTPUT - out.length);
     };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
+    child.stdout!.on('data', collect);
+    child.stderr!.on('data', collect);
+    const extra = child.stdio[3] as NodeJS.ReadableStream | null;
+    extra?.on('data', (b: Buffer) => {
+      if (fd3.length < MAX_FD3) fd3 += b.toString('utf8').slice(0, MAX_FD3 - fd3.length);
+    });
+    extra?.on('error', () => {});
     const kill = () => {
       try {
         process.kill(-child.pid!, 'SIGKILL');
@@ -71,7 +84,7 @@ export function runPrecondition(cmd: string, cwd: string, timeoutMs = DEFAULT_IF
       clearTimeout(timer);
       // Background children of the command must not outlive it.
       if (!timedOut) kill();
-      resolve({ pass: !timedOut && code === 0, code, timedOut, output: out.trim(), durationMs: Date.now() - t0 });
+      resolve({ pass: !timedOut && code === 0, code, timedOut, output: out.trim(), durationMs: Date.now() - t0, ...(fd3.trim() ? { extra: fd3 } : {}) });
     });
   });
 }

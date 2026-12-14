@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { warn } from '../log.js';
 import { appendPrivate, readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
+import type { RosterBot } from '../hub/roster.js';
 import type { HistoryEvent, HistoryQuery } from './types.js';
 
 const BATCH = 200;
@@ -22,6 +23,8 @@ export class HubError extends Error {
   constructor(
     msg: string,
     readonly status?: number,
+    /** Seconds from a 429's Retry-After header. */
+    readonly retryAfter?: number,
   ) {
     super(msg);
   }
@@ -68,7 +71,10 @@ export class HubClient {
     } catch {
       data = { error: text.slice(0, 200) };
     }
-    if (!res.ok) throw new HubError(`hub ${method} ${p}: HTTP ${res.status} ${data?.error ?? ''}`.trim(), res.status);
+    if (!res.ok) {
+      const ra = Number(res.headers.get('retry-after'));
+      throw new HubError(`hub ${method} ${p}: HTTP ${res.status} ${data?.error ?? ''}`.trim(), res.status, Number.isFinite(ra) && ra > 0 ? ra : undefined);
+    }
     return data;
   }
 
@@ -117,6 +123,8 @@ export class HubClient {
       } else {
         warn('hub push failed, will retry:', e?.message);
       }
+      // 429: wait at least as long as the hub asked.
+      if (e instanceof HubError && e.retryAfter) this.backoff = Math.max(this.backoff, Math.min(e.retryAfter * 1000, this.o.maxRetryMs ?? 5 * 60_000));
       this.scheduleRetry();
     } finally {
       if (sent) this.dropSent(sent);
@@ -143,11 +151,32 @@ export class HubClient {
 
   async query(q: HistoryQuery): Promise<HistoryEvent[]> {
     const p = new URLSearchParams();
-    for (const [k, v] of Object.entries({ bot: q.bot, chat: q.chatId, thread: q.threadId, session: q.sessionId, since: q.since, until: q.until, q: q.query, limit: q.limit })) {
+    for (const [k, v] of Object.entries({ bot: q.bot, chat: q.chatId, thread: q.threadId, session: q.sessionId, since: q.since, until: q.until, q: q.query, reply_to: q.replyTo, limit: q.limit })) {
       if (v !== undefined && v !== '') p.set(k, String(v));
     }
     const data = await this.req('GET', `/v1/history?${p}`);
     return data.events ?? [];
+  }
+
+  /** Full-text search across the chats this token may read (GET /v1/search). */
+  async search(q: Omit<HistoryQuery, 'chatId'> & { chatId?: number }): Promise<HistoryEvent[]> {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries({ bot: q.bot, chat: q.chatId, q: q.query, reply_to: q.replyTo, limit: q.limit })) {
+      if (v !== undefined && v !== '') p.set(k, String(v));
+    }
+    const data = await this.req('GET', `/v1/search?${p}`);
+    return data.events ?? [];
+  }
+
+  // ---- cross-machine bot roster (src/hub/roster.ts)
+  /** Register this daemon's bots (heartbeat). */
+  async registerBots(machine: string, bots: RosterBot[]): Promise<void> {
+    await this.req('POST', '/v1/bots', { machine, bots });
+  }
+
+  async listBots(): Promise<(RosterBot & { machine: string; seenAt: number; online: boolean })[]> {
+    const data = await this.req('GET', '/v1/bots');
+    return Array.isArray(data.bots) ? data.bots : [];
   }
 
   async close(): Promise<void> {
