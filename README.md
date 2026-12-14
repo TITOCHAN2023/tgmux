@@ -30,7 +30,7 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 - 定時任務：`/schedule` 和 `tgmux schedule`（cron、`every 2h`、`30m`、`每天9:00`、`--until-done` 跟進）；工作日曆、Bash 前置條件、每次開新話題、按任務指定 agent／模型、連續失敗通知、執行紀錄；訊息觸發（群裡的訊息或其他 bot 的訊息觸發任務）；後台可新增、編輯、預覽
 - `/g`：一個需求一個專屬空間（新話題，或選用用你自己的帳號建真群組），整個空間是一個會話；`--start` 直接開工、`--agents` 帶上其他 bot、`--dir`／`--branch` 綁目錄和 git worktree、自動起標題；`/t`、`/tw`、私聊 `/reply-mode`
 - 一個 daemon 跑多個 bot，同一個群裡分工；`tgmux bots`、`tgmux handoff` 讓 bot 互相交接；群上下文共享（被叫到的 bot 先補看錯過的群組訊息，每個群可用 `/context-sharing` 開關）、`/introduce` 自我介紹；接了 hub 時 `tgmux bots` 也列出其他機器上的 bot
-- Workflow：用 JSON 定義多步驟流程（依序把 prompt 交給不同 bot／agent、等回合結束、把輸出傳給下一步、條件跳過或中止），`/workflow run <名稱>`、`tgmux workflow run`
+- Workflow：多步驟流程圖（並行、條件分支、迴圈、人工核准按鈕、節點各自的 bot／agent／模型／目錄、每個節點可開新話題、輸出往下傳、進度板、重啟後接續），`/workflow run <名稱>`、`/workflow new <目標>`（agent 起草、按鈕確認）、流程庫與後台流程圖
 - 訊息紀錄全文搜尋（`tgmux history --query`、hub `/v1/search`，中文兩個字也找得到）；回覆（引用）一則訊息再叫 bot，bot 會看到被引用的內容和附件
 
 ## 安裝
@@ -163,7 +163,7 @@ tgmux service uninstall
 | `/budget` | 今日預算用了多少；管理者 `/budget override` 解除這個聊天今天的限制、`/budget clear` 恢復 |
 | `/schedule …` | 定時任務：`/schedule 每天9:00 內容` 新增（可加 `新話題`、`靜默`、`--workdays`、`--if '…'` 等選項），`/schedule list`、`/schedule runs <id>`、`/schedule update <id> --…`、`/schedule remove\|pause\|resume\|run <id>` 管理 |
 | `/bots` | 列出這個 daemon 的 bot 和它們在不在這個聊天室；接了 hub 時也列出其他機器的 bot |
-| `/workflow …` | `/workflow list`、`/workflow run <名稱> [參數=值 …] [輸入文字]`、`/workflow status`、`/workflow runs`、`/workflow cancel <runId>`，見下方「Workflow」 |
+| `/workflow …` | `/workflow list`、`/workflow run <名稱> [參數=值 …] [輸入文字]`、`/workflow new <目標>`、`/workflow status`、`/workflow runs`、`/workflow cancel <runId>`、`/workflow save …`，見下方「Workflow」 |
 | `/context-sharing on\|off\|default` | 這個群組的群上下文共享開關（覆蓋全域設定）；不帶參數顯示目前狀態 |
 | `/g [名稱] [選項]`（`/group`） | 一個需求一個專屬空間（新話題或真群組），見下方「一個需求一個空間」 |
 | `/t [標題]`、`/tw [標題]` | 在這個 Forum 群組開新話題和新會話；`/tw` 先建 git worktree |
@@ -698,41 +698,61 @@ MSG
 
 ## Workflow
 
-把固定的多步驟流程寫成 JSON 檔，放在 `~/.tgmux/workflows/<名稱>.json`（config `workflows.dir` 可改；只有主機上的人能新增，聊天室和 agent 都改不了定義）：
+把多步驟的工作寫成一張流程圖（DAG）：沒有依賴的節點並行，節點可以帶條件分支、迴圈、人工核准，上游的輸出自動交給下游。模型和 botmux 的 v3 workflow 相同，落在 Telegram 上。定義放在 `~/.tgmux/workflows/<名稱>.json`（流程庫；config `workflows.dir` 可改），也可以用 `/workflow new <目標>` 讓 agent 現場起草。
 
 ```json
 {
-  "description": "審查並修正",
-  "params": { "focus": { "default": "安全性", "description": "審查重點" } },
-  "steps": [
-    { "id": "review", "prompt": "審查這次的改動，重點是 {{params.focus}}。{{input}}\n沒問題就只回 LGTM。", "timeout": "20m" },
-    { "id": "stop", "send": "審查結果：LGTM，不用修。", "when": { "step": "review", "contains": "LGTM" } },
-    { "id": "gate", "send": "審查意見：\n{{steps.review.output}}", "abortIf": { "step": "review", "contains": "LGTM" }, "abortMessage": "審查通過，結束" },
-    { "id": "fix", "bot": "codex", "prompt": "照這些意見修：\n{{steps.review.output}}", "effort": "high", "onError": "continue" },
-    { "id": "report", "when": { "step": "fix", "status": "ok" }, "prompt": "總結這次修了什麼：{{steps.fix.output}}" }
+  "description": "調研 → 審查 → 修到測試通過 → 核准後公告",
+  "params": { "repo": { "default": "." } },
+  "nodeTarget": "here",
+  "concurrency": 3,
+  "nodes": [
+    { "id": "research", "title": "調研", "prompt": "調研 {{params.repo}} 的現況", "target": "topic" },
+    { "id": "spec", "title": "規格", "bot": "writer", "prompt": "寫規格", "target": "topic" },
+    { "id": "review", "depends": ["research", "spec"], "prompt": "審查", "result": { "verdict": { "enum": ["ok", "fix"] } } },
+    { "id": "fix", "depends": [{ "from": "review", "when": { "field": "verdict", "equals": "fix" } }],
+      "type": "loop", "maxIterations": 3, "until": { "node": "test", "field": "pass", "equals": true }, "output": "code",
+      "body": [
+        { "id": "code", "agent": "codex", "effort": "high", "cwd": "~/src/app", "prompt": "照審查意見修（第 {{loop.iteration}} 輪）\n{{loop.feedback}}" },
+        { "id": "test", "depends": ["code"], "prompt": "跑測試", "result": { "pass": { "type": "boolean" } } }
+      ] },
+    { "id": "announce", "depends": ["review", "fix"], "trigger": "any", "send": "完成：{{nodes.fix.output}}", "gate": true }
   ]
 }
 ```
 
 ```text
-/workflow list
-/workflow run review-fix focus=效能 順便看一下 #123
-/workflow status          /workflow runs          /workflow cancel <runId>
+/workflow list                         /workflow show <名稱>
+/workflow run <名稱> repo=api 補充說明    /workflow status [runId]   /workflow runs   /workflow cancel <runId>
+/workflow new 調研三家競品的定價，整理成對比表    （/workflow <目標> 也可以）
+/workflow save <runId|last|草稿ID> <名稱>   /workflow clone <名稱> <新名稱>   /workflow delete <名稱>
+/workflow approve|reject <runId> <節點>     /workflow edit <runId> <節點> <內容>
+/workflow retry <runId> [節點]   /workflow skip <runId> <節點>   /workflow grant <runId> [節點]
 ```
 
 ```bash
-tgmux workflow validate ~/.tgmux/workflows/review-fix.json   # 不需要 daemon
-tgmux workflow run review-fix --param focus=效能 --input "看 #123"          # 在會話裡：在目前的聊天室／話題跑
-tgmux workflow run review-fix --chat -100123 --thread 7                     # 主機終端要指定位置
-tgmux workflow status [runId] | runs | cancel <runId> | list | show <名稱>
+tgmux workflow validate my.json                     # 不需要 daemon，印出流程圖摘要
+tgmux workflow run review-fix --param repo=api --input "看 #123"   # 在會話裡：目前的聊天室／話題
+tgmux workflow run review-fix --chat -100123 --thread 7            # 主機終端要指定位置
+tgmux workflow draft <草稿ID> --file spec.json      # agent 送草稿（也可 --stdin）
+tgmux workflow status|runs|cancel|approve|reject|edit|retry|skip|grant|save|clone|delete …   # tgmux workflow --help
 ```
 
-- **步驟**依序執行。`prompt` 步驟把文字送進（同一個聊天室／話題裡）那個 bot 的會話，等回合結束，這個回合最後的回覆就是這一步的輸出；`send` 步驟只發一則訊息。可以指定 `bot`（同一個 daemon 的其他 bot）、`agent`、`model`、`effort`（只影響新開的會話，和定時任務一樣）、`timeout`（預設 30 分鐘，10 秒到 6 小時；逾時會停止那個回合）。
-- **樣板**：`{{input}}`、`{{params.名稱}}`、`{{steps.<id>.output}}`、`{{steps.<id>.status}}`、`{{prev.output}}`、`{{run.id}}`。引用的步驟必須在前面、參數必須在 `params` 宣告，`validate` 會檢查。輸出超過 8000 字時截斷。
-- **條件**：`when`（不成立就跳過）、`abortIf`（成立就中止整個流程，`abortMessage` 是理由）。條件寫法 `{ "step": "<id>", "contains" | "matches" | "equals": "…" }`、`{ "step": "<id>", "status": "ok|error|skipped" }`、`{ "param": "<名稱>", "equals": "…" }`，加 `"not": true` 反過來；沒寫 `step` 時看上一步。`onError: "continue"` 讓失敗（錯誤、被中斷、逾時）的步驟不中止流程。
-- **狀態**：開始時在聊天室發一則狀態訊息，每一步都會更新（✅／❌／⏭／⏳）；結束時另發一則結果。最近 100 次執行存在 `~/.tgmux/workflow-runs.json`（權限 600），含每一步的輸出。管理後台有唯讀 API（`/api/workflows`、`/api/workflows/runs/<id>`）。
-- **限制**：同一個聊天室／話題一次只跑一個 workflow，全部最多 `workflows.maxConcurrent`（預設 3）個。會話正在忙時，步驟會等它閒下來再送。daemon 重啟時進行中的執行記為「中斷」，不會自動接續。`/workflow run` 的發起人就是每一步回合的發起人。
-- **刻意不做的**：沒有平行分支、DAG、迴圈、人工核准節點，也沒有 botmux 那種多群目標編排與進度看板；步驟之間只傳文字輸出。需要更複雜的流程時，讓 agent 自己在一個步驟裡用 `tgmux handoff`／`tgmux schedule` 組合。
+- **節點**：`prompt`（agent 節點：送進會話、等回合結束，輸出是這個回合的最終答覆；send 模式下就是最後一則 `tgmux send --response-kind final`）、`send`（發一則訊息）、`type: "gate"`（只有人工決定，按鈕選項就是輸出）、`type: "loop"`。每個 agent 節點可指定 `bot`、`agent`、`model`、`effort`、`cwd`（後四個只在新開的會話生效）、`timeout`（預設 30 分鐘）、`retries`（0–3 次自動重試）。
+- **落點**：`target: "here"`（預設，跑這個流程的聊天室／話題）或 `"topic"`：在 forum 群組為節點開一個新話題，裡面有節點卡（狀態原地更新），會話是全新的。`nodeTarget` 設全流程的預設；`topic: "new"` 讓進度板本身開在新話題。同一個 bot 在同一個聊天室／話題只有一個會話，所以落在同一處的節點會輪流跑；要真正並行就用不同 bot 或 `"topic"`。有人正在跟那個會話說話時，節點會等它閒下來。
+- **依賴與分支**：`depends` 是節點 id 或 `{ "from": id, "when": 條件 }`（條件不成立，那條邊就不算）。`trigger`：`all`（預設，全部完成）、`any`、`{"quorum": N}`、`done`（不論成敗都等它們結束）。不滿足就略過，不花錢。條件寫法 `{ "node": id, "contains"|"matches"|"equals"|"notEquals"|"gt"|"gte"|"lt"|"lte"|"status": … }`，`field` 測結構化結果的欄位，`param` 測參數，`"not": true` 反過來；節點層的 `when` 不成立就略過，`abortIf` 成立就中止整個流程。
+- **結構化結果**：`result: { "欄位": { "type": "string|number|boolean", "enum": [...] } }` 會要求 agent 在答覆最後附一個 ```json 區塊；缺欄位、型別不對時節點受阻。模板用 `{{nodes.ID.result.欄位}}`。
+- **輸出傳遞**：`{{nodes.ID.output}}`、`{{nodes.ID.choice}}`、`{{nodes.ID.status}}`、`{{prev.output}}`（第一個依賴）、`{{inputs}}`、`{{input}}`、`{{params.X}}`、`{{loop.iteration}}`、`{{loop.feedback}}`、`{{loop.prev.ID.output}}`、`{{run.id}}`。prompt 沒引用上游時，直接依賴的輸出會自動附在後面（`inputs: false` 關掉，或列出要哪些）。只能引用依賴鏈上的節點，`validate` 會檢查；超過 8000 字截斷。
+- **迴圈**：`body` 是一張小流程圖，每輪跑完看 `until`（測 body 裡的節點）；成立就結束，輸出是 `output` 指定的節點（預設 `until` 的節點），不成立就把結果當 `{{loop.feedback}}` 再跑一輪。跑滿 `maxIterations`（最多 20）就受阻，卡片上有「➕ 追加 1 輪」「✅ 用最後結果」「⏭ 略過」。body 裡不能有人工關卡或巢狀迴圈。
+- **人工關卡**：`gate: true` 或 `{ "prompt": "…", "options": ["A", "B"], "approvers": [使用者ID], "edit": true }`。節點開始前在進度板所在處發核准卡：「✅ 通過」（或各選項）、「❌ 拒絕」、「✏️ 修改」（回覆那則訊息寫修改內容：send 節點換掉訊息，agent 節點附上修改指示，之後再按一次核准）。拒絕時節點記為「已拒絕」，依賴它的節點略過。
+- **受阻與退回**：節點失敗時依 `onError`：`block`（預設，發受阻卡：🔄 重試／⏭ 略過／⏹ 取消）、`fail`（整個流程失敗）、`continue`（記失敗、繼續）。`revisitTo: ["上游id"]` 讓節點在 JSON 結果放 `"revisit": "<id>", "reason": "…"` 把上游連同它的下游打回重做，原因會附在上游下一次的 prompt；次數上限 `revisitBudget`（預設同一對 1 次、整個流程 8 次），用完時受阻卡上可以「➕ 准許回溯 +1」或「➡️ 不退回，繼續」。失敗、取消或中斷的流程可以 `/workflow retry` 從失敗處重新開始。
+- **進度板**：開始時發一則，之後原地編輯（節點狀態、輪數、選擇、話題連結、耗時）；結束時若不是成功另發一則結果。核准卡、受阻卡的按鈕在 daemon 重啟後照樣有效。
+- **接續**：每個執行存成 `~/.tgmux/workflow-runs/<runId>.json`（權限 600，最近 200 個）。daemon 重啟後自動接續：當時在跑的節點以新一次嘗試重跑，等核准或受阻的維持原狀。舊版的 `workflow-runs.json` 會在第一次啟動時匯入。
+- **即興流程（`/workflow new`）**：把目標交給這個聊天室的 agent，它先一次一題釐清需求（附建議答案），再把流程寫成 JSON、用 `tgmux workflow draft <ID> --file …` 送出；格式錯誤會直接回給它修。聊天室裡出現確認卡（流程圖摘要＋「▶️ 開始執行」「✏️ 修改」「💾 存到流程庫」「✖️ 取消」），按開始才會跑。和 botmux 不同的是需求確認和編排是同一個 agent 對話，只有一道確認關卡。
+- **流程庫**：`/workflow save` 把某次執行（或草稿）實際用的定義存成檔案，`clone`、`delete` 管理。Telegram 上只有管理者（沒設 `admins` 時是所有允許的使用者）能改流程庫；會話裡的 agent 不能改，只能送草稿。
+- **管理後台**：Workflow 分頁有流程庫（檢視、JSON 編輯與檢查、執行、複製、刪除）、草稿、執行紀錄；點開一次執行可以看流程圖（SVG）、時間軸、每個節點的每次嘗試（prompt、輸出、錯誤），並直接核准／拒絕／重試／略過／追加。唯讀登入看不到 prompt、輸出和參數。API 見 [docs/dashboard-api.md](docs/dashboard-api.md)。
+- **格式相容**：v1 的 `steps` 格式照常可用，讀進來時自動升級成依序相依的節點（`trigger: "done"`、`onError` 預設 `fail`，行為和以前一樣）。
+- **限制**：同時最多 `workflows.maxConcurrent`（預設 5）個執行中的流程，每個流程同時最多 `concurrency`（1–8，預設 3）個節點。最多 50 個節點。`/workflow run` 的發起人就是每個節點回合的發起人。沒有 botmux 的「執行中改流程（版本）」、對外動作節點裡的建定時任務、節點交接給群裡其他 bot 的回報指令（`botmux report`）和側邊欄 H5 檢視。
 
 ## 整合：hooks、Trigger API、Webhook、無聊天室會話、語音
 
