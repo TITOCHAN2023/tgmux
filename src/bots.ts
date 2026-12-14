@@ -113,7 +113,8 @@ export class BotRouter implements Transport {
   richDraft(t: Target, draftId: number, markdown: string, opts?: DraftOpts): Promise<void> {
     const tx = this.of(t);
     return tx.richDraft ? tx.richDraft(t, draftId, markdown, opts) : Promise.reject(new Error('rich drafts are not supported here'));
-  }  deleteMessage(t: Target, id: number): Promise<void> {
+  }
+  deleteMessage(t: Target, id: number): Promise<void> {
     const tx = this.of(t);
     return tx.deleteMessage ? tx.deleteMessage(t, id) : Promise.reject(new Error('deleting messages is not supported here'));
   }
@@ -341,6 +342,9 @@ export class LabeledTransport implements Transport {
     this.tag();
     return this.inner.react(t, id, emoji);
   }
+  createTopic(chatId: number, name: string, bot?: string): Promise<number> {
+    return this.inner.createTopic ? this.inner.createTopic(chatId, name, bot) : Promise.reject(new Error('topics are not supported here'));
+  }
   // ---- display (src/display.ts)
   sendPhoto(t: Target, png: Buffer, opts?: PhotoOpts): Promise<number> {
     this.tag();
@@ -348,7 +352,8 @@ export class LabeledTransport implements Transport {
   }
   editPhoto(t: Target, id: number, png: Buffer, opts?: PhotoOpts): Promise<void> {
     return this.inner.editPhoto ? this.inner.editPhoto(t, id, png, opts) : Promise.reject(new Error('photos are not supported here'));
-  }  draft(t: Target, draftId: number, html: string, opts?: DraftOpts): Promise<void> {
+  }
+  draft(t: Target, draftId: number, html: string, opts?: DraftOpts): Promise<void> {
     return this.inner.draft ? this.inner.draft(t, draftId, html, opts) : Promise.reject(new Error('drafts are not supported here'));
   }
   richDraft(t: Target, draftId: number, markdown: string, opts?: DraftOpts): Promise<void> {

@@ -27,6 +27,10 @@ export function hideLocalTransport(tx: Transport, enabled: (t: Target) => boolea
       if (prop === 'edit')
         return (t: Target, id: number, html: string, o?: any) => target.edit(t, id, enabled(t) ? hideLocal(html) : html, o && enabled(t) && o.plain ? { ...o, plain: hideLocal(o.plain) } : o);
       if (prop === 'draft' || prop === 'richDraft') return (t: Target, id: number, text: string, o?: any) => (v as Function).call(target, t, id, enabled(t) ? hideLocal(text) : text, o);
+      // Captions: a file's (plain) and a photo's (HTML) are posted text too.
+      if (prop === 'sendFile') return (t: Target, file: string, caption?: string) => target.sendFile(t, file, caption && enabled(t) ? hideLocal(caption) : caption);
+      if (prop === 'sendPhoto') return (t: Target, png: Buffer, o?: any) => (v as Function).call(target, t, png, o?.caption && enabled(t) ? { ...o, caption: hideLocal(o.caption) } : o);
+      if (prop === 'editPhoto') return (t: Target, id: number, png: Buffer, o?: any) => (v as Function).call(target, t, id, png, o?.caption && enabled(t) ? { ...o, caption: hideLocal(o.caption) } : o);
       return v.bind(target);
     },
   });

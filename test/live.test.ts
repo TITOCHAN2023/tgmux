@@ -107,6 +107,99 @@ test('transport chain as cli.ts builds it forwards photos, drafts (can_stop), ri
 
 // ---------------------------------------------------------------- live screenshots (botmux resend)
 
+test('transport chain: every wrapper forwards every method of the Transport interface', async () => {
+  const { LabeledTransport } = await import('../src/bots.ts');
+  const { hideLocalTransport } = await import('../src/chatcmd/hide-local.ts');
+  const { RecordingTransport } = await import('../src/history/recorder.ts');
+  const { ObservingTransport } = await import('../src/schedule/triggers.ts');
+  const { virtualSink } = await import('../src/api/virtual.ts');
+  // The interface itself is the list: a method added there without a forwarder fails here.
+  const src = fs.readFileSync(path.join(import.meta.dirname, '../src/transport.ts'), 'utf8');
+  const body = /export interface Transport \{([\s\S]*?)\n\}/.exec(src)![1];
+  const methods = [...body.matchAll(/^\s{2}(\w+)\??\(/gm)].map((m) => m[1]);
+  assert.ok(methods.length >= 11 && methods.includes('createTopic') && methods.includes('deleteMessage'), methods.join(','));
+  const t: Target = { chatId: 5, bot: 'main' };
+  const png = Buffer.from([1]);
+  const args: Record<string, unknown[]> = {
+    send: [t, 'hi', {}],
+    edit: [t, 1, 'hi', {}],
+    sendFile: [t, '/dev/null', 'cap'],
+    typing: [t],
+    react: [t, 1, '👀'],
+    createTopic: [5, 'topic', 'main'],
+    sendPhoto: [t, png, { caption: 'c' }],
+    editPhoto: [t, 1, png, { caption: 'c' }],
+    draft: [t, 1, 'hi', {}],
+    richDraft: [t, 1, 'hi', {}],
+    deleteMessage: [t, 1],
+  };
+  for (const m of methods) assert.ok(args[m], `test needs arguments for the new Transport method ${m}`);
+  const leaf = () => {
+    const calls: string[] = [];
+    const tx: any = {};
+    for (const m of methods) tx[m] = async () => (calls.push(m), 1);
+    return { tx: tx as Transport, calls };
+  };
+  const recOpts = { bot: '1', sessionFor: () => undefined, record: () => {} };
+  const wrappers: [string, (inner: Transport) => Transport][] = [
+    ['LabeledTransport', (i) => new LabeledTransport('main', i)],
+    ['hideLocalTransport', (i) => hideLocalTransport(i, () => true)],
+    ['RecordingTransport', (i) => new RecordingTransport(i, recOpts)],
+    ['ObservingTransport', (i) => new ObservingTransport(i, 'main', () => {}, 0)],
+    ['BotRouter', (i) => {
+      const r = new BotRouter();
+      r.add('main', i);
+      return r;
+    }],
+    ['virtualSink', (i) => virtualSink(i)],
+    ['decorateTransport', (i) => decorateTransport(i, { name: 'main', recorder: recOpts, observe: () => {} })],
+  ];
+  const write = process.stdout.write;
+  process.stdout.write = (() => true) as any; // LabeledTransport tags stdout
+  try {
+    for (const [name, wrap] of wrappers) {
+      for (const m of methods) {
+        const { tx, calls } = leaf();
+        const w: any = wrap(tx);
+        assert.equal(typeof w[m], 'function', `${name} lacks ${m}`);
+        await w[m](...args[m]);
+        assert.deepEqual(calls, [m], `${name}.${m} does not reach the platform transport`);
+      }
+    }
+    // The whole chain as cli.ts builds it (console mode, several bots).
+    for (const m of methods) {
+      const { tx, calls } = leaf();
+      const router = new BotRouter();
+      router.add('main', decorateTransport(hideLocalTransport(new LabeledTransport('main', tx), () => true), { name: 'main', recorder: recOpts, observe: () => {} }));
+      await (virtualSink(router) as any)[m](...args[m]);
+      assert.deepEqual(calls, [m], `chain: ${m}`);
+    }
+  } finally {
+    process.stdout.write = write;
+  }
+});
+
+test('telegram: API calls during shutdown give up after a bounded time', async () => {
+  const { shutdownTimeout, boundTelegramCalls } = await import('../src/tg.ts');
+  let seen: AbortSignal | undefined;
+  const hang = ((_m: string, _p: unknown, s?: AbortSignal) => ((seen = s), new Promise(() => {}))) as any;
+  const ok = (async () => ({ ok: true, result: 1 })) as any;
+  // Normal operation: untouched.
+  assert.deepEqual(await shutdownTimeout(ok, 'sendMessage' as any, {} as any), { ok: true, result: 1 });
+  boundTelegramCalls(50);
+  const keep = setTimeout(() => {}, 5000); // the fake hang holds no socket: keep the loop alive
+  try {
+    const t0 = Date.now();
+    await assert.rejects(shutdownTimeout(hang, 'editMessageText' as any, {} as any), /no answer within 50 ms during shutdown/);
+    assert.ok(Date.now() - t0 < 1000);
+    assert.equal(seen?.aborted, true, 'the HTTP request itself is aborted');
+    assert.deepEqual(await shutdownTimeout(ok, 'sendMessage' as any, {} as any), { ok: true, result: 1 });
+  } finally {
+    clearTimeout(keep);
+    boundTelegramCalls(0);
+  }
+});
+
 test('live screenshots: sendPhoto the new frame, then deleteMessage the old one; final frame kept without buttons', async () => {
   const api = await fakeApi();
   try {

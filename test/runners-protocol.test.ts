@@ -114,3 +114,49 @@ test('acp: usage_update + prompt result usage, cost as delta', async () => {
   assert.equal(r.text, 'hi');
   assert.deepEqual(r.usage, [{ inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, contextUsed: 1234, contextWindow: 200000, costUsd: 0.5 }]);
 });
+
+test('headless stop: waits for the child to exit; SIGKILL after the grace period when SIGTERM is ignored', async () => {
+  const { spawn } = await import('node:child_process');
+  const { stopChild } = await import('../src/runners/child.ts');
+  const STUBBORN = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.error('ready');";
+  const ready = (p: import('node:child_process').ChildProcess) => new Promise<void>((res) => p.stderr!.once('data', () => res()));
+  // stopChild itself.
+  const c = spawn(process.execPath, ['-e', STUBBORN], { stdio: ['ignore', 'ignore', 'pipe'] });
+  await ready(c);
+  let t0 = Date.now();
+  await stopChild(c, 150);
+  assert.ok(Date.now() - t0 >= 140, 'gave it the grace period');
+  assert.equal(c.signalCode, 'SIGKILL');
+
+  // StreamRunner: stop() resolves only after the exit event.
+  let exited = false;
+  const ev = { ...recorder(() => s, () => undefined).ev, exit: () => void (exited = true) };
+  // A script file: after `-e` node would parse the runner's own flags (-p …) as its options.
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-stop-')), 'stubborn.mjs');
+  fs.writeFileSync(file, STUBBORN);
+  const s = new StreamRunner({ ...opts('x'), command: [process.execPath, file] }, ev);
+  s.stopGraceMs = 150;
+  await s.start();
+  await ready((s as any).proc);
+  t0 = Date.now();
+  await s.stop();
+  assert.equal(exited, true, 'exited before stop() returned');
+  assert.equal(s.alive(), false);
+  assert.ok(Date.now() - t0 >= 140);
+
+  // ACP and codex app-server (polite fakes): stop() returns once the process is gone.
+  for (const [make, fx] of [[(o: RunnerOptions, e: RunnerEvents) => new AcpRunner(o, e), 'fake-acp.mjs'], [(o: RunnerOptions, e: RunnerEvents) => new CodexAppRunner(o, e), 'fake-codex.mjs']] as const) {
+    let gone = false;
+    let r!: Runner;
+    const ev2 = { ...recorder(() => r, () => undefined).ev, exit: () => void (gone = true) };
+    r = make(opts(fx), ev2);
+    await r.start();
+    const proc = (r as any).proc;
+    await r.stop();
+    assert.ok(proc.exitCode !== null || proc.signalCode !== null, `${fx}: process gone when stop() returns`);
+    assert.equal(r.alive(), false);
+    void gone;
+  }
+});

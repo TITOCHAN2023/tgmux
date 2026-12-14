@@ -299,6 +299,7 @@ export class WorkflowEngine {
 
   private save(run: WorkflowRun): void {
     this.dirty.add(run.id);
+    if (this.stopped) return this.flush(); // shutting down: no timer will fire
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => this.flush(), 200);
     this.saveTimer.unref?.();
@@ -1281,10 +1282,29 @@ export class WorkflowEngine {
     });
   }
 
-  /** Daemon shutdown: keep runs as they are (resume() continues them on the next start). */
-  stop(): void {
+  /**
+   * `suspend` (daemon shutdown, the default): in-flight node attempts are detached (their turn's
+   * interruption by the shutdown is not a node failure), runs stay `running` on disk and resume()
+   * re-runs those nodes on the next start. `cancel` (an explicit stop): every active run is
+   * cancelled and its turns are interrupted.
+   */
+  async stop(o: { mode?: 'suspend' | 'cancel'; reason?: string } = {}): Promise<void> {
+    if (o.mode === 'cancel') {
+      for (const run of this.active()) await this.finish(run, 'cancelled', o.reason ?? '工作流程引擎已停止').catch((e) => warn('workflow stop', e?.message));
+    }
     this.stopped = true;
+    for (const run of this.active()) {
+      for (const nr of run.nodes) {
+        const c = this.ctls.get(`${run.id}:${nr.id}`);
+        if (!c || c.aborted) continue;
+        c.aborted = 'daemon 停止';
+        c.wake?.();
+      }
+      this.event(run, 'run.suspend', undefined, 'daemon 停止，重啟後繼續');
+      this.dirty.add(run.id);
+    }
     for (const t of this.boardTimer.values()) clearTimeout(t);
+    this.boardTimer.clear();
     this.flush();
   }
 }

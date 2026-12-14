@@ -476,3 +476,66 @@ test('manager (send mode): restart mid-turn resumes the card and the recorded se
   await tick(60);
   assert.equal(live.busy, false);
 });
+
+test('manager (send mode): a message after the final waits for the CLI to go idle and runs as a new turn; commands see the turn as delivered', async () => {
+  const { m, store, tx, runners } = mk();
+  const T: Target = { chatId: 21 };
+  await m.onMessage({ target: T, text: 'first', messageId: 1, fromId: 1, from: { id: 1, name: 'Ann' }, chat: { type: 'private' } });
+  await tick();
+  const r = runners[0];
+  const rec = store.activeFor('main/21:0')!;
+  const live = (m as any).live.get(rec.id);
+  await m.sendMode.handleSend(rec, { kind: 'final', text: 'answer one' });
+  await tick();
+  // The CLI has not reported idle yet (screen-idle lags the final by a few seconds).
+  assert.equal(live.busy, true);
+  assert.equal(m.isBusy(rec.id), false, 'the turn counts as delivered');
+  assert.notEqual(await m.command(T, 'retry', ''), '目前回合還在執行。要重試請先 /stop。');
+  live.lastRetryAt = undefined;
+
+  // A chat message returns at once (Telegram's update handler is not held up) but waits in the queue.
+  await m.onMessage({ target: T, text: 'second', messageId: 2, fromId: 1, from: { id: 1, name: 'Ann' }, chat: { type: 'private' } });
+  // Automation waits for its result (session + turn id) until the queued turn has started.
+  let autoRes: any;
+  const auto = m.onMessage({ target: T, text: 'from a schedule', auto: {} }).then((x) => (autoRes = x));
+  await tick();
+  // Neither the /retry nor the new messages were typed into the CLI that is still winding down.
+  assert.equal(r.sent.length, 1, 'not merged into the finished turn');
+  assert.equal(autoRes, undefined);
+
+  r.ev.turnEnd({ ok: true }); // idle: the delivered turn ends, the queue runs
+  await tick(80);
+  await auto;
+  assert.equal(r.sent.length, 4, 'the queued /retry and messages reached the CLI after the turn ended');
+  assert.match(r.sent[1], /first/);
+  assert.match(r.sent[2], /second/);
+  assert.match(r.sent[3], /from a schedule/);
+  assert.equal(autoRes.sessionId, rec.id);
+  assert.ok(autoRes.turnId, 'automation learns the turn it belongs to');
+  assert.equal(live.busy, true, 'a new turn is running');
+  assert.equal(m.sendMode.turn(rec.id).finalSent, false, 'a fresh turn, not the delivered one');
+  // Each queued message gets its own answer (none is left without a reply): the /retry first, then 'second'.
+  const f = await m.sendMode.handleSend(rec, { kind: 'final', text: 'answer two' });
+  assert.match(f.hint, /排隊|下一/);
+  await m.sendMode.handleSend(rec, { kind: 'final', text: 'answer three' });
+  await m.sendMode.handleSend(rec, { kind: 'final', text: 'answer four' });
+  assert.match(tx.all(), /answer two/);
+  assert.match(tx.all(), /answer three/);
+  r.ev.turnEnd({ ok: true });
+  await tick(80);
+  assert.equal(live.busy, false);
+  assert.equal(r.sent.filter((s) => s === NO_FINAL_REMINDER).length, 0, 'no reminder: every turn delivered');
+});
+
+test('send turn: delivered = final out with nothing queued behind it', () => {
+  const t = new SendTurn();
+  t.begin({}, true);
+  assert.equal(t.delivered, false);
+  t.followup({ replyTo: 2 }, true);
+  t.record('final', 'a');
+  assert.equal(t.delivered, false, 'advanced to the queued follow-up');
+  t.record('final', 'b');
+  assert.equal(t.delivered, true);
+  t.close();
+  assert.equal(t.delivered, false);
+});

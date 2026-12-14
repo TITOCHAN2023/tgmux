@@ -340,6 +340,37 @@ test('turn results prefer the final `tgmux send` (send-mode) over the scraped re
   assert.equal(pickOutput([], undefined), undefined);
 });
 
+test('turn results: a trigger reads the final of its own turn, never another turn of the session', async () => {
+  const { EventBus } = await import('../src/events.ts');
+  const { TurnLedger } = await import('../src/api/turns.ts');
+  const bus = new EventBus();
+  const led = new TurnLedger();
+  led.attach(bus);
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const where = { chatId: 7, sessionId: 'S' };
+  const submit = (turnId: string) => bus.emit('prompt.submit', { ...where, turnId, content: 'x', source: 'auto' } as any);
+  const finished = (turnId: string) => bus.emit('turn.finished', { ...where, turnId, status: 'success', terminalStatus: 'completed' } as any);
+  // T0 answered; T1 (the trigger's turn) has no final of its own.
+  submit('T0');
+  bus.emit('agent.send', { ...where, text: 'old answer', responseKind: 'final', turnId: 'T0' });
+  finished('T0');
+  submit('T1');
+  finished('T1');
+  await flush();
+  assert.equal(led.finalSend('S', 'T1'), undefined, 'no fallback to the previous turn');
+  // T2's final arrives (late, as events are async) after T3 opened: it still belongs to T2.
+  submit('T2');
+  submit('T3');
+  bus.emit('agent.send', { ...where, text: 'answer two', responseKind: 'final', turnId: 'T2' });
+  bus.emit('agent.send', { ...where, text: 'answer three', responseKind: 'final', turnId: 'T3' });
+  finished('T2');
+  await flush();
+  assert.equal(led.finalSend('S', 'T2'), 'answer two');
+  assert.equal(led.finalSend('S', 'T3'), 'answer three');
+  assert.equal(led.finalSend('S', 'T0'), 'old answer');
+  assert.equal(led.finalSend('other', 'T2'), undefined, 'scoped to the session');
+});
+
 test('webhooks: token and HMAC auth, replay, idempotency, call logs, admin API', async () => {
   const cs = new ConnectorStore(path.join(home, 'api'));
   const setSecret = (n: string, v: string) => secrets().set(n, v);

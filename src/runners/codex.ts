@@ -11,6 +11,7 @@ import { codexAnswer, codexAskFromParams, type CodexAsk } from './ask.js';
 import { sandboxArgv } from './sandbox.js';
 import type { PermissionRequest, Runner, RunnerEvents, RunnerOptions } from './types.js';
 import { CodexUsage } from './usage.js';
+import { STOP_GRACE_MS, stopChild } from './child.js';
 
 /** `codex app-server` flags from agent options (requestUserInput enables asking outside plan mode). */
 function appServerFlags(o: RunnerOptions): string[] {
@@ -250,6 +251,8 @@ abstract class CodexBase implements Runner {
 
 /** Headless: `codex app-server` over stdio, owned by the daemon. */
 export class CodexAppRunner extends CodexBase {
+  /** stop(): how long the CLI gets after SIGTERM before SIGKILL. */
+  stopGraceMs = STOP_GRACE_MS;
   readonly persistent = false;
   private proc?: ChildProcessWithoutNullStreams;
 
@@ -271,8 +274,7 @@ export class CodexAppRunner extends CodexBase {
     if (!p) return;
     this.closed = true;
     this.inTurn = false;
-    p.kill('SIGTERM');
-    setTimeout(() => p.kill('SIGKILL'), 5000).unref();
+    await stopChild(p, this.stopGraceMs); // SIGTERM, wait for the exit, SIGKILL after the grace
   }
 
   alive(): boolean {

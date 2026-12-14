@@ -159,7 +159,8 @@ while IFS= read -r line; do
       tgmux decide ask "要部署到正式環境嗎？" --option "A=部署" --option "B=先不要" --recommend B > "$OUT/ask.json" 2> "$OUT/ask.err"
       ;;
   esac
-  case "$text" in *決策回覆*) printf '%s' "$text" > "$OUT/answer.txt" ;; esac
+  um="\${text##*<user_message>}" # the instructions mention the reply format too: look at the message only
+  case "$um" in *決策回覆*) printf '%s' "$text" > "$OUT/answer.txt" ;; esac
   tgmux send --response-kind final "ok $n" >/dev/null 2>>"$OUT/send.err"
   emit done
 done

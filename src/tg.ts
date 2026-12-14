@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { autoRetry } from '@grammyjs/auto-retry';
-import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy';
+import { Bot, GrammyError, InlineKeyboard, InputFile, type Context, type Transformer } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { accessEvents, adminCommand, adminsFor, allowedFor } from './admin.js';
 import { audit } from './audit.js';
@@ -23,6 +23,34 @@ import type { ChatCmdCtx, ChatTgHooks, UserRef, Verdict } from './chatcmd/types.
 import { onMyChatMember } from './hooks/telegram.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
+
+/** Per-call limit for Telegram API calls once the daemon is shutting down. */
+export const SHUTDOWN_API_TIMEOUT_MS = 3000;
+let shutdownApiMs = 0;
+
+/**
+ * The daemon is shutting down: from now on every Telegram API call (card flushes, bot.stop's last
+ * getUpdates, retries included) gives up after `ms`, so a slow Telegram / proxy cannot hold the
+ * exit past the service manager's kill timeout. `0` lifts the bound (tests).
+ */
+export function boundTelegramCalls(ms = SHUTDOWN_API_TIMEOUT_MS): void {
+  shutdownApiMs = ms;
+}
+
+/** grammY transformer: bounds calls while shutting down (installed outermost, so auto-retry waits count). */
+export const shutdownTimeout: Transformer = (prev, method, payload, signal) => {
+  const ms = shutdownApiMs;
+  if (!ms) return prev(method, payload, signal);
+  const limit = AbortSignal.timeout(ms);
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => rej(new Error(`telegram ${method}: no answer within ${ms} ms during shutdown`)), ms);
+    timer.unref?.();
+  });
+  // grammY types its signal with the abort-controller polyfill; at runtime it is Node's AbortSignal.
+  const sig = (signal ? AbortSignal.any([signal as unknown as AbortSignal, limit]) : limit) as unknown as typeof signal;
+  return Promise.race([prev(method, payload, sig), expired]).finally(() => clearTimeout(timer));
+};
 
 export function proxyAgent(): HttpsProxyAgent<string> | undefined {
   const p = process.env.TGMUX_PROXY || process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY;
@@ -326,6 +354,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   const apiRoot = process.env.TGMUX_TELEGRAM_API?.replace(/\/+$/, '') || undefined;
   const bot = new Bot(token, { client: { apiRoot, baseFetchConfig: agent ? { agent, compress: true } : { compress: true } } });
   bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 30 }));
+  bot.api.config.use(shutdownTimeout);
   const rawTx = new TelegramTransport(bot);
   const tx = hooks.wrapTransport ? hooks.wrapTransport(rawTx) : rawTx;
   const manager = makeManager(tx);
@@ -781,6 +810,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     .catch((e) => warn(`telegram${hooks.bot?.name ? ` (${hooks.bot.name})` : ''}: polling stopped: ${e?.description ?? e?.message ?? e}`));
 
   return async () => {
+    boundTelegramCalls();
     accessEvents.off('revoke', onRevoke);
     accessEvents.off('admins', onAdmins);
     offMenu?.();

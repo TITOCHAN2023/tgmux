@@ -96,6 +96,14 @@ export class SendTurn {
     return this.followups.length;
   }
 
+  /**
+   * The open turn's final went out and nothing is queued behind it: the answer is delivered and the
+   * CLI is only winding down (botmux: a final ends the turn). New messages wait for the next turn.
+   */
+  get delivered(): boolean {
+    return this.open && this.finalSent && !this.followups.length;
+  }
+
   /** May a send of this kind go out now? */
   check(kind: ResponseKind): { ok: true } | { ok: false; error: string } {
     if (!this.open) return { ok: true };

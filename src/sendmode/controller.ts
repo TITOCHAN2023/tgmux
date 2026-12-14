@@ -201,6 +201,11 @@ export class SendModeController {
     }
   }
 
+  /** The session's turn has its final out and is only waiting for the CLI to go idle. */
+  delivered(sessionId: string): boolean {
+    return this.send && !!this.turns.get(sessionId)?.delivered;
+  }
+
   /** A new card is about to start: the previous final loses its buttons (one live 🔁 per session). */
   onNewCard(rec: SessionRec): void {
     const f = this.lastFinal.get(rec.id);

@@ -37,7 +37,7 @@ import { runsFile } from './schedule/runs.js';
 import { MessageTriggers, ObservingTransport, type ObservedMessage } from './schedule/triggers.js';
 import { GroupContext } from './group-context.js';
 import { introduceText } from './introduce.js';
-import { runTelegram } from './tg.js';
+import { boundTelegramCalls, runTelegram } from './tg.js';
 // ---- integrations (src/api/, src/hooks/, src/voice/, src/skills/)
 import { apiCmd, hooksCmd, promptCmd, sessionCmd, skillsCmd, upgradeCmd, voiceCmd, webhookCmd } from './api/cli.js';
 import { createIntegrations, virtualSink } from './api/index.js';
@@ -685,6 +685,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     if (exiting) return;
     exiting = true;
     log(`${sig}: shutting down`);
+    boundTelegramCalls(); // every Telegram API call from here on has a bounded time
     // Never hang (a slow Telegram / proxy, a stuck runner): tgmux stop / systemd would SIGKILL us
     // before state and turn records are flushed. Whatever is not done by then is given up.
     setTimeout(() => {
@@ -698,7 +699,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     await ext.stop(); // ---- extensions: host services, model proxy
     scheduler.stop();
     triggers?.stop();
-    wf.stop(); // ---- workflow
+    void wf.stop(); // ---- workflow: running workflows are suspended and resume on the next start
     roster?.stop();
     await stop().catch((e) => warn('shutdown', e?.message));
     integ.stop(); // ---- integrations: after the manager, so hooks / turn results see the interrupted turns

@@ -532,6 +532,36 @@ test('engine persistence: a run survives a restart; in-flight nodes re-run, gate
   assert.equal(third.get(run.id).statusMessageId, h.msgs[0].id);
 });
 
+test('engine stop: shutdown suspends in-flight nodes (resumed on restart); an explicit stop cancels runs', async () => {
+  const wf = { nodes: [{ id: 'a', prompt: 'a' }, { id: 'z', depends: ['a'], prompt: 'z' }] };
+  // The first attempt's turn is interrupted by the daemon shutdown shortly after stop().
+  const h = harness({ p: wf }, { a: (_p, n) => (n === 1 ? { state: 'interrupted', delay: 40 } : { output: 'a2' }) });
+  const run = await h.eng.start({ name: 'p', target: T, startedBy: { via: 'host' } });
+  await h.until(() => h.sent.length === 1);
+  await h.eng.stop();
+  await sleep(100); // the interrupted turn ends after the stop: not a node failure
+  assert.equal(h.node(run.id, 'a').status, 'running', 'still in flight, not failed / blocked');
+  assert.equal(h.stops.length, 0, 'a suspend does not interrupt turns itself');
+  const onDisk = JSON.parse(fs.readFileSync(path.join(h.deps.runsDir, `${run.id}.json`), 'utf8'));
+  assert.equal(onDisk.status, 'running');
+  assert.ok(onDisk.events.some((e: any) => e.kind === 'run.suspend'));
+  const again = new WorkflowEngine(h.deps);
+  assert.equal(again.resume(), 1);
+  for (let i = 0; i < 300 && again.get(run.id).status === 'running'; i++) await sleep(5);
+  assert.equal(again.get(run.id).status, 'ok');
+  assert.equal(again.node(again.get(run.id), 'a').output, 'a2');
+
+  // Explicit stop: running workflows are cancelled and their turns interrupted.
+  const h2 = harness({ p: wf }, { a: () => ({ hang: true }) });
+  const run2 = await h2.eng.start({ name: 'p', target: T, startedBy: { via: 'host' } });
+  await h2.until(() => h2.sent.length === 1);
+  await h2.eng.stop({ mode: 'cancel' });
+  assert.equal(h2.eng.get(run2.id).status, 'cancelled');
+  assert.equal(h2.node(run2.id, 'a').status, 'cancelled');
+  assert.equal(h2.stops.length, 1, 'the node turn was interrupted');
+  assert.equal(new WorkflowEngine(h2.deps).resume(), 0, 'nothing to resume after a cancel');
+});
+
 test('engine: a failed run can be retried (revived); v1 history is imported once', async () => {
   const h = harness({ f: { nodes: [{ id: 'a', prompt: 'a', onError: 'fail' }, { id: 'b', depends: ['a'], prompt: 'b' }] } }, { a: (_p, n) => (n === 1 ? { state: 'error' } : { output: 'ok' }) });
   const run = await h.eng.start({ name: 'f', target: T, startedBy: host });

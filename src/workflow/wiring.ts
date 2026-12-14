@@ -98,6 +98,7 @@ export function makeWorkflowWiring(o: WorkflowWiringDeps) {
       if (enabled && !reg.has('/api/workflows')) registerWorkflowRoutes(reg, { ...ctx, primaryBot, bots: () => o.bots.map((b) => b.name) });
     },
     resume: () => (enabled ? engine.resume() : 0),
-    stop: () => engine.stop(),
+    /** Daemon shutdown suspends runs (resumed on restart); `{ mode: 'cancel' }` cancels them. */
+    stop: (o?: { mode?: 'suspend' | 'cancel'; reason?: string }) => engine.stop(o),
   };
 }

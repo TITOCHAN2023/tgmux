@@ -357,3 +357,19 @@ test('slash commands: menu, reply from the host service, reload on disable; dash
   assert.equal((await call('GET', '/api/plugins')).plugins.length, 0);
   await w.stop();
 });
+
+test('plugin IPC: reload is a host op (host credential required, like status / service control)', async () => {
+  const { mintHostToken } = await import('../src/api/tokens.ts');
+  fs.mkdirSync(paths.run, { recursive: true });
+  const host = mintHostToken(paths.run);
+  const w = makePluginWiring({ home, runDir: paths.run, bots: ['main'], isAdmin: () => false, canTalk: () => true });
+  let reloads = 0;
+  const orig = w.registry.enabledAnywhere.bind(w.registry);
+  w.registry.enabledAnywhere = () => (reloads++, orig());
+  await assert.rejects(w.ipc({ op: 'plugin', action: 'reload' } as any), /host credential/);
+  await assert.rejects(w.ipc({ op: 'plugin', action: 'reload', session: 'abc', host: 'wrong' } as any), /host credential/);
+  assert.equal(reloads, 0, 'nothing reloaded without the credential');
+  assert.deepEqual(await w.ipc({ op: 'plugin', action: 'reload', host } as any), { ok: true });
+  assert.ok(reloads > 0);
+  await w.stop();
+});

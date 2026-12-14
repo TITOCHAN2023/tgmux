@@ -218,12 +218,13 @@ export function makePluginWiring(d: PluginWiringDeps) {
         if (!text) throw new Error(`找不到插件 skill：${req.ref}`);
         return { text };
       }
+      // Everything below (reload included: it re-reads plugin code and restarts services) is a host op.
+      const want = readHostToken(d.runDir);
+      if (!want || typeof req.host !== 'string' || !timingSafeEqualStr(want, req.host)) throw new Error('tgmux plugin: bad host credential (run it as the daemon user, outside sessions)');
       if (req.action === 'reload') {
         await reload();
         return { ok: true };
       }
-      const want = readHostToken(d.runDir);
-      if (!want || typeof req.host !== 'string' || !timingSafeEqualStr(want, req.host)) throw new Error('tgmux plugin: bad host credential (run it as the daemon user, outside sessions)');
       if (req.action === 'status') return { services: registry.list().filter((r) => registry.manifest(r.id)?.service).map((r) => supervisor.statusOf(r.id)) };
       const id = String(req.id ?? '');
       if (req.action === 'logs') return supervisor.tail(id, 200);
