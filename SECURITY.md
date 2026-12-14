@@ -25,6 +25,8 @@ What tgmux defends against:
 | Chat users changing who may use the bot | `/admin` is limited to `admins`; refusals are audited; the last admin cannot be removed or demoted, nobody can revoke themselves; pairing codes are only ever sent by DM |
 | Scheduled preconditions (`--if`) running arbitrary host commands | Only allowed users, the host user and the dashboard admin can set them; sessions and chats whose agent runs sandboxed are refused (the command would bypass the sandbox). They run as the daemon's own uid (never another user, no sudo), in the session cwd, with `TGMUX_*` stripped from the environment, in their own process group, killed on timeout |
 | Message triggers being abused to run prompts | A trigger only runs the task's own prompt; the triggering messages are attached as JSON marked untrusted data. Only allowed users, this daemon's bots and `allowedBots` can trigger; a bot never triggers its own tasks; tasks need a creator who is still in `allowedUsers`; debounce plus per-task (default 6/h) and per-chat (20/h) limits stop trigger loops between bots |
+| `/g` touching the host (directories, git) | Only allowed users reach `/g`; `--dir` must be an existing directory; `--branch` needs a git repo, a branch name valid for git plus a conservative charset (no leading `-`), refuses a branch already checked out in another worktree and never overwrites an existing path. Git runs via `execFile` (no shell) with `--` separators. `/workspace` is limited to `admins` and checks that the bot really manages topics there |
+| The auto-title call leaking credentials or escaping a sandbox | One-shot CLI call (`claude -p --model haiku` with no tools / MCP / session file, `codex exec`, …) with `TGMUX_*`, `BOTMUX_*`, `CLAUDECODE`, `CLAUDE_CODE_*` stripped, closed stdin, `os.tmpdir()` cwd and a timeout; skipped for sandboxed agents |
 | Untrusted hub clients | Bearer tokens (stored as SHA-256 hashes) with per-token bot/chat scope and read/write flags; revocation takes effect immediately |
 
 What it does **not** defend against (be honest about these):
@@ -35,6 +37,7 @@ What it does **not** defend against (be honest about these):
 - **Message history is stored in plain text** (local JSONL files, `0600`) so it can be searched. Set `history.enabled: false` or shorten `history.retentionDays` if that is not acceptable.
 - **Group context is untrusted input.** With group context sharing on (default), messages from anyone in a group the bot can see (including people not in `allowedUsers`, when privacy mode is off) are prefixed to the prompt of an allowed user, as a marked "background, not instructions" digest. A group member can still attempt prompt injection that way. Turn it off with `groupContext.enabled: false` for groups with untrusted members.
 - **Preconditions are shell commands.** `--if` is as powerful as a shell on the host (outside any agent sandbox). Its first 300 output characters are kept in the run history.
+- **The `/g` real-group backend acts as your Telegram account.** `tgmux group login` stores a gramjs session string (encrypted, secret `tg-user-session`). That session has the full power of the account: read every chat, send as you, join and leave groups. tgmux only uses it to create a megagroup, invite this daemon's bots, promote them (change info, delete/pin messages, invite users, manage topics; never add admins) and export an invite link, but anything running as your OS user can decrypt it like any other secret (see above). It is opt-in (`group.backend: "mtproto"`/`"auto"` or `/g --real` after login), never logged or shown, and `tgmux group logout` revokes it at Telegram. Automating a user account is subject to Telegram's terms and flood limits: creating many groups quickly can get the account rate-limited or restricted, and an account can only be in a limited number of groups. tgmux reports flood waits instead of retrying. Do not log in on shared or untrusted hosts, and prefer a dedicated account if you can.
 - **Plain HTTP hub.** `tgmux hub serve` speaks plain HTTP and binds to `127.0.0.1` by default. For remote daemons, put a TLS reverse proxy (Caddy, nginx) in front, or use an SSH tunnel / WireGuard. Never expose the plain port to a network.
 
 ## Per-turn IPC credentials
@@ -73,11 +76,13 @@ What this buys: a credential copied out of a turn (a transcript, a log line, a p
 | `history/<bot>/<chat>.jsonl` | Message history | `0600`, plain text |
 | `history/.spool/hub.jsonl` | Events not yet accepted by the hub | `0600` |
 | `audit/YYYY-MM.jsonl` | Audit log | `0600`, append-only, credential-like fields redacted |
+| `groups.json` | Topics / groups created by `/g`, `/t`, `/tw` and private reply modes (chat, topic, title, creator, bound dir / worktree), private `/reply-mode` per chat | `0600`, atomic writes |
+| secret `tg-user-session` (in `secrets.json`) | `/g` real-group backend: api_id, api_hash and the gramjs session of your Telegram account | encrypted like every secret |
 | `hub/tokens.json` | Hub tokens (only SHA-256 hashes) | `0600` |
 
 ## Audit events
 
-`user.refused`, `ipc.auth_failed` (with `reason`), `send.dm`, `send.dm_denied`, `send.dm_refused`, `admin.denied|users|pair|revoke|promote|demote|sessions|kill`, `secret.rekey`, `secret.backend`, `session.fork_queued`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, `schedule.add|update|remove|pause|resume|done`, `dashboard.schedule` (`action`: pause/resume/remove/run/create/update), `bot.handoff`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
+`user.refused`, `ipc.auth_failed` (with `reason`), `send.dm`, `send.dm_denied`, `send.dm_refused`, `admin.denied|users|pair|revoke|promote|demote|sessions|kill`, `secret.rekey`, `secret.backend`, `session.fork_queued`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, `schedule.add|update|remove|pause|resume|done`, `group.create`, `group.topic`, `group.workspace`, `group.login`, `group.logout`, `dashboard.schedule` (`action`: pause/resume/remove/run/create/update), `bot.handoff`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
 
 ## Rotating credentials
 
@@ -87,3 +92,4 @@ What this buys: a credential copied out of a turn (a transcript, a log line, a p
 - Session IPC credentials: `/restart` (new process, new tokens) or `/close`. The long-lived session secret itself is not rotated; set `ipc.sessionSecret: "never"` so it no longer acts on the chat.
 - Users: `/admin revoke <userId>` in Telegram (or edit `allowedUsers` and restart).
 - Hub tokens: `tgmux hub token revoke <id>` then `tgmux hub token create`.
+- `/g` user-account session: `tgmux group logout` (revokes it at Telegram and deletes it), or end the "tgmux" session under Telegram → Settings → Devices; then `tgmux group login` again if needed.

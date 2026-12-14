@@ -40,6 +40,8 @@ import { runAskHook, runPermHook } from './ask-hook.js';
 import { agyHookInstalled, agyHooksPath, installAgyHook, uninstallAgyHook } from './runners/agy-hooks.js';
 import { UsageLedger } from './usage/ledger.js';
 import { usageCmd } from './usage/cli.js';
+// ---- /g group creation (src/group/)
+import { groupCmd, makeGroupService } from './group/index.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -75,6 +77,7 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
   tgmux agy-hook install|uninstall|status   forward Antigravity ask_question to Telegram
                              (adds/removes a "tgmux" entry in ~/.gemini/config/hooks.json)
+  tgmux group login|logout|status   opt-in real groups for /g: log in your own Telegram account (MTProto)
   tgmux usage [--since 7d] [--until T] [--by day|agent|chat|session|model] [--json]
                              token usage from the ledger ($TGMUX_HOME/usage/usage-YYYY-MM-DD.jsonl)
 `;
@@ -135,6 +138,8 @@ async function main(argv: string[]): Promise<number> {
       return agyHookCmd(rest[0]);
     case 'usage':
       return usageCmd(rest);
+    case 'group':
+      return groupCmd(rest);
     default:
       process.stdout.write(USAGE);
       return cmd ? 1 : 0;
@@ -313,9 +318,13 @@ async function start(consoleMode: boolean): Promise<number> {
     manager.setGroupContext((m) => gc.digest(m), (t) => gc.seen(t));
   }
 
+  // ---- /g group creation (src/group/): one requirement = one topic / group
+  const groupSvc = makeGroupService({ cfg, specs, store, manager, router, canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined), tz });
+
   const commands = {
     // runners: daily budgets (src/usage/budget.ts)
     budget: async (target: Target, arg: string, userId: number) => manager.budgetCommand(target, arg, userId),
+    ...groupSvc.commands(),
     schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed }),
     bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.list(target)))}</pre>`,
     introduce: async (target: Target) => {
@@ -368,7 +377,8 @@ async function start(consoleMode: boolean): Promise<number> {
         }
         const extra = m ? commands[m[1].toLowerCase() as keyof typeof commands] : undefined;
         if (extra) {
-          await router.send(target, await extra(target, m![2], 0));
+          const out = await extra(target, m![2], 0);
+          if (out) await router.send(target, out); // '' = already replied (e.g. /g works in the background)
           return;
         }
         if (m) {
@@ -396,7 +406,9 @@ async function start(consoleMode: boolean): Promise<number> {
             onInbound: (m) => recordInbound(sp.name, m),
             bot: { name: sp.name, allowedUsers: sp.allowedUsers, allowedBots: sp.allowedBots, ownIds: () => botHub.ownIds() },
             commands,
-            onReady: (info) => botHub.register({ spec: sp, ...info }),
+            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info)),
+            addressed: (t, raw) => groupSvc.addressed(t, raw),
+            route: (m) => groupSvc.route(m),
             lifecycle: false,
           }),
         );

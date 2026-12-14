@@ -29,6 +29,7 @@
     "typescript": "^7.0.2"
   },
   "optionalDependencies": {
-    "@napi-rs/canvas": "^1.2.1"
+    "@napi-rs/canvas": "^1.2.1",
+    "telegram": "^2.26.22"
   }
 }

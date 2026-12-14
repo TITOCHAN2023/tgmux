@@ -90,6 +90,8 @@
           el('a', { href: `/term/${s.id}`, target: '_blank', rel: 'noopener', text: '唯讀終端' }),
           el('button', { class: 'link', text: '可寫終端', onclick: () => openWritable(s.id) }),
         );
+      } else {
+        ops.append(el('span', { class: 'muted', text: '無終端（協定模式）', title: '這個 agent 透過協定溝通，沒有終端畫面' }));
       }
       const stop = el('button', { class: 'link', text: '中斷', title: '中斷目前回合，會話保留', onclick: () => action(s.id, 'interrupt') });
       stop.disabled = s.status !== 'busy';
@@ -111,6 +113,49 @@
     }
     $('sessions-empty').hidden = sessions.length > 0;
     $('sessions-meta').textContent = `${sessions.length} 個進行中 · 每 5 秒更新`;
+  }
+
+  function where(t) {
+    return (t.bot ? `${t.bot} · ` : '') + (t.threadId ? `${t.chatId} / ${t.threadId}` : String(t.chatId));
+  }
+
+  async function resume(s) {
+    const warn = s.replaces ? `\n那個聊天／話題目前的會話 ${s.replaces.slice(0, 8)} 會先被關閉。` : '';
+    if (!confirm(`恢復會話 ${s.id.slice(0, 8)}？${warn}`)) return;
+    try {
+      await api(`/api/sessions/${s.id}/resume`, { method: 'POST' });
+      showError('');
+      location.hash = '#sessions';
+    } catch (e) {
+      showError(`恢復失敗：${e.message}`);
+      loadClosed();
+    }
+  }
+
+  async function loadClosed() {
+    const { sessions } = await api('/api/sessions/closed');
+    const tb = $('closed');
+    tb.replaceChildren();
+    for (const s of sessions) {
+      const ops = el('td', { class: 'actions' });
+      const b = el('button', { class: 'link', text: '恢復', onclick: () => resume(s) });
+      if (!s.resumable) {
+        b.disabled = true;
+        b.title = `agent「${s.agent}」已不在設定中`;
+      }
+      ops.append(b);
+      tb.append(el('tr', {},
+        el('td', { class: 'mono', text: s.id.slice(0, 8) }),
+        el('td', {}, s.title ? el('div', { text: s.title }) : null, s.lastPrompt ? el('div', { class: 'muted small', text: s.lastPrompt }) : null),
+        el('td', { text: s.agent + (s.cliSession ? '' : '（未開始）') }),
+        el('td', { class: 'mono', text: where(s.target) }),
+        el('td', { class: 'mono path', text: s.cwd }),
+        el('td', { text: fmtTime(s.closedAt) }),
+        ops,
+      ));
+    }
+    $('closed-empty').hidden = sessions.length > 0;
+    $('closed-meta').textContent = `${sessions.length} 個（保留最近關閉的會話）`;
   }
 
   const SCHED_STATE = { active: '進行中', finished: '已執行完', done: '已完成', expired: '已到期', missed: '已錯過' };
@@ -423,7 +468,7 @@
     $('usage-meta').textContent = s.rows.length ? (s.invalid ? `${s.invalid} 行格式無效，未計入` : '') : '這段期間沒有用量紀錄';
   }
 
-  const LOADERS = { sessions: loadSessions, schedules: loadSchedules, runs: loadRuns, usage: loadUsage, agents: loadAgents, config: loadConfig, logs: loadLogs };
+  const LOADERS = { sessions: loadSessions, closed: loadClosed, schedules: loadSchedules, runs: loadRuns, usage: loadUsage, agents: loadAgents, config: loadConfig, logs: loadLogs };
 
   function route() {
     let tab = (location.hash || '#sessions').slice(1);

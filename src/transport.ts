@@ -16,6 +16,12 @@ export interface SendOpts {
   replyTo?: number;
   /** Plain-text fallback if the HTML is rejected. */
   plain?: string;
+  /**
+   * The text is Bot API 10.1 Rich Markdown, sent with sendRichMessage / editMessageText
+   * `rich_message` (streamMode "rich"; src/rich.ts). An option rather than a method so
+   * transport decorators (history, triggers, routing) pass it through unchanged.
+   */
+  rich?: boolean;
 }
 
 /** What the core needs from a chat platform. Telegram implements it; the console does for local testing. */
@@ -34,4 +40,6 @@ export interface Transport {
   editPhoto?(t: Target, messageId: number, png: Buffer, opts?: PhotoOpts): Promise<void>;
   /** Bot API 9.3 sendMessageDraft: stream partial text (private chats). Throws where unsupported. */
   draft?(t: Target, draftId: number, html: string): Promise<void>;
+  /** Bot API 10.1 sendRichMessageDraft (private chats; streamMode "rich"). Throws where unsupported. */
+  richDraft?(t: Target, draftId: number, markdown: string): Promise<void>;
 }

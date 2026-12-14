@@ -1,0 +1,8 @@
+ ███ GEMINI
+Tips for getting started:
+1. Ask questions, edit files, or run commands.
+
+╭──────────────────────────────────────────────────────────────╮
+│ >   Type your message or @path/to/file                         │
+╰──────────────────────────────────────────────────────────────╯
+~/proj (main)          no sandbox          gemini-2.5-pro (99% context left)

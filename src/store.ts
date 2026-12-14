@@ -173,6 +173,13 @@ export class Store {
     return Object.values(this.s.sessions).filter((r) => r.status === 'active');
   }
 
+  /** Closed sessions of every chat and bot, most recently closed first (dashboard). */
+  listClosed(): SessionRec[] {
+    return Object.values(this.s.sessions)
+      .filter((r) => r.status === 'closed')
+      .sort((a, b) => (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt));
+  }
+
   /** Every session (active and closed) of one chat and bot, all topics, newest first. */
   listForChat(chatId: number, bot?: string): SessionRec[] {
     const b = bot || primaryBot;
