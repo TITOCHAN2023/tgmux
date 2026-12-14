@@ -96,6 +96,16 @@ test('send mode: no final → one reminder pasted into the CLI, then the answer'
   assert.ok(e.fakeLines().some((l) => /^msg <tgmux_reminder>/.test(l)));
 });
 
+test('a permission dialog in the TUI (bullet blinking) reaches the chat as buttons; pressing one answers it', async () => {
+  await sleep(4000);
+  const after = e.lastId();
+  e.say('perm cleanup');
+  const ask = await e.waitMsg(/等待確認[\s\S]*Do you want to proceed/, { after, timeout: 30000 });
+  assert.ok(ask.buttons.flat().some((b) => /^1\. Yes/.test(b.text)), JSON.stringify(ask.buttons));
+  await e.press(ask, /^1\. Yes/);
+  await e.waitMsg(/🟢 完成[\s\S]*allowed cleanup/, { after, timeout: 30000 });
+});
+
 test('/stop interrupts a running turn; card says interrupted', async () => {
   await sleep(4000);
   const after = e.lastId();

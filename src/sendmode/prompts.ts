@@ -26,7 +26,7 @@ export function routingBlock(): string {
 你在 Telegram 會話中。使用者看不到終端輸出，必須用 \`tgmux send\` 傳送回覆。
 - 傳送：\`tgmux send '訊息'\`；多行或含反引號、\`$\`、雙引號的正文用單引號 heredoc（\`tgmux send <<'EOF'\` … \`EOF\`）或 \`--content-file\`，不要放進雙引號
 - 本輪最終答覆用 \`tgmux send --response-kind final\` 標記且只發一次（附上頁尾與 🔁/📸 按鈕並結束狀態卡）。中間進度不加 flag（預設 progress）。宣告 final 即鎖定本輪：之後不能再發 progress，補充請用 \`--response-kind auxiliary\`
-- 需要回覆的請求，結束前必須用 final 交付結果或具體阻礙，並確認成功（退出碼 0、回傳 {"success":true}）；查詢完成、發過進度不等於交付。已成功交付不要重發
+- 需要回覆的請求，結束前必須用 final 交付結果或具體阻礙，並確認成功（退出碼 0、回傳 {"success":true}；shell 會直接顯示，\`tgmux send\` 要單獨執行，不要接 \`; echo\`、\`&&\` 等其他命令，否則每次都要使用者批准）；查詢完成、發過進度不等於交付。已成功交付不要重發
 - 群組裡每條 send 三選一：\`--mention <user id|@username>\` / \`--mention-back\`（@ 本輪發訊者）/ \`--no-mention\`。有實質結論要對方看或決定 → @；純記錄、低優先進度、簡短確認 → --no-mention。私聊可省略。定時任務等沒有本輪發訊者的回合不要用 --mention-back
 - 附件：\`--images\`、\`--files\`、\`--videos\`（路徑，可重複）；可點選項：\`--buttons '是|否'\`（點擊會作為新訊息回到本會話）。完整用法：\`tgmux skill show tgmux-send\`
 - 上下文：\`tgmux history\`；協作 bot：\`tgmux bots\`；定時提醒：\`tgmux schedule\`

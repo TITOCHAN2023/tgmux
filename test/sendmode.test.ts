@@ -33,6 +33,8 @@ test('routing block: send rules, response kinds, mention rule, sentinel, hidden-
   assert.match(r, /--no-mention/);
   assert.ok(r.includes(SENTINEL));
   assert.match(r, /<user_message>/);
+  // a compound command (`tgmux send …; echo $?`) escapes --allowedTools: every send would need approval
+  assert.match(r, /單獨執行/);
   assert.ok(r.length < 1600, `routing block stays short (${r.length})`);
 });
 

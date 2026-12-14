@@ -16,6 +16,8 @@
 #   silent <text>        prints <text> on screen and never calls tgmux send
 #   handoff <bot> <text> tgmux handoff <bot> <text>, then final "handed"
 #   sh <cmd>             runs <cmd>; its stdout (one line) becomes the final reply
+#   perm <text>          a permission dialog (bullet blinking like Claude's) until 1 / 2 is
+#                        pressed; then final "allowed <text>" or "denied <text>"
 #   anything else        final reply "ok: <text>"
 # FAKE_TGMUX (the tgmux command) and FAKE_LOG (argv / message log) come from the environment
 # file next to this script.
@@ -56,6 +58,25 @@ busy() {
   return 0
 }
 
+permission() {
+  # Claude's permission dialog; the tool bullet blinks while it waits. Returns 0 for 1 (Yes).
+  local on=1 k
+  while true; do
+    printf '\e[2J\e[H'
+    printf 'Fake Claude Code\r\n\r\n'
+    if [ "$on" = 1 ]; then printf '● Bash(rm -rf build)\r\n'; else printf '  Bash(rm -rf build)\r\n'; fi
+    printf '\e[34;1H' # Claude draws its dialogs at the bottom of the pane
+    printf ' Bash command\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n'
+    on=$((1 - on))
+    if IFS= read -rsn1 -t 1 k; then # about once per tgmux screen poll, like Claude's blink
+      case "$k" in
+        1 | $'\r' | $'\n') return 0 ;;
+        2 | $'\e') return 1 ;;
+      esac
+    fi
+  done
+}
+
 handle() {
   local msg="$1" body cmd rest
   if [[ "$msg" == *"<user_message>"* ]]; then
@@ -67,7 +88,7 @@ handle() {
   # The command is the first line that starts with a known verb (workflow / schedule / trigger
   # notes come around it); else the last non-empty line.
   local line
-  line="$(printf '%s\n' "$body" | grep -m1 -E '^(echo|progress|aux|buttons|file|image|dm|mention|slow|silent|handoff|sh)( |$)')"
+  line="$(printf '%s\n' "$body" | grep -m1 -E '^(echo|progress|aux|buttons|file|image|dm|mention|slow|silent|handoff|sh|perm)( |$)')"
   [ -z "$line" ] && line="$(printf '%s' "$body" | sed -e '/^[[:space:]]*$/d' | tail -n 1)"
   body="$line"
   printf 'msg %s\n' "$body" >>"$LOG"
@@ -100,6 +121,8 @@ handle() {
       local out
       out="$(bash -c "$rest" 2>&1 | tail -n 1)"
       send --response-kind final --no-mention "$out"; last="$out" ;;
+    perm)
+      if permission; then send --response-kind final --no-mention "allowed $rest"; last="allowed $rest"; else send --response-kind final --no-mention "denied $rest"; last="denied $rest"; fi ;;
     /*) last="slash $body" ;;
     *) send --response-kind final --no-mention "ok: $body"; last="ok: $body" ;;
   esac
