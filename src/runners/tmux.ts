@@ -9,6 +9,8 @@ import { ClaudeTranscriptUsage } from './usage.js';
 
 /** How long a forwarded AskUserQuestion may wait for the Telegram answer (seconds, Claude hook timeout). */
 export const ASK_HOOK_TIMEOUT_S = 35 * 60;
+/** PermissionRequest hook timeout (seconds): above the daemon's wait (PERM_WAIT_MS), so tgmux decides first. */
+export const PERM_HOOK_TIMEOUT_S = 16 * 60;
 
 const pexec = promisify(execFile);
 export const TMUX_SOCKET = 'tgmux';
@@ -35,6 +37,8 @@ export interface TmuxRunnerOptions extends RunnerOptions {
   hookCommand: string;
   /** Transcript path from an earlier run, for reattaching to a live tmux session. */
   transcriptPath?: string;
+  /** Register the PermissionRequest hook (default true). */
+  permissionHook?: boolean;
 }
 
 /**
@@ -81,6 +85,9 @@ export class TmuxRunner implements Runner {
         Notification: [{ hooks: [{ type: 'command', command: `${this.o.hookCommand} notification` }] }],
         // AskUserQuestion goes to Telegram; the hook blocks until the user answers there.
         PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: `${this.o.hookCommand} ask-claude`, timeout: ASK_HOOK_TIMEOUT_S }] }],
+        // Permission dialogs become allow / allow always / deny buttons. When the hook prints nothing
+        // (daemon unreachable), Claude shows its dialog and the Notification path above takes over.
+        ...(this.o.permissionHook === false ? {} : { PermissionRequest: [{ hooks: [{ type: 'command', command: `${this.o.hookCommand} perm-claude`, timeout: PERM_HOOK_TIMEOUT_S }] }] }),
       },
     };
     const claudeArgs = [
@@ -213,6 +220,11 @@ export class TmuxRunner implements Runner {
       return;
     }
     if (e.isSidechain) return;
+    // `/rename` (bare: Claude picks the name) is recorded as a custom-title entry.
+    if (e.type === 'custom-title' && typeof e.customTitle === 'string' && e.customTitle.trim()) {
+      this.ev.title?.(e.customTitle.trim().slice(0, 64));
+      return;
+    }
     if (e.type === 'user') {
       for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
         if (b?.type === 'tool_result') this.ev.toolResult?.(b.tool_use_id, !b.is_error);
@@ -248,6 +260,13 @@ export class TmuxRunner implements Runner {
     const title = name.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 64);
     if (!title) return false;
     await this.send(`/rename ${title}`);
+    return true;
+  }
+
+  /** Bare `/rename`: Claude names the session from the conversation (verified on 2.1.346). Only when idle. */
+  async renameSelf(): Promise<boolean> {
+    if (!this.ready || this.dead) return false;
+    await this.send('/rename');
     return true;
   }
 

@@ -44,6 +44,8 @@ export interface SessionRec {
   callerId?: number;
   /** Model override for this session (scheduled task --model); passed to the CLI at launch. */
   model?: string;
+  /** /fork requests queued while this session was busy (persisted so a daemon restart keeps them). */
+  pendingForks?: { target: Target; task: string; at?: number }[];
 }
 
 /** Chat-wide (all topics) preferences. */
