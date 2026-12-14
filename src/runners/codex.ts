@@ -106,14 +106,26 @@ abstract class CodexBase implements Runner {
       case 'item/started': {
         const it = p.item || {};
         if (it.type === 'agentMessage') this.ev.textBreak();
-        else if (it.type === 'commandExecution') this.ev.tool(`🔧 shell: ${shellCmd(it.command)}`);
+        else if (it.type === 'commandExecution') this.ev.tool(`🔧 shell: ${shellCmd(it.command)}`, it.id);
         else if (it.type === 'fileChange') {
           const files = (it.changes || []).map((c: any) => c.path).filter(Boolean);
-          this.ev.tool(`🔧 edit: ${files.join(', ').slice(0, 160) || 'files'}`);
-        } else if (it.type === 'mcpToolCall') this.ev.tool(`🔧 ${it.server ?? 'mcp'}.${it.tool ?? ''}`);
-        else if (it.type === 'webSearch') this.ev.tool(`🔧 web search: ${it.query ?? ''}`);
+          this.ev.tool(`🔧 edit: ${files.join(', ').slice(0, 160) || 'files'}`, it.id);
+        } else if (it.type === 'mcpToolCall') this.ev.tool(`🔧 ${it.server ?? 'mcp'}.${it.tool ?? ''}`, it.id);
+        else if (it.type === 'webSearch') this.ev.tool(`🔧 web search: ${it.query ?? ''}`, it.id);
         break;
       }
+      case 'item/completed': {
+        const it = p.item || {};
+        if (it.id && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch'].includes(it.type)) {
+          const failed = it.status === 'failed' || it.status === 'declined' || (typeof it.exitCode === 'number' && it.exitCode !== 0);
+          this.ev.toolResult?.(it.id, !failed);
+        }
+        break;
+      }
+      case 'item/reasoning/summaryTextDelta':
+      case 'item/reasoning/textDelta':
+        if (p.delta) this.ev.thinking?.(p.delta);
+        break;
       case 'turn/started':
         this.turnId = p.turn?.id;
         this.inTurn = true;

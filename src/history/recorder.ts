@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Target } from '../store.js';
-import type { SendOpts, Transport } from '../transport.js';
+import type { PhotoOpts, SendOpts, Transport } from '../transport.js';
 import type { HistoryEvent } from './types.js';
 
 export interface RecorderOpts {
@@ -98,6 +98,19 @@ export class RecordingTransport implements Transport {
 
   react(t: Target, messageId: number, emoji: string): Promise<void> {
     return this.inner.react(t, messageId, emoji);
+  }
+
+  // ---- display (src/display.ts): terminal screenshots and drafts are not conversation, so not recorded.
+  sendPhoto(t: Target, png: Buffer, opts?: PhotoOpts): Promise<number> {
+    return this.inner.sendPhoto ? this.inner.sendPhoto(t, png, opts) : Promise.reject(new Error('photos are not supported here'));
+  }
+
+  editPhoto(t: Target, messageId: number, png: Buffer, opts?: PhotoOpts): Promise<void> {
+    return this.inner.editPhoto ? this.inner.editPhoto(t, messageId, png, opts) : Promise.reject(new Error('photos are not supported here'));
+  }
+
+  draft(t: Target, draftId: number, html: string): Promise<void> {
+    return this.inner.draft ? this.inner.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
   }
 
   /** Record edits still waiting for their debounce (call on shutdown). */

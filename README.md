@@ -10,7 +10,8 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
   - `stream`（預設）：`claude -p` 搭配 stream-json 常駐行程。結構化事件，不需要讀終端畫面。
   - `tmux`：互動式 Claude 跑在 tmux 裡，可以 `tmux attach` 進去看真正的 TUI。輸出來自 Claude 的 transcript，回合邊界由 Claude 的 `SessionStart`、`Stop`、`Notification` hook 回報。
 - 私聊和 Forum 超級群的話題都支援，每個話題各自是獨立的會話
-- 串流回覆：文字即時更新，工具呼叫顯示成一行摘要，超過 4096 字自動分段
+- 串流回覆：文字即時更新，超過 4096 字自動分段；回覆上方有狀態列（狀態、agent、經過時間、目前的工具），下面是可展開的工具時間軸（✓／✗）和思考片段，結尾顯示用量
+- 終端截圖：tmux 型 agent 可以 `/screenshot` 拿一張彩色終端截圖，或 `/display screenshot` 讓執行中持續更新同一張截圖（對齊 botmux 的截圖卡片）
 - 權限審批：Claude 要執行工具時，Telegram 會出現「允許／拒絕」按鈕（tmux 模式會轉發 TUI 上的選項）
 - 提問轉發：agent 問使用者問題（Claude AskUserQuestion、Codex request_user_input、Antigravity ask_question）時，Telegram 會出現選項按鈕，答案再交回 agent
 - 用量：各 runner 每回合回報 token 用量（有的 CLI 也回報花費與 context 視窗）
@@ -85,6 +86,8 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 | `editIntervalMs` | `1500` | 串流訊息兩次編輯之間的最短間隔 |
 | `agents` | 內建清單 | 自訂或覆寫 agent：`{"id": {"driver": "tui", "command": ["opencode"], "options": {...}, "sandbox": false}}`，見下方「支援的 CLI」 |
 | `showUsageInFooter` | `true` | CLI 有回報用量時，在回覆結尾顯示輸入／輸出 token 和上下文用量 |
+| `streamMode` | `edit` | 私聊的串流方式：`edit` 反覆編輯回覆訊息；`draft` 用 Bot API 9.3 的 `sendMessageDraft` 串流文字（打字動畫），回合結束再送出完整訊息。群組一律用 `edit`；伺服器不支援時自動改回 `edit` |
+| `screenshot` | 自動偵測 | 終端截圖：`fonts`（`mono`、`cjk`、`emoji` 字型檔路徑）、`fontSize`（預設 14）、`scale`（預設 1.5）、`intervalMs`（即時截圖間隔，預設 10000），見下方「回覆狀態列與終端截圖」 |
 | `timezone` | 主機時區 | 定時任務用的 IANA 時區（例如 `Asia/Taipei`）；環境變數 `TGMUX_TIMEZONE` 優先 |
 | `bots` | 無（單一 bot） | 多個 bot，見下方「多 bot 協作」 |
 | `dashboard` | `{"enabled": true, "host": "127.0.0.1", "port": 7895}` | 管理後台；另可設 `publicUrl`（反向代理後的網址）、`termLinkMinutes`（可寫終端連結有效分鐘數，預設 60） |
@@ -139,12 +142,44 @@ tgmux service uninstall
 | `/rename <名稱>` | 幫會話取名，顯示在 `/status`、`/sessions`、管理後台和 `tgmux list` |
 | `/restart` | 重新啟動 CLI 行程，用 resume 接續原本的上下文 |
 | `/fork <任務>` | 分叉出新會話並把任務當第一則訊息。Claude 用 `--resume <id> --fork-session`、Codex 用 `thread/fork`，完整繼承上下文；其他 CLI 會附上原會話近期對話紀錄的摘要。Forum 超級群（bot 需有管理話題權限）和開了話題的私聊會建立新話題；其他聊天則由新會話取代目前會話（原會話可用 `/resume` 回去） |
-| `/cot on\|off` | 顯示或隱藏回覆裡的工具呼叫行（🔧），整個聊天適用 |
+| `/cot on\|off` | 顯示或隱藏回覆裡的工具時間軸和思考片段，整個聊天適用（狀態列仍會顯示） |
+| `/screenshot`（`/shot`） | 傳一張目前的終端截圖（tmux 型 agent） |
+| `/display screenshot\|hidden` | 這個會話的即時截圖開關（會保存）：開啟時，回合執行中會持續更新同一張截圖 |
 | `/usage` | 目前會話、這個聊天今天和近 7 天的 token 用量 |
 | `/schedule …` | 定時任務：`/schedule 每天9:00 內容` 新增，`/schedule list`、`/schedule remove\|pause\|resume\|run <id>` 管理 |
 | `/bots` | 列出這個 daemon 的 bot 和它們在不在這個聊天室 |
 
 其他以 `/` 開頭的訊息會原樣交給 Claude。
+
+## 回覆狀態列與終端截圖
+
+每個回合的回覆分成狀態列和內容：
+
+```
+✍️ 回覆中 · claude · 1m05s
+┃ …另外 12 個工具
+┃ ✓ Read: src/reply.ts
+┃ ✗ Bash: npm test
+┃ ▸ Edit: src/status.ts          ← 可展開的引用區塊
+┃ 💭 先看測試為什麼失敗…          ← 思考片段（CLI 有提供時）
+
+（回覆內容）
+
+輸入 12k · 輸出 1.2k · 上下文 45k/200k (23%)
+```
+
+- 狀態：🟡 思考中、🔧 執行工具、✍️ 回覆中、⏸ 等待你的回應（權限或提問）、✅ 完成、✗ 出錯、⏹ 已中斷。經過時間會自動更新（私聊每 5 秒、群組每 10 秒）。
+- 工具結果（✓／✗）來自 Claude（stream-json 與 tmux transcript）、Codex、ACP；畫面擷取型的 TUI 只有工具名稱。思考片段來自 Claude 的 thinking、Codex 的 reasoning 摘要、ACP 的 thought。`/cot off` 會隱藏工具時間軸和思考片段。
+- 回覆很長時分成多則訊息，狀態列在最後一則的開頭；內容不會因為狀態列被截掉。
+- 執行中的按鈕：⏹ 停止、📸 截圖、🖥 終端（tmux 型 agent；🖥 走 `/term` 流程，連結一律私訊）。結束後：🔁 重試、📸 截圖。
+
+**終端截圖**（tmux 型 agent）：用 `tmux capture-pane -e` 擷取畫面，再用 `@napi-rs/canvas` 畫成 PNG（深色主題、16／256／全彩、粗體、中日韓字元佔兩格）。
+
+- `/screenshot` 傳一張截圖；結束後按 📸 也一樣。
+- `/display screenshot` 打開即時截圖（每個會話各自保存）：回合執行中，同一張圖每 10 秒更新一次（`editMessageMedia`），你傳訊息或按按鈕後 1 秒再更新一次；畫面沒變就不更新，回合結束時更新最後一張並移除按鈕。執行中按 📸 會切換這個開關。
+- 同一個聊天室的截圖上傳至少相隔 3 秒。
+- `@napi-rs/canvas` 是選用相依套件（`npm install` 預設會裝，平台有預編譯檔）。沒裝或載入失敗時，截圖改成 `<pre>` 文字畫面。設 `TGMUX_NO_CANVAS=1` 可以強制用文字。
+- 字型不隨專案附帶。依序找：`config.json` 的 `screenshot.fonts`、環境變數 `TGMUX_FONT_MONO`／`TGMUX_FONT_CJK`／`TGMUX_FONT_EMOJI`、`~/.tgmux/fonts/`、常見系統路徑（DejaVu Sans Mono、Noto Sans CJK、Noto Color Emoji、macOS 的 Menlo／PingFang），最後用 `fc-match`。Debian／Ubuntu 可以裝 `fonts-dejavu-core fonts-noto-cjk fonts-noto-color-emoji`。
 
 ## 支援的 CLI
 
@@ -308,6 +343,8 @@ Telegram ──long polling──▶ tg.ts ──▶ manager.ts ──▶ runner
    └──── reply.ts (throttled edits) ◀──┘   │
                                   ipc.ts ◀─┴── `tgmux send` / `tgmux hook`  (unix socket + per-session secret)
 ```
+
+- `reply.ts` 加 `status.ts`：回覆的狀態列、工具時間軸、思考片段；`display.ts` 加 `screenshot.ts`：tmux 畫面截圖（PNG 或文字）。
 
 - 會話鍵是 `<bot>/chatId:threadId`。狀態存在 `~/.tgmux/state.json`（權限 600）。
 - 子行程拿不到 bot token：`TGMUX_*`、`BOTMUX_*`、`CLAUDECODE*` 這些環境變數會先清掉。tmux 模式使用獨立的 socket（`tmux -L tgmux`）。

@@ -109,6 +109,22 @@ export interface Config {
   editIntervalMs: number;
   /** Show token in/out and context usage in the reply footer when the CLI reports them. Default true. */
   showUsageInFooter?: boolean;
+  /**
+   * How private-chat replies stream: 'edit' (default) edits the reply message;
+   * 'draft' streams the text with Bot API 9.3 sendMessageDraft and sends it when done.
+   * Groups always use 'edit'.
+   */
+  streamMode?: 'edit' | 'draft';
+  /** Terminal screenshots (/screenshot, /display). Fonts default to auto-detection (common paths, fc-match). */
+  screenshot?: {
+    fonts?: { mono?: string; cjk?: string; emoji?: string };
+    /** px, default 14 */
+    fontSize?: number;
+    /** pixel scale, default 1.5 */
+    scale?: number;
+    /** live refresh while a turn runs, default 10000 */
+    intervalMs?: number;
+  };
 }
 
 export const HOME = process.env.TGMUX_HOME || path.join(os.homedir(), '.tgmux');

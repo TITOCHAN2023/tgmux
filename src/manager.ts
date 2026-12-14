@@ -9,6 +9,7 @@ import type { IpcRequest } from './ipc.js';
 import { log, warn } from './log.js';
 import { escapeHtml, mdToHtml } from './render.js';
 import { ReplyStream } from './reply.js';
+import { capturePane, DisplayHub, type DisplayMode } from './display.js';
 import { AcpRunner } from './runners/acp.js';
 import { CodexAppRunner, CodexTmuxRunner } from './runners/codex.js';
 import { StreamRunner } from './runners/stream.js';
@@ -106,6 +107,7 @@ export class Manager {
     private binDir: string,
   ) {
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
+    this.display = this.makeDisplay();
   }
 
   // ---------------------------------------------------------------- inbound
@@ -127,7 +129,7 @@ export class Manager {
 
     if (m.auto?.notice) await this.tx.send(m.target, m.auto.notice).catch((e) => warn('auto notice', e?.message));
     if (m.auto?.silent && !live.busy) {
-      live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs });
+      live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0 });
       live.busy = true;
     } else if (live.busy) {
       // Claude queues it; the answer lands in the running reply or a new one.
@@ -137,6 +139,7 @@ export class Manager {
       live.busy = true;
       await live.reply.begin();
     }
+    this.display.poke(rec); // display: refresh the live screenshot +1 s after input
 
     try {
       const runner = await this.ensureRunner(live);
@@ -207,6 +210,10 @@ export class Manager {
         await this.closeSession(rec);
         return `已關閉會話 <code>${rec.id.slice(0, 8)}</code>${rec.title ? `（${escapeHtml(rec.title)}）` : ''}。下一則訊息會開新會話；要回到這個會話用 /resume。`;
       }
+      case 'screenshot': // display
+      case 'shot':
+      case 'display':
+        return this.displayCommand(target, cmd, arg);
       default:
         return this.sessionCommand(target, cmd, arg);
     }
@@ -225,8 +232,10 @@ export class Manager {
       const live = this.live.get(id);
       if (!live?.busy) return '已經結束了';
       await this.interrupt(live);
+      this.display.poke(live.rec);
       return '正在停止…';
     }
+    if (kind === 'shot' || kind === 'disp' || kind === 'retry') return this.displayButton(kind, id, key);
     const ask = this.asks.get(id);
     if (!ask) return '這個請求已失效';
     const live = this.live.get(ask.sessionId);
@@ -240,12 +249,14 @@ export class Manager {
       live.runner.answerPermission?.(ask.requestId!, opt);
       const label = ask.labels?.[Number(key)] ?? opt;
       await this.closeAsk(id, label);
+      this.display.poke(live.rec);
       return label;
     }
     if (kind === 'tk') {
       const keys = key === 'esc' ? ['Escape'] : key === 'enter' ? ['Enter'] : [key];
       await live.runner.sendKeys?.(...keys);
       await this.closeAsk(id, key === 'esc' ? '❌ 已按 Esc' : `✅ 已選 ${key}`);
+      this.display.poke(live.rec);
       // Rejecting a tool in the TUI ends the turn without a Stop hook.
       if (key === 'esc' && live.busy) await this.endTurn(live, 'interrupted');
       return '已送出';
@@ -263,6 +274,7 @@ export class Manager {
     const tok = crypto.randomBytes(5).toString('hex');
     const ask: PendingAsk = { sessionId: live.rec.id, target: live.rec.target, title, ...perm };
     this.asks.set(tok, ask);
+    live.reply?.waiting(true);
     const btns = buttons.map((b) => ({ text: b.text, data: b.data(tok) }));
     ask.messageId = await this.tx.send(live.rec.target, `${title}\n${body}`, {
       buttons: btns.length > 3 ? btns.map((b) => [b]) : [btns],
@@ -273,6 +285,7 @@ export class Manager {
     const ask = this.asks.get(tok);
     if (!ask) return;
     this.asks.delete(tok);
+    this.syncWaiting(ask.sessionId);
     if (ask.messageId) await this.tx.edit(ask.target, ask.messageId, `${ask.title}\n<i>${escapeHtml(result)}</i>`).catch(() => {});
   }
 
@@ -308,6 +321,7 @@ export class Manager {
       };
       q.timer.unref?.();
       this.questions.set(tok, q);
+      this.live.get(rec.id)?.reply?.waiting(true);
       void this.renderQuestion(q).catch((e) => {
         warn('ask: cannot show question', e?.message);
         void this.closeQuestions(q, undefined, '無法顯示問題');
@@ -423,6 +437,7 @@ export class Manager {
   private async closeQuestions(q: Questionnaire, answers: string[][] | undefined, note?: string, timedOut = false): Promise<void> {
     if (!this.questions.delete(q.tok)) return;
     clearTimeout(q.timer);
+    this.syncWaiting(q.sessionId);
     q.resolve({ answers, timedOut });
     const req = { id: q.tok, questions: q.questions };
     const html = `❓ <b>${escapeHtml(q.agent)} 提問</b>\n${escapeHtml(describeAnswers(req, answers).slice(0, 3000))}${note ? `\n<i>${escapeHtml(note)}</i>` : ''}`;
@@ -859,6 +874,78 @@ export class Manager {
     return this.termLinker(rec.id);
   }
 
+  // ================================================================ display (src/display.ts)
+  // Terminal screenshots (/screenshot, /display, 📸), the 🖥 / 🔁 buttons, waiting state.
+
+  private display!: DisplayHub;
+
+  private makeDisplay(): DisplayHub {
+    const shot = this.cfg.screenshot;
+    return new DisplayHub({
+      tx: this.tx,
+      capture: async (rec) => {
+        const name = this.terminalOf(rec.id);
+        return name ? capturePane(name) : undefined;
+      },
+      saveMode: (rec, mode) => this.store.update(rec, { display: mode }),
+      shot: { fonts: shot?.fonts, fontSize: shot?.fontSize, scale: shot?.scale },
+      intervalMs: shot?.intervalMs,
+    });
+  }
+
+  /** Target of an active session (🖥 button → /term flow). */
+  sessionTarget(id: string): Target | undefined {
+    const rec = this.store.get(id);
+    return rec?.status === 'active' ? rec.target : undefined;
+  }
+
+  /** The reply waits on the user while any permission request or question of the session is open. */
+  private syncWaiting(sessionId: string): void {
+    const open = [...this.asks.values()].some((a) => a.sessionId === sessionId) || [...this.questions.values()].some((q) => q.sessionId === sessionId);
+    if (!open) this.live.get(sessionId)?.reply?.waiting(false);
+  }
+
+  private async displayCommand(target: Target, cmd: string, arg: string): Promise<string> {
+    const rec = this.store.activeFor(keyOf(target));
+    if (!rec) return '這裡還沒有會話。';
+    if (!isTmuxAgent(this.spec(rec))) return `<code>${escapeHtml(rec.agent)}</code> 是無終端模式，沒有終端畫面可以截圖。用 /agent 換成 tmux 型的 agent。`;
+    const live = this.live.get(rec.id);
+    if (cmd === 'display') {
+      const a = arg.toLowerCase();
+      const want: DisplayMode | undefined = ['screenshot', 'on', 'shot'].includes(a) ? 'screenshot' : ['hidden', 'off', 'hide'].includes(a) ? 'hidden' : undefined;
+      if (!want) {
+        const cur = this.display.mode(rec);
+        return `終端截圖目前${cur === 'screenshot' ? '<b>開啟</b>：執行中每 10 秒更新一張截圖' : '<b>隱藏</b>'}（這個會話）。\n用法：/display screenshot | hidden\n單張截圖：/screenshot`;
+      }
+      await this.display.setMode(rec, want, !!live?.busy);
+      return want === 'screenshot' ? '已開啟即時截圖：回合執行中會持續更新同一張終端截圖。' : '已隱藏即時截圖。';
+    }
+    const err = await this.display.oneShot(rec, target);
+    return err ? escapeHtml(err) : '';
+  }
+
+  private async displayButton(kind: string, id: string, key?: string): Promise<string> {
+    const rec = this.store.get(id);
+    if (!rec || rec.status !== 'active') return '這個會話已關閉';
+    const live = this.live.get(id);
+    if (kind === 'retry') {
+      const out = await this.retry(rec.target);
+      return out ? out.replace(/<[^>]+>/g, '').slice(0, 180) : '已重送';
+    }
+    if (kind === 'disp') {
+      await this.display.setMode(rec, key === 'screenshot' ? 'screenshot' : 'hidden', !!live?.busy);
+      return key === 'screenshot' ? '已開啟即時截圖' : '已隱藏即時截圖';
+    }
+    // 📸: while running it toggles the live screenshot; afterwards it takes one shot.
+    if (live?.busy) {
+      const on = this.display.mode(rec) !== 'screenshot';
+      await this.display.setMode(rec, on ? 'screenshot' : 'hidden', true);
+      return on ? '已開啟即時截圖（每 10 秒更新）' : '已隱藏即時截圖';
+    }
+    const err = await this.display.oneShot(rec);
+    return err ? err.slice(0, 180) : '已截圖';
+  }
+
   // ---------------------------------------------------------------- IPC (tgmux send / hooks)
 
   async onIpc(req: IpcRequest): Promise<unknown> {
@@ -911,6 +998,7 @@ export class Manager {
 
   async shutdown(): Promise<void> {
     clearInterval(this.reaper);
+    this.display.disposeAll();
     for (const live of this.live.values()) {
       live.stopping = true;
       // tmux sessions keep running on purpose; headless processes are resumed later.
@@ -986,6 +1074,7 @@ export class Manager {
     if (live) {
       live.stopping = true;
       if (live.reply?.running) await live.reply.finish('interrupted', '會話已關閉');
+      this.display.dispose(rec.id);
       await live.runner?.stop();
       this.live.delete(rec.id);
     } else if (tmuxHasSession(tmuxName(rec))) {
@@ -997,12 +1086,26 @@ export class Manager {
   private newReply(live: Live, replyTo?: number): ReplyStream {
     live.turnUsage = undefined;
     live.turnCtx = undefined;
-    return new ReplyStream(this.tx, live.rec.target, {
+    // display: only the newest finished reply keeps its 🔁 / 📸 buttons.
+    live.lastReply?.clearButtons();
+    const rec = live.rec;
+    const tmuxed = isTmuxAgent(this.cfg.agents[rec.agent]);
+    const isPrivate = rec.target.chatId > 0;
+    const reply = new ReplyStream(this.tx, rec.target, {
       intervalMs: this.cfg.editIntervalMs,
-      stopData: `stop:${live.rec.id}`,
+      // Groups share a 20 msg/min budget: refresh the elapsed time less often there.
+      tickMs: isPrivate ? 5000 : 10_000,
+      agent: rec.agent,
+      stopData: `stop:${rec.id}`,
+      shotData: tmuxed ? `shot:${rec.id}` : undefined,
+      termData: tmuxed && this.termLinker ? `term:${rec.id}` : undefined,
+      retryData: `retry:${rec.id}`,
       replyTo,
-      showTools: this.store.chatSettings(live.rec.target.chatId, botOf(live.rec.target)).cot !== false,
+      showTools: this.store.chatSettings(rec.target.chatId, botOf(rec.target)).cot !== false,
+      draft: this.cfg.streamMode === 'draft' && isPrivate,
     });
+    if (tmuxed) this.display.turnStart(rec);
+    return reply;
   }
 
   /** Output with no open reply (queued message, or typed directly into the attached TUI). */
@@ -1025,6 +1128,7 @@ export class Manager {
     live.busy = false;
     live.interrupting = false;
     live.lastActive = Date.now();
+    void this.display.turnEnd(live.rec);
     if (reply?.running) await reply.finish(state, note);
   }
 
@@ -1105,7 +1209,9 @@ export class Manager {
       usage: (u) => this.onUsage(live, u),
       text: (d) => this.replyFor(live).text(d),
       textBreak: () => live.reply?.breakText(),
-      tool: (s) => this.replyFor(live).tool(s),
+      tool: (s, id) => this.replyFor(live).tool(s, id),
+      toolResult: (id, ok) => live.reply?.toolResult(id, ok),
+      thinking: (d) => this.replyFor(live).think(d),
       turnEnd: (info) => {
         const state = live.interrupting ? 'interrupted' : info.ok ? 'done' : 'error';
         const note = info.ok ? (info.costUsd ? `累計 $${info.costUsd.toFixed(3)}` : undefined) : state === 'error' ? info.error : undefined;
@@ -1326,5 +1432,9 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 /fork &lt;任務&gt; 分叉出新會話（繼承上下文，盡量開新話題）
 /cot on|off 顯示／隱藏工具呼叫過程
 /usage 查看 token 用量
+
+/screenshot（/shot）傳一張終端截圖（tmux 型 agent）
+/display screenshot|hidden 執行中持續更新終端截圖／隱藏
+回覆上方是狀態列：狀態、agent、經過時間、目前的工具；按鈕可停止、截圖、開終端，結束後可重試
 
 直接傳文字、圖片或檔案就會交給 CLI。`;

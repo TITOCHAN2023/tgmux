@@ -38,6 +38,8 @@ export interface SessionRec {
   usage?: UsageTotals;
   /** Latest context-window measurement reported by the CLI. */
   context?: { used: number; window?: number };
+  /** /display: live terminal screenshots while a turn runs (tmux-backed sessions). Default hidden. */
+  display?: 'hidden' | 'screenshot';
 }
 
 /** Chat-wide (all topics) preferences. */

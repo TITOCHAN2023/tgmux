@@ -12,7 +12,7 @@ import { Manager, UserError } from './manager.js';
 import { handlePairMessage, PairLimiter } from './pairing.js';
 import { escapeHtml } from './render.js';
 import type { Target } from './store.js';
-import type { SendOpts, Transport } from './transport.js';
+import type { PhotoOpts, SendOpts, Transport } from './transport.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
 
@@ -100,6 +100,33 @@ export class TelegramTransport implements Transport {
   async createTopic(chatId: number, name: string): Promise<number> {
     const t = await this.bot.api.createForumTopic(chatId, name.slice(0, 128));
     return t.message_thread_id;
+  }
+
+  // ---- display (src/display.ts)
+  async sendPhoto(t: Target, png: Buffer, opts?: PhotoOpts): Promise<number> {
+    const m = await this.bot.api.sendPhoto(t.chatId, new InputFile(png, 'screen.png'), {
+      ...this.thread(t),
+      reply_markup: keyboard(opts),
+      ...(opts?.caption ? { caption: opts.caption.slice(0, 1000), parse_mode: 'HTML' as const } : {}),
+    });
+    return m.message_id;
+  }
+
+  async editPhoto(t: Target, id: number, png: Buffer, opts?: PhotoOpts): Promise<void> {
+    try {
+      await this.bot.api.editMessageMedia(
+        t.chatId,
+        id,
+        { type: 'photo', media: new InputFile(png, 'screen.png'), ...(opts?.caption ? { caption: opts.caption.slice(0, 1000), parse_mode: 'HTML' as const } : {}) },
+        { reply_markup: keyboard(opts) },
+      );
+    } catch (e) {
+      if (!isNotModified(e)) throw e;
+    }
+  }
+
+  async draft(t: Target, draftId: number, html: string): Promise<void> {
+    await this.bot.api.sendMessageDraft(t.chatId, draftId, html, { ...this.thread(t), ...(html ? { parse_mode: 'HTML' as const } : {}) });
   }
 }
 
@@ -192,7 +219,16 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   bot.on('callback_query:data', async (ctx) => {
     if (!allowed.has(ctx.from.id)) return ctx.answerCallbackQuery({ text: '未授權' });
-    return ctx.answerCallbackQuery({ text: await manager.onButton(ctx.callbackQuery.data) });
+    const data = ctx.callbackQuery.data;
+    // display: 🖥 runs the /term flow (the writable link only ever goes to a private chat).
+    if (data.startsWith('term:')) {
+      const target = manager.sessionTarget(data.slice(5));
+      if (!target) return ctx.answerCallbackQuery({ text: '這個會話已關閉' });
+      await ctx.answerCallbackQuery({ text: '正在產生終端連結…' });
+      await sendTermLink(bot, tx, manager, target, ctx.callbackQuery.message?.chat.type === 'private', ctx.from.id);
+      return;
+    }
+    return ctx.answerCallbackQuery({ text: await manager.onButton(data) });
   });
 
   bot.on('message', async (ctx) => {
@@ -293,6 +329,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     { command: 'fork', description: '分叉出新會話（繼承上下文）' },
     { command: 'cot', description: '顯示／隱藏工具呼叫過程' },
     { command: 'usage', description: 'token 用量' },
+    { command: 'screenshot', description: '終端截圖（tmux 型 agent）' },
+    { command: 'display', description: '執行中持續更新截圖：screenshot / hidden' },
     ...(hooks.commands?.schedule ? [{ command: 'schedule', description: '定時任務（list / 新增 / 刪除）' }] : []),
     ...(hooks.commands?.bots ? [{ command: 'bots', description: '這個 daemon 的 bot' }] : []),
     { command: 'help', description: '說明' },

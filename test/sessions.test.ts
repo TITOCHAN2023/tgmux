@@ -135,7 +135,7 @@ test('usage events: ledger lines, ownership markers, footer, session totals', as
 
   const final = tx.all().find((h) => h.includes('完成'))!;
   assert.match(final, /輸入 1\.1k · 輸出 20 · 上下文 50k\/200k \(25%\)/);
-  assert.match(final, /🔧 Bash/);
+  assert.match(final, /Bash: ls/); // tool timeline (status panel)
 
   // second turn: cumulative totals grow; ledger sums deltas.
   await m.onMessage({ target: T, text: 'again', fromId: 42 });
