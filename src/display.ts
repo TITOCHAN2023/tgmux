@@ -157,6 +157,13 @@ class LiveShot {
     if (final) await this.frame(true);
   }
 
+  /** Delete the live frame (daemon shutdown); best effort. */
+  async removeFrame(tx: Transport): Promise<void> {
+    if (this.msgId === undefined || !tx.deleteMessage) return;
+    await tx.deleteMessage(this.rec.target, this.msgId).catch(() => {});
+    this.msgId = undefined;
+  }
+
   private frame(final = false): Promise<void> {
     if (this.inFlight) return this.inFlight;
     if (this.stopped && !final) return Promise.resolve();
@@ -276,15 +283,24 @@ export class DisplayHub {
     await l.stop(true);
   }
 
-  /** Session closed / daemon stopping: stop without a final frame. */
+  /** Session closed: stop without a final frame. */
   dispose(id: string): void {
     const l = this.lives.get(id);
     this.lives.delete(id);
     void l?.stop(false);
   }
 
-  disposeAll(): void {
-    for (const id of [...this.lives.keys()]) this.dispose(id);
+  /**
+   * Daemon stopping: stop every live screenshot. In resend mode the live frame is deleted
+   * (its hide button stops working; a resumed turn starts a new frame below the reply).
+   */
+  async disposeAll(): Promise<void> {
+    const all = [...this.lives.entries()];
+    this.lives.clear();
+    for (const [, l] of all) {
+      await l.stop(false);
+      if (this.update === 'resend') await l.removeFrame(this.deps.tx);
+    }
   }
 
   /** Persist the mode; start / stop the live message if a turn is running. */

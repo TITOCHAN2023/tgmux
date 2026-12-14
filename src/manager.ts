@@ -132,6 +132,8 @@ import { scrubEnv } from './env.js';
 
 export class Manager {
   private live = new Map<string, Live>();
+  /** Does the session's tmux session exist (restore); tests swap in a fake. */
+  tmuxAlive: (rec: SessionRec) => boolean = (rec) => tmuxHasSession(tmuxName(rec));
   /** How runners are built; tests swap in a fake. */
   runnerFactory: (spec: AgentSpec, opts: RunnerLaunchOptions, ev: RunnerEvents) => Runner = makeRunner;
   private asks = new Map<string, PendingAsk>();
@@ -1338,10 +1340,10 @@ export class Manager {
       const want: DisplayMode | undefined = ['screenshot', 'on', 'shot'].includes(a) ? 'screenshot' : ['hidden', 'off', 'hide'].includes(a) ? 'hidden' : undefined;
       if (!want) {
         const cur = this.display.mode(rec);
-        return `終端截圖目前${cur === 'screenshot' ? '<b>開啟</b>：執行中每 10 秒更新一張截圖' : '<b>隱藏</b>'}（這個會話）。\n用法：/display screenshot | hidden\n單張截圖：/screenshot`;
+        return `終端截圖目前${cur === 'screenshot' ? '<b>開啟</b>：執行中每 10 秒貼一張新截圖（刪掉上一張）' : '<b>隱藏</b>'}（這個會話）。\n用法：/display screenshot | hidden\n單張截圖：/screenshot`;
       }
       await this.display.setMode(rec, want, !!live?.busy);
-      return want === 'screenshot' ? '已開啟即時截圖：回合執行中會持續更新同一張終端截圖。' : '已隱藏即時截圖。';
+      return want === 'screenshot' ? '已開啟即時截圖：回合執行中每 10 秒貼一張新的終端截圖，最新畫面在最下面。' : '已隱藏即時截圖。';
     }
     const err = await this.display.oneShot(rec, target);
     return err ? escapeHtml(err) : '';
@@ -1444,7 +1446,7 @@ export class Manager {
   async restore(): Promise<void> {
     for (const rec of this.store.listActive()) {
       const spec = this.cfg.agents[rec.agent];
-      const alive = isTmuxAgent(spec) && tmuxHasSession(tmuxName(rec));
+      const alive = isTmuxAgent(spec) && this.tmuxAlive(rec);
       if (rec.turn) await this.resumeTurn(rec, alive).catch((e) => warn('resume turn', rec.id.slice(0, 8), e?.message));
       else if (alive) await this.ensureRunner(this.liveOf(rec)).catch((e) => warn('restore', rec.id, e.message));
     }
@@ -1535,7 +1537,7 @@ export class Manager {
 
   async shutdown(): Promise<void> {
     clearInterval(this.reaper);
-    this.display.disposeAll();
+    await this.display.disposeAll().catch((e) => warn('screenshots', e?.message));
     for (const live of this.live.values()) {
       live.stopping = true;
       const reply = live.reply;
