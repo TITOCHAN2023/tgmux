@@ -10,14 +10,27 @@ import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
 import { Store } from './store.js';
 import { runTelegram } from './tg.js';
+import { runDoctor } from './doctor.js';
+import { formatCode, mintPairingCode } from './pairing.js';
+import { printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
+import { runSetup } from './setup.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
 
 const USAGE = `tgmux — Telegram ↔ Claude Code bridge
 
+  tgmux setup                interactive setup: bot token, default agent, workdir, pairing (--help for flags)
+  tgmux pair [--ttl MIN]     mint a one-time pairing code; DM the bot "/pair <code>" to get allowed
+  tgmux doctor [--offline]   check node, tmux, agent CLIs, token, Telegram reachability, permissions
   tgmux init                 create ~/.tgmux/config.json
   tgmux start                run the daemon (foreground)
+  tgmux start -d             run the daemon in the background (logs: $TGMUX_HOME/logs/tgmux.log)
+  tgmux stop | restart       stop / restart the background daemon
+  tgmux status               daemon status, keep-alive and active sessions
+  tgmux logs [-f] [-n N]     show (and follow) the daemon log
+  tgmux service install [--systemd|--cron] [--dry-run]   keep the daemon alive (systemd --user, else cron)
+  tgmux service uninstall
   tgmux start --console      run against this terminal instead of Telegram (for testing)
   tgmux list                 list active sessions
   tgmux attach <id-prefix>   attach to a tmux-mode session
@@ -30,14 +43,34 @@ async function main(argv: string[]): Promise<number> {
     case 'init':
       return init();
     case 'start':
+      if (rest.includes('-d') || rest.includes('--daemon')) return startDaemon();
       return start(rest.includes('--console'));
+    case 'stop':
+      return stopDaemon();
+    case 'restart':
+      return restartDaemon();
+    case 'logs':
+      return logsCmd(rest);
+    case 'setup':
+      return runSetup(rest);
+    case 'pair':
+      return pairCmd(rest);
+    case 'doctor':
+      return runDoctor({ offline: rest.includes('--offline') });
+    case 'service':
+      return serviceCmd(rest);
     case 'send':
       return send(rest);
     case 'hook':
       return hook(rest[0]);
     case 'list':
-    case 'status':
       return list();
+    case 'status':
+      if (!printDaemonStatus()) return 0;
+      return list().catch((e) => {
+        console.error(`會話：${e?.message || e}`);
+        return 1;
+      });
     case 'attach':
       return attach(rest[0]);
     default:
@@ -46,11 +79,49 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
+function pairCmd(args: string[]): number {
+  const i = args.indexOf('--ttl');
+  const minutes = i >= 0 ? Number(args[i + 1]) : 10;
+  if (!(minutes > 0 && minutes <= 24 * 60)) {
+    console.error('--ttl 要是 1 到 1440 之間的分鐘數');
+    return 1;
+  }
+  const { code, expiresAt } = mintPairingCode(Date.now(), minutes * 60_000);
+  console.log(`配對碼：${formatCode(code)}（${minutes} 分鐘內有效，到 ${new Date(expiresAt).toLocaleTimeString()}；只能用一次，舊的配對碼已失效）`);
+  console.log(`用要加入的 Telegram 帳號私訊 bot：/pair ${formatCode(code)}`);
+  console.log('第一位配對的人會成為管理者。daemon 要在執行中才收得到。');
+  return 0;
+}
+
+function logsCmd(args: string[]): Promise<number> {
+  let n = 50;
+  const i = args.indexOf('-n');
+  if (i >= 0) n = Number(args[i + 1]);
+  if (!Number.isInteger(n) || n < 0) {
+    console.error('usage: tgmux logs [-f] [-n N]');
+    return Promise.resolve(1);
+  }
+  return showLogs(n, args.includes('-f') || args.includes('--follow'));
+}
+
+function serviceCmd(args: string[]): number {
+  const [sub, ...flags] = args;
+  const dryRun = flags.includes('--dry-run');
+  if (sub === 'install') {
+    const mode = flags.includes('--systemd') ? 'systemd' : flags.includes('--cron') ? 'cron' : 'auto';
+    return serviceInstall({ mode, dryRun });
+  }
+  if (sub === 'uninstall') return serviceUninstall({ dryRun });
+  console.error('usage: tgmux service install [--systemd|--cron] [--dry-run] | tgmux service uninstall [--dry-run]');
+  return 1;
+}
+
 function init(): number {
   ensureHome();
   const created = writeDefaultConfig();
   console.log(created ? `created ${paths.config}` : `${paths.config} already exists`);
-  console.log(`Next:
+  console.log(`Tip: \`tgmux setup\` walks through all of this interactively.
+Next:
   1. Create a bot with @BotFather and save its token:  install -m 600 /dev/stdin ${paths.token}  (paste token, Ctrl-D)
   2. Put your Telegram user id into "allowedUsers" in ${paths.config}
      (unknown: start the daemon and DM the bot; it replies with your id)
@@ -71,6 +142,7 @@ async function start(consoleMode: boolean): Promise<number> {
     }
   }
   fs.writeFileSync(paths.pid, String(process.pid), { mode: 0o600 });
+  fs.rmSync(stopMarker(), { force: true });
 
   let manager!: Manager;
   let stop: () => Promise<void>;

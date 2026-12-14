@@ -8,13 +8,14 @@ import type { Config } from './config.js';
 import { paths } from './config.js';
 import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
+import { handlePairMessage, PairLimiter } from './pairing.js';
 import { escapeHtml } from './render.js';
 import type { Target } from './store.js';
 import type { SendOpts, Transport } from './transport.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
 
-function proxyAgent(): HttpsProxyAgent<string> | undefined {
+export function proxyAgent(): HttpsProxyAgent<string> | undefined {
   const p = process.env.TGMUX_PROXY || process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY;
   return p && /^https?:/.test(p) ? new HttpsProxyAgent(p) : undefined;
 }
@@ -114,7 +115,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   const me = bot.botInfo;
   log(`telegram: logged in as @${me.username}`);
   const allowed = new Set(cfg.allowedUsers);
-  if (!allowed.size) warn('allowedUsers is empty: every message will be refused. Add your Telegram user id to config.json.');
+  if (!allowed.size) warn('allowedUsers is empty: every message will be refused. Run `tgmux pair` and DM the bot /pair <code>.');
+  const pairLimiter = new PairLimiter();
 
   const mentionRe = new RegExp(`@${me.username}\\b`, 'gi');
 
@@ -143,8 +145,18 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     mentionRe.lastIndex = 0;
 
     if (!allowed.has(msg.from.id)) {
+      const pair = msg.chat.type === 'private' ? handlePairMessage(raw, msg.from.id, pairLimiter) : undefined;
+      if (pair) {
+        log(`pairing attempt by user ${msg.from.id}: ${pair.paired ? 'ok' : 'refused'}`);
+        if (pair.paired) {
+          allowed.add(msg.from.id);
+          cfg.allowedUsers.push(msg.from.id);
+        }
+        await ctx.reply(pair.reply);
+        return;
+      }
       log(`refused user ${msg.from.id} in chat ${msg.chat.id}`);
-      if (msg.chat.type === 'private') await ctx.reply(`未授權。你的 Telegram user id 是 ${msg.from.id}，請管理者加到 allowedUsers。`);
+      if (msg.chat.type === 'private') await ctx.reply(`未授權。你的 Telegram user id 是 ${msg.from.id}。\n管理者可以在主機上執行 tgmux pair 取得配對碼，再傳 /pair <配對碼> 給我；或把這個 id 加到 allowedUsers。`);
       return;
     }
 

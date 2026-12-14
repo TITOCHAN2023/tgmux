@@ -22,10 +22,11 @@
 - ⬜ Ask 轉發（AskUserQuestion、Codex request_user_input、agy ask_question）
 
 ## Onboarding（subagent A）
-- 🚧 `tgmux setup` 互動式引導：驗證 token、配對白名單、選預設 agent 和工作目錄
-- 🚧 `/pair <code>` 配對流程（對齊 botmux）
-- 🚧 `tgmux doctor`：檢查 node、tmux、各 CLI、網路、權限
-- 🚧 服務安裝：systemd user unit 或 cron 保活，加上 `tgmux start|stop|restart|status|logs`
+- ✅ `tgmux setup` 互動式引導：驗證 token、配對白名單、選預設 agent 和工作目錄；`--non-interactive` 腳本模式
+- ✅ `/pair <code>` 配對流程（一次性配對碼、雜湊存放、限速），`tgmux pair` 產生新碼；第一位配對者成為 admin
+- ✅ `tgmux doctor`：檢查 node、tmux、各 CLI、token、Telegram 連線（proxy）、socket、檔案權限、保活狀態
+- ✅ 服務安裝：`tgmux service install|uninstall`（systemd user unit，否則 cron + scripts/run.sh），加上 `tgmux start -d|stop|restart|status|logs`
+- ⬜ `admins` 目前只記錄，還沒有管理者專屬指令（例如在 Telegram 裡移除使用者、產生配對碼）
 
 ## 管理後台（subagent B）
 - 🚧 Web Dashboard：會話列表、關閉、狀態、設定、agents、日誌
