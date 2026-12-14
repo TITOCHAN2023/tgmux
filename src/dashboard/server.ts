@@ -38,6 +38,8 @@ import type { UsageGroupBy, UsageSummary } from '../usage/ledger.js';
 import type { HistoryEvent } from '../history/types.js';
 import type { WorkflowEngine } from '../workflow/engine.js';
 import { listWorkflows } from '../workflow/spec.js';
+// ---- integrations (src/api/): until the route registry (feat/dashboard2) lands
+import type { ApiHandler } from '../api/http.js';
 
 const WEB_DIR = fileURLToPath(new URL('../../web/dashboard/', import.meta.url));
 
@@ -60,6 +62,8 @@ export interface DashboardBackend {
   workflows?: { dir: string; engine: WorkflowEngine };
   /** Full-text history search (local store). */
   historySearch?(q: { query?: string; chatId?: number; bot?: string; limit?: number }): Promise<HistoryEvent[]>;
+  // ---- integrations (src/api/): `pre` runs before login/cookie checks (webhooks, bearer API); `authed` after the cookie check
+  integrations?: { pre?: ApiHandler; authed?: ApiHandler };
 }
 
 const USAGE_GROUPS: UsageGroupBy[] = ['day', 'agent', 'chat', 'session', 'model'];
@@ -221,6 +225,8 @@ export class Dashboard {
     const url = new URL(req.url || '/', 'http://x');
     const p = url.pathname;
     const method = req.method || 'GET';
+    // ---- integrations (src/api/): webhooks (own token / HMAC) and the bearer-token API
+    if (this.backend.integrations?.pre && (await this.backend.integrations.pre(req, res, url, { remote: this.remote(req) }))) return;
 
     // Login: `?token=` (or botmux-style `?t=`) on any page.
     const presented = url.searchParams.get('token') ?? url.searchParams.get('t');
@@ -241,6 +247,12 @@ export class Dashboard {
       return this.json(res, 200, cookie && token ? { authed: true, csrf: csrfFor(token, cookie) } : { authed: false });
     }
     if (!cookie) return this.json(res, 401, { error: 'unauthorized' });
+    // ---- integrations (src/api/): connectors admin + the trigger / results API for the web UI
+    if (this.backend.integrations?.authed) {
+      const csrfH = req.headers[CSRF_HEADER];
+      const csrfOk = method === 'GET' || (isSameOrigin(req.headers, this.origins()) && verifyCsrf(this.tokens.current(), cookie, Array.isArray(csrfH) ? csrfH[0] : csrfH));
+      if (await this.backend.integrations.authed(req, res, url, { cookie: true, csrfOk, remote: this.remote(req) })) return;
+    }
 
     if (method === 'GET') {
       if (p === '/api/sessions') return this.json(res, 200, { sessions: this.backend.listSessions() });

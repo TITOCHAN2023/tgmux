@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { autoRetry } from '@grammyjs/auto-retry';
@@ -17,6 +18,8 @@ import type { Target } from './store.js';
 import type { ReplyRef } from './history/types.js';
 import type { PhotoOpts, SendOpts, Transport } from './transport.js';
 import type { CommandMeta, RouteMessage } from './group/types.js';
+// ---- events (src/events.ts) / integrations (src/hooks/telegram.ts, src/voice/)
+import { onMyChatMember } from './hooks/telegram.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
 
@@ -221,6 +224,9 @@ export interface TelegramHooks {
   }) => void;
   /** false: the caller restores and shuts down the shared Manager itself (several bots). */
   lifecycle?: boolean;
+  // ---- integrations (src/voice/index.ts)
+  /** Voice / audio messages: speech to text. `text` goes in front of the prompt; `error` is replied and the message dropped. */
+  transcribe?: (m: { target: Target; files: string[]; kind: 'voice' | 'audio'; messageId: number }) => Promise<{ text?: string; error?: string }>;
 }
 
 /**
@@ -394,7 +400,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       return;
     }
 
-    const text = raw.replace(mentionRe, '').trim();
+    let text = raw.replace(mentionRe, '').trim();
     let cmd = text.match(/^\/([a-z_]+)(?:@\w+)?\s*([\s\S]*)$/i);
     // data: `/context-sharing` style names map to the `context_sharing` hook when one exists
     // (Telegram command entities stop at "-"); otherwise unchanged (group's `reply` + "-mode").
@@ -451,6 +457,16 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       await tx.send(target, escapeHtml(`附件下載失敗：${e?.message || e}`));
       return;
     }
+    // ---- integrations: voice / audio → text (src/voice/asr.ts); the file path stays attached
+    if (hooks.transcribe && !cmd && (msg.voice || msg.audio) && attachments.length) {
+      const r = await hooks.transcribe({ target, files: attachments, kind: msg.voice ? 'voice' : 'audio', messageId: msg.message_id }).catch((e): { text?: string; error?: string } => ({ error: `語音轉寫失敗：${e?.message || e}` }));
+      if (r.error !== undefined) {
+        record(attachments);
+        await tx.send(target, escapeHtml(r.error)).catch(() => {});
+        return;
+      }
+      if (r.text) text = `🎤 語音轉寫：${r.text}${text ? `\n${text}` : ''}`;
+    }
     // /g: private reply modes, auto-titles, rename notices (src/group/).
     if (!cmd && hooks.route) {
       const serviceTitle = msg.forum_topic_edited?.name ?? msg.new_chat_title;
@@ -480,6 +496,9 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       warn('record edit', e?.message);
     }
   });
+
+  // ---- events (src/events.ts): chat.bot_added (my_chat_member); a denying sync hook makes the bot leave
+  bot.on('my_chat_member', (ctx) => onMyChatMember(ctx.myChatMember, bot.api, hooks.bot?.name, me.id));
 
   bot.catch((err) => warn('telegram handler error', err.error instanceof Error ? err.error.message : err.error));
 
@@ -511,6 +530,10 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     ...(hooks.commands?.workflow ? [{ command: 'workflow', description: 'Workflow（list / run / status / cancel）' }] : []),
     ...(hooks.commands?.['context_sharing'] ? [{ command: 'context_sharing', description: '群組近況共享 on / off / status' }] : []),
     ...(hooks.commands?.budget ? [{ command: 'budget', description: '今日預算（管理者：override 解除）' }] : []),
+    // ---- integrations (src/api/commands.ts)
+    ...(hooks.commands?.adopt ? [{ command: 'adopt', description: '接入本機已在跑的 CLI（tmux pane）或恢復歷史會話' }, { command: 'detach', description: '斷開 /adopt 接入（不結束 CLI）' }] : []),
+    ...(hooks.commands?.tts ? [{ command: 'tts', description: '把上一則回覆變成語音摘要' }] : []),
+    ...(hooks.commands?.skills ? [{ command: 'skills', description: '已安裝的 skills' }] : []),
     ...(hooks.commands?.g
       ? [
           { command: 'g', description: '一個需求一個專屬空間（新話題／新群組）' },
@@ -528,7 +551,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   if (hooks.lifecycle !== false) await manager.restore();
   // Long polling: no public endpoint or webhook needed.
-  void bot.start({ allowed_updates: ['message', 'edited_message', 'callback_query'], onStart: () => log('telegram: polling') });
+  void bot.start({ allowed_updates: ['message', 'edited_message', 'callback_query', 'my_chat_member'], onStart: () => log('telegram: polling') });
 
   return async () => {
     accessEvents.off('revoke', onRevoke);
@@ -632,7 +655,9 @@ async function downloadAttachments(bot: Bot, token: string, msg: NonNullable<Con
     const dir = path.join(paths.attachments, String(msg.chat.id));
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const dest = path.join(dir, `${Date.now()}-${path.basename(f.name).replace(/[^\w.\-一-鿿]/g, '_')}`);
-    await download(`https://api.telegram.org/file/bot${token}/${info.file_path}`, dest, agent);
+    // ---- integrations: honour TGMUX_TELEGRAM_API for file downloads too (local Bot API server, tests)
+    const root = process.env.TGMUX_TELEGRAM_API?.replace(/\/+$/, '') || 'https://api.telegram.org';
+    await download(`${root}/file/bot${token}/${info.file_path}`, dest, root.startsWith('https:') ? agent : undefined);
     out.push(dest);
   }
   return out;
@@ -640,7 +665,7 @@ async function downloadAttachments(bot: Bot, token: string, msg: NonNullable<Con
 
 function download(url: string, dest: string, agent?: HttpsProxyAgent<string>): Promise<void> {
   return new Promise((resolve, reject) => {
-    https
+    (url.startsWith('http:') ? http : https)
       .get(url, { agent }, (res) => {
         if (res.statusCode !== 200) {
           res.resume();

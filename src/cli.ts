@@ -35,6 +35,12 @@ import { MessageTriggers, ObservingTransport, type ObservedMessage } from './sch
 import { GroupContext } from './group-context.js';
 import { introduceText } from './introduce.js';
 import { runTelegram } from './tg.js';
+// ---- integrations (src/api/, src/hooks/, src/voice/, src/skills/)
+import { apiCmd, hooksCmd, promptCmd, sessionCmd, skillsCmd, upgradeCmd, voiceCmd, webhookCmd } from './api/cli.js';
+import { createIntegrations, virtualSink } from './api/index.js';
+import { NullTransport } from './api/virtual.js';
+import { dashboardSettings } from './dashboard/settings.js';
+import { withPreconditionEvents, withScheduleEvents } from './hooks/schedule.js';
 import { runDoctor } from './doctor.js';
 import { formatCode, mintPairingCode } from './pairing.js';
 import { printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
@@ -87,6 +93,16 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux group login|logout|status   opt-in real groups for /g: log in your own Telegram account (MTProto)
   tgmux usage [--since 7d] [--until T] [--by day|agent|chat|session|model] [--json]
                              token usage from the ledger ($TGMUX_HOME/usage/usage-YYYY-MM-DD.jsonl)
+  tgmux serve --api-only     run only the HTTP API (trigger / webhooks / headless), no Telegram
+  tgmux session start|send|wait|result|list|close|bind|publish ...
+                             headless sessions without a chat (tgmux session --help)
+  tgmux api token add|list|revoke    bearer tokens for the trigger / results API
+  tgmux webhook add|list|rm|rotate|enable|disable|logs   inbound webhook connectors
+  tgmux hooks [list] | hooks test <event>   lifecycle hooks ($TGMUX_HOME/hooks.json)
+  tgmux voice status|tts|asr|disable|test-tts|test-asr   speech to text / voice summaries
+  tgmux skills add|list|update|rm|show     install agent skills (claude / codex / agents)
+  tgmux prompt show|set|reset|history      override the built-in system prompt
+  tgmux upgrade [--check] [--dry-run]      update tgmux (then: tgmux restart)
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -148,6 +164,29 @@ async function main(argv: string[]): Promise<number> {
       return agyHookCmd(rest[0]);
     case 'usage':
       return usageCmd(rest);
+    // ---- integrations (src/api/cli.ts)
+    case 'serve':
+      if (!rest.includes('--api-only')) return (console.error('usage: tgmux serve --api-only'), 2);
+      return start(false, true);
+    case 'session':
+    case 'sessions':
+      return sessionCmd(rest);
+    case 'api':
+      return apiCmd(rest);
+    case 'webhook':
+    case 'webhooks':
+      return webhookCmd(rest);
+    case 'hooks':
+      return hooksCmd(rest);
+    case 'voice':
+      return voiceCmd(rest);
+    case 'skills':
+    case 'skill':
+      return skillsCmd(rest);
+    case 'prompt':
+      return promptCmd(rest);
+    case 'upgrade':
+      return upgradeCmd(rest, path.resolve(BIN_DIR, '..'));
     case 'group':
       return groupCmd(rest);
     default:
@@ -206,7 +245,7 @@ Next:
   return 0;
 }
 
-async function start(consoleMode: boolean): Promise<number> {
+async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   ensureHome();
   const cfg = loadConfig();
   const specs = resolveBots(cfg);
@@ -227,7 +266,7 @@ async function start(consoleMode: boolean): Promise<number> {
 
   // ---- multi-bot: one Manager for all bots; transports are routed by target.bot (src/bots.ts).
   const tokens = new Map<string, string>();
-  if (!consoleMode) {
+  if (!consoleMode && !apiOnly) {
     for (const sp of specs) {
       try {
         tokens.set(sp.name, loadBotToken(sp));
@@ -237,7 +276,8 @@ async function start(consoleMode: boolean): Promise<number> {
       }
     }
   }
-  const router = new BotRouter();
+  // ---- integrations (src/api/virtual.ts): virtual (no-chat) targets never leave the process; real sends emit outbound.send
+  const router = virtualSink(new BotRouter(), (t) => store.activeFor(keyOf(t))?.id);
   const manager = new Manager(cfg, store, router, BIN_DIR);
   manager.setBotDefaults((name) => specs.find((sp) => sp.name === name) ?? {});
   // data: the hub roster (other machines' bots) is filled in below once the history/hub client exists.
@@ -286,14 +326,17 @@ async function start(consoleMode: boolean): Promise<number> {
     runsFile: runsFile(paths.home),
     tz,
     calendars: new WorkCalendars(calendarFile(paths.home, cfg.workCalendar), tz),
-    deliver: makeDeliver({
-      hasBot: (b) => router.has(b),
-      createTopic: (chatId, name, bot) => router.createTopic(chatId, name, bot),
-      onMessage: (m) => manager.onMessage(m),
-      noteDelivered: (sid, id) => scheduler.noteDelivered(sid, id),
-      probe: (t) => router.typing(t),
-    }),
-    precondition: (s) => runPrecondition(s.precondition!.cmd, manager.cwdFor(s.target), s.precondition!.timeoutMs),
+    // ---- integrations (src/hooks/schedule.ts): schedule.fired
+    deliver: withScheduleEvents(
+      makeDeliver({
+        hasBot: (b) => router.has(b),
+        createTopic: (chatId, name, bot) => router.createTopic(chatId, name, bot),
+        onMessage: (m) => manager.onMessage(m),
+        noteDelivered: (sid, id) => scheduler.noteDelivered(sid, id),
+        probe: (t) => router.typing(t),
+      }),
+    ),
+    precondition: withPreconditionEvents((s) => runPrecondition(s.precondition!.cmd, manager.cwdFor(s.target), s.precondition!.timeoutMs)),
     notify: async (s, text) => {
       const uid = s.createdBy?.userId;
       if (uid) {
@@ -400,7 +443,33 @@ async function start(consoleMode: boolean): Promise<number> {
   };
   configure(manager);
 
-  if (consoleMode) {
+  // ---- integrations (src/api/index.ts): hooks, trigger API, webhooks, turn results, voice, adopt, skills, recovery
+  const dash = dashboardSettings(cfg);
+  const integ = createIntegrations({
+    cfg,
+    store,
+    manager,
+    tx: router,
+    home: paths.home,
+    runDir: paths.run,
+    bots: specs.map((sp) => sp.name),
+    primaryBot: specs[0].name,
+    botDefaults: (b) => specs.find((sp) => sp.name === b) ?? {},
+    canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined),
+    baseUrl: () => dash.publicUrl ?? `http://${dash.host.includes(':') ? `[${dash.host}]` : dash.host}:${dash.port}`,
+    apiOnly,
+  });
+  Object.assign(commands, integ.commands);
+
+  if (apiOnly) {
+    // ---- integrations: core-only mode (tgmux serve --api-only): no Telegram, virtual sessions only
+    for (const sp of specs) {
+      router.add(sp.name, new NullTransport());
+      botHub.register({ spec: sp });
+    }
+    await manager.restore();
+    stop = () => manager.shutdown();
+  } else if (consoleMode) {
     // Console impersonates every configured bot; prefix a line with "@<bot> " to talk to another one.
     const shared = new ConsoleTransport();
     for (const sp of specs) {
@@ -452,8 +521,10 @@ async function start(consoleMode: boolean): Promise<number> {
             onInbound: (m) => recordInbound(sp.name, m),
             bot: { name: sp.name, allowedUsers: sp.allowedUsers, allowedBots: sp.allowedBots, ownIds: () => botHub.ownIds() },
             commands,
+            transcribe: integ.transcribe, // ---- integrations (src/voice/)
             // data: inline buttons outside the Manager (schedule claim).
             callbacks: {
+              adp: integ.callbacks.adp, // ---- integrations (/adopt picker)
               sch: async (data, userId) => {
                 const m = data.match(/^sch:claim:([0-9a-f]{8})$/);
                 if (!m) return '看不懂的按鈕';
@@ -462,7 +533,7 @@ async function start(consoleMode: boolean): Promise<number> {
                 return `已認領 ${v.id}`;
               },
             },
-            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info)),
+            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), integ.registerBot(sp.name, info)),
             addressed: (t, raw) => groupSvc.addressed(t, raw),
             route: (m) => groupSvc.route(m),
             lifecycle: false,
@@ -502,6 +573,8 @@ async function start(consoleMode: boolean): Promise<number> {
       const rec = req.session !== undefined ? manager.authIpc(req as any, readOnly ? 'read' : 'chat') : undefined;
       return handleWorkflowIpc(req, workflows, wfDir, { rec, userId: rec ? manager.callerOf(rec.id) : undefined }, specs[0].name);
     }
+    // ---- integrations (src/api/routes.ts): tgmux session … (host credential in run/api-host.token)
+    if ((req as { op: string }).op === 'api') return integ.ipc(req as any);
     if (req.op === 'handoff') return botHub.handoff(manager.authIpc(req, 'chat'), String(req.bot ?? ''), String(req.text ?? ''));
     return manager.onIpc(req);
   });
@@ -513,10 +586,16 @@ async function start(consoleMode: boolean): Promise<number> {
       schedules: dashboardSchedules(scheduler, { bots: specs.map((sp) => sp.name), agents: Object.keys(cfg.agents), primaryBot: specs[0].name }),
       // data: read-only workflow and history-search API routes
       workflows: { dir: wfDir, engine: workflows },
+      integrations: { pre: integ.preHandler, authed: integ.authedHandler }, // ---- integrations (src/api/)
       ...(history ? { historySearch: (q: { query?: string; chatId?: number; bot?: string; limit?: number }) => history.local.query({ ...q, bot: q.bot ? historyBot(q.bot) : undefined }) } : {}),
     }),
   );
   if (dashboard) manager.setTermLinker((id) => dashboard.termLink(id, 'write'));
+  // ---- integrations: core-only ready line (scripts wait for it)
+  if (apiOnly) {
+    if (!dashboard) warn('API-only mode needs the dashboard HTTP server (dashboard.enabled is false or it failed to start)');
+    else log(`tgmux api-only ready: ${dash.publicUrl ?? `http://${dash.host}:${dash.port}`} (POST /api/trigger, /webhook/<id>; tgmux session …)`);
+  }
 
   let exiting = false;
   const shutdown = async (sig: string) => {
@@ -525,6 +604,7 @@ async function start(consoleMode: boolean): Promise<number> {
     log(`${sig}: shutting down`);
     ipc.close();
     await dashboard?.close().catch(() => {});
+    integ.stop(); // ---- integrations
     scheduler.stop();
     triggers?.stop();
     workflows.stop();

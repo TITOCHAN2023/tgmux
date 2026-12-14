@@ -9,6 +9,7 @@ import { opencodeDbBridge } from './opencode-db.js';
 import { sandboxArgv } from './sandbox.js';
 import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions, type UsageDelta } from './types.js';
 import { AgyUsage } from './usage.js';
+import { EXTRA_PROFILES } from './profiles-extra.js';
 import { extraPatterns, geminiScraper, genericScraper, ScrapeTracker, type ScreenScraper } from '../tui-scrape.js';
 
 export type TuiItem = { kind: 'text' | 'tool'; s: string };
@@ -634,6 +635,8 @@ const PROFILES: Record<string, () => TuiProfile> = {
   kimi: kimiProfile,
   copilot: copilotProfile,
   gemini: geminiProfile,
+  // ---- integrations (src/runners/profiles-extra.ts): grok, pi, codebuddy, kiro, qwen
+  ...EXTRA_PROFILES,
 };
 
 /** Profile by name (agent option `profile`); unknown names get the generic profile. */
