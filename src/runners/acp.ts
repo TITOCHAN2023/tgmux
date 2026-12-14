@@ -4,6 +4,7 @@ import { RpcPeer, stdioTransport } from './jsonrpc.js';
 import { sandboxArgv } from './sandbox.js';
 import type { Runner, RunnerEvents, RunnerOptions } from './types.js';
 import { AcpUsage } from './usage.js';
+import { STOP_GRACE_MS, stopChild } from './child.js';
 
 const KIND_LABEL: Record<string, string> = {
   allow_once: '✅ 允許',
@@ -17,6 +18,8 @@ const KIND_LABEL: Record<string, string> = {
  * (Antigravity `agy acp`, `opencode acp`, Gemini CLI `--experimental-acp`, ...).
  */
 export class AcpRunner implements Runner {
+  /** stop(): how long the CLI gets after SIGTERM before SIGKILL. */
+  stopGraceMs = STOP_GRACE_MS;
   readonly persistent = false;
   private proc?: ChildProcessWithoutNullStreams;
   private rpc?: RpcPeer;
@@ -174,8 +177,7 @@ export class AcpRunner implements Runner {
     const p = this.proc;
     if (!p) return;
     this.inTurn = false;
-    p.kill('SIGTERM');
-    setTimeout(() => p.kill('SIGKILL'), 5000).unref();
+    await stopChild(p, this.stopGraceMs); // SIGTERM, wait for the exit, SIGKILL after the grace
   }
 
   alive(): boolean {

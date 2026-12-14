@@ -66,7 +66,17 @@ interface Live {
   replyTo?: number;
   /** Automation: resolved when the current turn ends (schedule run history). */
   turnWaiters?: ((state: 'done' | 'error' | 'interrupted', output?: string) => void)[];
+  /** sendmode: messages that arrived after the turn's final; each becomes a new turn once the CLI is idle. */
+  afterFinal?: { m: InboundMessage; resolve: (r: AutoResult | void) => void; reject: (e: unknown) => void }[];
+  /** Forces the delivered turn closed when the CLI never reports idle (see AFTER_FINAL_GRACE_MS). */
+  afterFinalTimer?: NodeJS.Timeout;
+  draining?: boolean;
+  /** Resolved when the current turn ends (commands that must not type into a CLI still winding down). */
+  settleWaiters?: (() => void)[];
 }
+
+/** A delivered turn whose CLI never goes idle is closed after this long, so queued messages still run. */
+const AFTER_FINAL_GRACE_MS = 30_000;
 
 interface PendingAsk {
   sessionId: string;
@@ -104,6 +114,8 @@ export interface InboundMessage {
 /** What onMessage reports for automated messages (schedule run history). */
 export interface AutoResult {
   sessionId: string;
+  /** Turn id (events bus / turn results) this message belongs to: correlates its final answer. */
+  turnId?: string;
   noticeId?: number;
   /** Resolves when the CLI turn ends. */
   done: Promise<'done' | 'error' | 'interrupted'>;
@@ -218,6 +230,69 @@ export class Manager {
 
   async onMessage(m: InboundMessage): Promise<AutoResult | void> {
     if (await this.answerByText(m)) return;
+    // ---- sendmode: the turn's final is out and the CLI is winding down (botmux: a final ends the
+    // turn). A message now is not merged into the finished turn: it waits and runs as the next one.
+    const cur = this.store.activeFor(keyOf(m.target));
+    const cl = cur ? this.live.get(cur.id) : undefined;
+    if (cl && (this.afterFinalPending(cl) || cl.afterFinal?.length)) return this.queueAfterFinal(cl, m);
+    return this.handleMessage(m);
+  }
+
+  /** The session's turn delivered its final and only waits for the CLI to go idle. */
+  private afterFinalPending(live: Live): boolean {
+    return this.sendMode.send && live.busy && !live.interrupting && this.sendMode.delivered(live.rec.id);
+  }
+
+  /** Is a turn still producing its answer? (A delivered send-mode turn is not: commands may proceed.) */
+  private turnRunning(live: Live | undefined): boolean {
+    return !!live?.busy && !this.afterFinalPending(live);
+  }
+
+  private queueAfterFinal(live: Live, m: InboundMessage): Promise<AutoResult | void> {
+    log(`sendmode: ${live.rec.id.slice(0, 8)} message after the final; queued for the next turn`);
+    if (m.messageId && !m.auto) void this.tx.react(m.target, m.messageId, '👀').catch(() => {});
+    const p = new Promise<AutoResult | void>((resolve, reject) => (live.afterFinal ??= []).push({ m, resolve, reject }));
+    // A chat message resolves at once (its update handler must not wait for the CLI); automation
+    // waits for its AutoResult (session, turn id, done promise).
+    const out = m.auto ? p : (p.catch((e) => warn('queued message', e?.message || e)), Promise.resolve());
+    if (!live.busy) void this.drainAfterFinal(live);
+    else if (!live.afterFinalTimer) {
+      live.afterFinalTimer = setTimeout(() => {
+        live.afterFinalTimer = undefined;
+        if (!this.afterFinalPending(live)) return void this.drainAfterFinal(live);
+        warn(`sendmode: ${live.rec.id.slice(0, 8)} did not go idle after its final; closing the turn for the queued message`);
+        void this.endTurn(live, 'done');
+      }, AFTER_FINAL_GRACE_MS);
+      live.afterFinalTimer.unref?.();
+    }
+    return out;
+  }
+
+  /** The turn ended: queued messages run in order (the first starts a turn, later ones join it). */
+  private async drainAfterFinal(live: Live): Promise<void> {
+    if (live.draining || this.shuttingDown) return;
+    live.draining = true;
+    try {
+      while (live.afterFinal?.length && !this.afterFinalPending(live)) {
+        const it = live.afterFinal.shift()!;
+        await this.handleMessage(it.m).then(it.resolve, it.reject);
+      }
+    } finally {
+      live.draining = false;
+    }
+  }
+
+  /** Wait (bounded) until a delivered turn has ended, so input typed now is not mixed into its tail. */
+  private async settle(live: Live, maxMs = 15_000): Promise<void> {
+    if (!this.afterFinalPending(live)) return;
+    await new Promise<void>((res) => {
+      const t = setTimeout(res, maxMs);
+      t.unref?.();
+      (live.settleWaiters ??= []).push(() => (clearTimeout(t), res()));
+    });
+  }
+
+  private async handleMessage(m: InboundMessage): Promise<AutoResult | void> {
     const key = keyOf(m.target);
     const existing = this.store.activeFor(key);
     // ---- events (src/events.ts): topic.new / thread.reply / prompt.submit, then the sync gate (user messages)
@@ -265,6 +340,7 @@ export class Manager {
     }
     // ---- events (src/events.ts)
     events.bindTurn(rec.id, sub.turnId);
+    const turnId = events.currentTurn(rec.id) ?? sub.turnId; // the turn this message is part of (turn results)
     if (!live.busy) events.emit('session.idle', { ...whereOf(rec, botOf(rec.target)), transition: 'exit', prevState: 'idle', newState: 'busy', source: 'prompt' });
     if (m.auto?.notice) noticeId = await this.tx.send(m.target, m.auto.notice).catch((e) => void warn('auto notice', e?.message));
     // ---- sendmode: the turn's sender / reply target; a finished card while busy gets a new one
@@ -306,7 +382,7 @@ export class Manager {
       await this.endTurn(live, 'error', e?.message || String(e));
       if (m.auto) throw e;
     }
-    if (m.auto && done) return { sessionId: rec.id, noticeId, done, ...(output ? { output } : {}), ...(autoNote ? { note: autoNote } : {}) };
+    if (m.auto && done) return { sessionId: rec.id, turnId, noticeId, done, ...(output ? { output } : {}), ...(autoNote ? { note: autoNote } : {}) };
   }
 
   // ---- group context + automation hooks (src/group-context.ts, src/schedule/)
@@ -861,7 +937,7 @@ export class Manager {
     if (!rec) return '這裡還沒有會話。';
     if (!rec.lastPrompt) return '這個會話還沒有可以重送的訊息。';
     const live = this.liveOf(rec);
-    if (live.busy) return '目前回合還在執行。要重試請先 /stop。';
+    if (this.turnRunning(live)) return '目前回合還在執行。要重試請先 /stop。';
     if (live.lastRetryAt && Date.now() - live.lastRetryAt < 10_000) return '剛重試過，請 10 秒後再試。';
     live.lastRetryAt = Date.now();
     await this.tx.send(target, `🔁 重送上一則訊息：<i>${escapeHtml(snippet(rec.lastPrompt, 80))}</i>`);
@@ -922,7 +998,7 @@ export class Manager {
 
   /** Work deferred until the turn ends: queued /fork requests and a /rename for the CLI. */
   private async afterTurn(live: Live): Promise<void> {
-    if (live.busy) return;
+    if (live.busy || this.shuttingDown) return; // shutdown: queued forks stay in state.json for restore()
     const rec = live.rec;
     if (live.pendingName !== undefined && rec.status === 'active') {
       const name = live.pendingName;
@@ -1495,10 +1571,11 @@ export class Manager {
       // ---- sendmode: new-style sends (response kinds, mentions, buttons); the old shape below stays for old clients
       if (req.v === 2) {
         try {
+          const turnId = events.currentTurn(rec.id); // the turn this send answers (taken before it can end)
           const r = await this.sendMode.handleSend(rec, req);
           if (req.dm !== undefined) audit('send.dm', { session: rec.id, userId: r.dm });
           // ---- events (src/events.ts): agent.send with the send-mode response kind (turn results take the final one)
-          events.emit('agent.send', { ...whereOf(rec, botOf(rec.target)), text: req.text, files: req.files, responseKind: (r as { responseKind?: string }).responseKind ?? req.kind ?? 'final', dm: req.dm !== undefined || undefined });
+          events.emit('agent.send', { ...whereOf(rec, botOf(rec.target)), text: req.text, files: req.files, responseKind: (r as { responseKind?: string }).responseKind ?? req.kind ?? 'final', dm: req.dm !== undefined || undefined, turnId });
           return r;
         } catch (e: any) {
           if (req.dm !== undefined && isDmRefused(e)) {
@@ -1509,6 +1586,7 @@ export class Manager {
         }
       }
       const target = req.dm !== undefined ? this.dmTarget(rec, req.dm) : rec.target;
+      const turnId = events.currentTurn(rec.id);
       try {
         if (req.text?.trim() && !req.files?.length) await this.tx.send(target, mdToHtml(req.text), { plain: req.text });
         for (const [i, f] of (req.files || []).entries()) {
@@ -1526,7 +1604,7 @@ export class Manager {
       }
       if (req.dm !== undefined) audit('send.dm', { session: rec.id, userId: target.chatId });
       // ---- events (src/events.ts): send-mode's --response-kind (when present) marks the turn's final answer
-      events.emit('agent.send', { ...whereOf(rec, botOf(rec.target)), text: req.text, files: req.files, responseKind: req.kind, dm: req.dm !== undefined || undefined });
+      events.emit('agent.send', { ...whereOf(rec, botOf(rec.target)), text: req.text, files: req.files, responseKind: req.kind, dm: req.dm !== undefined || undefined, turnId });
       return { sent: true, ...(req.dm !== undefined ? { dm: target.chatId } : {}) };
     }
     throw new Error('unknown op');
@@ -1659,9 +1737,14 @@ export class Manager {
     }
   }
 
+  /** Set by shutdown(): no deferred work (queued forks, queued messages) starts any more. */
+  private shuttingDown = false;
+
   async shutdown(): Promise<void> {
+    this.shuttingDown = true;
     clearInterval(this.reaper);
     await this.display.disposeAll().catch((e) => warn('screenshots', e?.message));
+    const stops: Promise<void>[] = [];
     for (const live of this.live.values()) {
       live.stopping = true;
       const reply = live.reply;
@@ -1677,8 +1760,10 @@ export class Manager {
         }
       }
       // tmux sessions keep running on purpose; headless processes are resumed later.
-      if (live.runner && !live.runner.persistent) await live.runner.stop();
+      // Stopped in parallel: each waits for its process to exit (SIGKILL after a grace period).
+      if (live.runner && !live.runner.persistent) stops.push(live.runner.stop().catch((e) => warn('shutdown stop', e?.message)));
     }
+    await Promise.all(stops);
     this.store.flush();
   }
 
@@ -1834,6 +1919,9 @@ export class Manager {
     this.creds.endTurn(live.rec.id);
     const finalText = this.sendMode.finalText(live.rec.id); // sendmode: the turn's `tgmux send` final
     this.sendMode.onEndTurn(live);
+    if (live.afterFinalTimer) clearTimeout(live.afterFinalTimer);
+    live.afterFinalTimer = undefined;
+    for (const w of live.settleWaiters?.splice(0) ?? []) w();
     const waiters = live.turnWaiters?.splice(0) ?? [];
     if (waiters.length) {
       const text = finalText || (reply?.outputText?.() ?? '');
@@ -1851,6 +1939,7 @@ export class Manager {
       warn('chat turn end', e?.message);
     }
     void this.afterTurn(live).catch((e) => warn('after turn', e?.message));
+    if (live.afterFinal?.length) void this.drainAfterFinal(live); // sendmode: messages that came after the final
   }
 
   private async interrupt(live: Live): Promise<void> {
@@ -2178,9 +2267,9 @@ export class Manager {
     return this.store.activeFor(keyOf(target));
   }
 
-  /** Is a turn running in this session? */
+  /** Is a turn running in this session? A send-mode turn whose final is out counts as done. */
   isBusy(sessionId: string): boolean {
-    return !!this.live.get(sessionId)?.busy;
+    return this.turnRunning(this.live.get(sessionId));
   }
 
   /** Last user / CLI activity of a session (ms epoch; its creation time when never live). */
@@ -2213,6 +2302,7 @@ export class Manager {
     const rec = this.store.get(sessionId);
     if (!rec || rec.status !== 'active') throw new UserError('這個會話已關閉');
     const live = this.liveOf(rec);
+    await this.settle(live); // sendmode: let a delivered turn's CLI go idle first
     const runner = await this.ensureRunner(live);
     live.lastActive = Date.now();
     await runner.send(text);
@@ -2232,6 +2322,7 @@ export class Manager {
     this.store.update(rec, patch);
     if (!restart) return undefined;
     const live = this.live.get(rec.id);
+    if (live) await this.settle(live); // sendmode: do not cut a delivered turn's tail
     if (!live?.runner && !(isTmuxAgent(this.cfg.agents[rec.agent]) && tmuxHasSession(tmuxName(rec)))) return undefined; // next launch picks it up
     return this.restart(rec.target);
   }

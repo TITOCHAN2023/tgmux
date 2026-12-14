@@ -112,7 +112,8 @@ export class TurnLedger {
 
   private onAgentSend(p: EventPayload<'agent.send'>): void {
     if (!p.sessionId || !p.text) return;
-    const e = this.openTurn(p.sessionId, p);
+    // The send names its turn (taken when it was received): attribute it there, not to whatever turn is open now.
+    const e = p.turnId ? this.entry(p.sessionId, p.turnId, p) : this.openTurn(p.sessionId, p);
     if (!e) {
       this.pendingSends(p.sessionId).push({ text: p.text, final: p.responseKind === 'final' });
       return;
@@ -195,10 +196,14 @@ export class TurnLedger {
     return [...this.turns.values()].filter((e) => e.r.ref.sessionId === sessionId).map((e) => e.r).reverse();
   }
 
-  /** Send-mode output of the session's current or just finished turn (the trigger API prefers it to reply text). */
-  finalSend(sessionId: string): string | undefined {
-    const turns = [...this.turns.values()].filter((e) => e.r.ref.sessionId === sessionId);
-    const last = turns[turns.length - 1];
-    return last ? [...last.sends].reverse().find((s) => s.final)?.text : undefined;
+  /**
+   * Send-mode final of one turn (the trigger API prefers it to reply text). Correlated by turn id:
+   * never another turn of the session, even one that started or finished since. The message that
+   * opened the turn is answered by its first final (later finals answer queued follow-ups).
+   */
+  finalSend(sessionId: string, turnId: string): string | undefined {
+    const e = this.turns.get(turnId);
+    if (!e || e.r.ref.sessionId !== sessionId) return undefined;
+    return e.sends.find((s) => s.final)?.text;
   }
 }

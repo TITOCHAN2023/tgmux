@@ -63,7 +63,7 @@ export interface EventMap {
   /** A new message was posted by the bot (not edits of a streaming reply). */
   'outbound.send': Where & { messageId?: number; content: string; kind: 'text' | 'file' | 'photo'; replyTo?: number };
   /** The agent pushed a message with `tgmux send` (send-mode: `responseKind` marks the final answer). */
-  'agent.send': Where & { text?: string; files?: string[]; responseKind?: string; dm?: boolean };
+  'agent.send': Where & { text?: string; files?: string[]; responseKind?: string; dm?: boolean; turnId?: string };
   /** A schedule run was checked and submitted (or skipped / failed). */
   'schedule.fired': Where & { id: string; name?: string; schedule: string; status: 'ok' | 'error' | 'skipped'; error?: string; runAt: string };
   /** The CLI process started (new, resumed, or adopted). */

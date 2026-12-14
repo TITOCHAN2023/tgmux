@@ -622,7 +622,7 @@ export class TriggerService {
         const state = await res.done;
         const text = (await res.output?.catch(() => '')) ?? '';
         if (r.state !== 'running') return r;
-        const sent = this.d.ledger?.finalSend(r.sessionId);
+        const sent = res.turnId ? this.d.ledger?.finalSend(r.sessionId, res.turnId) : undefined;
         if (state === 'done') {
           r.state = 'completed';
           r.output = settleOutput(sent ?? text);

@@ -22,7 +22,7 @@ const { FeedbackStore } = await import('../src/feedback/store.ts');
 const { feedbackPress } = await import('../src/feedback/buttons.ts');
 const { parseSince } = await import('../src/feedback/api.ts');
 const { ProjectStore, renderProject } = await import('../src/project/store.ts');
-const { hideLocal } = await import('../src/chatcmd/hide-local.ts');
+const { hideLocal, hideLocalTransport } = await import('../src/chatcmd/hide-local.ts');
 const { scanRepos } = await import('../src/chatcmd/repo.ts');
 const { ChatFeatures } = await import('../src/chatcmd/features.ts');
 const { routes } = await import('../src/dashboard/routes.ts');
@@ -234,6 +234,32 @@ test('feedback: buttons rewrite the row, negative asks for a reason, summary cou
   assert.equal(s.failures.length, 1);
   assert.ok(parseSince('7d', 10 * 86400_000) === 3 * 86400_000);
   assert.ok(parseSince('2h', 10 * 3600_000) === 8 * 3600_000);
+});
+
+test('hideLocalAddresses: photo and file captions are redacted too (screenshots carry a caption)', async () => {
+  const got: Record<string, unknown> = {};
+  const inner: any = {
+    send: async (_t: Target, html: string) => ((got.send = html), 1),
+    edit: async () => {},
+    sendFile: async (_t: Target, _f: string, caption?: string) => void (got.sendFile = caption),
+    typing: async () => {},
+    react: async () => {},
+    sendPhoto: async (_t: Target, _png: Buffer, o?: { caption?: string }) => ((got.sendPhoto = o?.caption), 2),
+    editPhoto: async (_t: Target, _id: number, _png: Buffer, o?: { caption?: string }) => void (got.editPhoto = o?.caption),
+  };
+  let on = true;
+  const tx = hideLocalTransport(inner, () => on);
+  const T: Target = { chatId: 1 };
+  const cap = 'open http://localhost:3000/app';
+  await tx.sendPhoto!(T, Buffer.from([1]), { caption: cap, buttons: [[{ text: 'x', data: 'y' }]] });
+  await tx.editPhoto!(T, 2, Buffer.from([1]), { caption: cap });
+  await tx.sendFile(T, '/dev/null', cap);
+  assert.equal(got.sendPhoto, 'open ‹本機網址›');
+  assert.equal(got.editPhoto, 'open ‹本機網址›');
+  assert.equal(got.sendFile, 'open ‹本機網址›');
+  on = false;
+  await tx.sendPhoto!(T, Buffer.from([1]), { caption: cap });
+  assert.equal(got.sendPhoto, cap, 'off: untouched');
 });
 
 test('project store + card rendering; hideLocal; repo scan order', () => {

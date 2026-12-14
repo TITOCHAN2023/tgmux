@@ -6,12 +6,15 @@ import { claudeAnswerMap, claudeAskFromInput } from './ask.js';
 import { sandboxArgv } from './sandbox.js';
 import { summarizeTool, type AskRequest, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
 import { ClaudeStreamUsage } from './usage.js';
+import { STOP_GRACE_MS, stopChild } from './child.js';
 
 /**
  * Runs `claude -p` with stream-json in and out, kept alive across turns.
  * Structured events mean no terminal scraping and no idle heuristics.
  */
 export class StreamRunner implements Runner {
+  /** stop(): how long the CLI gets after SIGTERM before SIGKILL. */
+  stopGraceMs = STOP_GRACE_MS;
   readonly persistent = false;
   private proc?: ChildProcessWithoutNullStreams;
   private stderrTail: string[] = [];
@@ -184,8 +187,7 @@ export class StreamRunner implements Runner {
     const p = this.proc;
     this.inTurn = false;
     p.stdin.end();
-    p.kill('SIGTERM');
-    setTimeout(() => p.kill('SIGKILL'), 5000).unref();
+    await stopChild(p, this.stopGraceMs); // SIGTERM, wait for the exit, SIGKILL after the grace
   }
 
   alive(): boolean {

@@ -38,7 +38,7 @@ async function runningOnDaemon(): Promise<(id: string) => boolean> {
 }
 
 async function reloadDaemon(): Promise<void> {
-  await callIpc(paths.sock, { op: 'plugin', action: 'reload' } as any, 30_000).catch(() => {});
+  await daemon({ action: 'reload' }).catch(() => {}); // a host op: daemon() carries the host credential
 }
 
 function botNames(): string[] {
