@@ -66,6 +66,11 @@ import { skillByName, skillMarkdown, SKILLS } from './sendmode/skills.js';
 import { groupCmd, makeGroupService } from './group/index.js';
 import type { CommandMeta } from './group/types.js';
 import { adminsFor } from './admin.js';
+// ---- extensions: plugins, model proxy, decision board (src/plugins/, src/proxy/, src/decide/)
+import { makeExtensionsWiring } from './ext-wiring.js';
+import { pluginCmd } from './plugins/cli.js';
+import { modelProxyCmd } from './proxy/cli.js';
+import { decideCmd } from './decide/cli.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -124,6 +129,9 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux skills add|list|update|rm|show     install agent skills (claude / codex / agents)
   tgmux prompt show|set|reset|history      override the built-in system prompt
   tgmux upgrade [--check] [--dry-run]      update tgmux (then: tgmux restart)
+  tgmux plugin list|install|enable|disable|remove|service|skill ...   plugins (tgmux plugin --help)
+  tgmux model-proxy status|key set <upstream>   local model API proxy for opted-in agents
+  tgmux decide ask|list|cancel|answer ...  (inside a session) ask the owner to decide; answers come back as a message
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -189,6 +197,15 @@ async function main(argv: string[]): Promise<number> {
       return agyHookCmd(rest[0]);
     case 'usage':
       return usageCmd(rest);
+    // ---- extensions
+    case 'plugin':
+    case 'plugins':
+      return pluginCmd(rest);
+    case 'model-proxy':
+      return modelProxyCmd(rest);
+    case 'decide':
+    case 'decisions':
+      return decideCmd(rest);
     // ---- integrations (src/api/cli.ts)
     case 'serve':
       if (!rest.includes('--api-only')) return (console.error('usage: tgmux serve --api-only'), 2);
@@ -503,6 +520,11 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   });
   Object.assign(commands, integ.commands);
 
+  // ---- extensions (src/ext-wiring.ts): plugins, model proxy, decision board + steward
+  const ext = makeExtensionsWiring({ cfg, specs, manager, tx: router, home: paths.home, runDir: paths.run, tgmuxBin: path.join(BIN_DIR, 'tgmux'), secrets: secrets(), boardUrl: () => dash.publicUrl });
+  ext.attachCommands(commands);
+  await ext.start(); // before restore(): sessions need the proxy port
+
   if (apiOnly) {
     // ---- integrations: core-only mode (tgmux serve --api-only): no Telegram, virtual sessions only
     for (const sp of specs) {
@@ -531,7 +553,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
         if (m && m[1] === 'btn') {
           // ---- integrations: buttons handled outside the Manager (e.g. adp: /adopt picker)
           const data = m[2].trim();
-          const cb = ({ ...integ.callbacks, wf: wf.callback } as Record<string, ((d: string, u: number) => Promise<string>) | undefined>)[data.split(':')[0]]; // ---- workflow: wf: buttons
+          const cb = ({ ...integ.callbacks, wf: wf.callback, ...ext.callbacks } as Record<string, ((d: string, u: number) => Promise<string>) | undefined>)[data.split(':')[0]]; // ---- workflow: wf: buttons
           console.log('toast:', cb ? await cb(data, 0) : await manager.onButton(data));
           return;
         }
@@ -570,6 +592,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
             // data: inline buttons outside the Manager (schedule claim).
             callbacks: {
               adp: integ.callbacks.adp, // ---- integrations (/adopt picker)
+              ...ext.callbacks, // ---- extensions: dc (decision cards)
               wf: wf.callback, // ---- workflow (gates, blocked nodes, drafts)
               sch: async (data, userId) => {
                 const m = data.match(/^sch:claim:([0-9a-f]{8})$/);
@@ -581,6 +604,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
             },
             onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), integ.registerBot(sp.name, info), chat.onBotReady(sp.name, info)),
             chat: chat.tgHooks(sp.name),
+            ...ext.tgHooks(sp.name), // ---- extensions: plugin commands in the menu
             addressed: (t, raw) => groupSvc.addressed(t, raw),
             route: (m) => wf.route(m) || groupSvc.route(m), // ---- workflow: ✏️ edit replies first
             lifecycle: false,
@@ -619,6 +643,8 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     // ---- integrations (src/api/routes.ts): tgmux session … (host credential in run/api-host.token)
     if ((req as { op: string }).op === 'api') return integ.ipc(req as any);
     if (req.op === 'handoff') return botHub.handoff(manager.authIpc(req, 'chat'), String(req.bot ?? ''), String(req.text ?? ''));
+    const extOp = ext.ipc(req); // ---- extensions: plugin / model-proxy / decide
+    if (extOp) return extOp;
     const chatOp = chat.ipc(req); // chat features: project / dispatch / report / whiteboard
     if (chatOp) return chatOp;
     return manager.onIpc(req);
@@ -653,6 +679,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     dash2.stop(); // dashboard2
     chat.stop();
     integ.stop(); // ---- integrations
+    await ext.stop(); // ---- extensions: host services, model proxy
     scheduler.stop();
     triggers?.stop();
     wf.stop(); // ---- workflow

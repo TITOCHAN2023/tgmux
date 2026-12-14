@@ -24,14 +24,19 @@ import terminal from './tabs/terminal.js';
 import connectors from './tabs/connectors.js';
 import settings from './tabs/settings.js';
 import logs from './tabs/logs.js';
+// ---- extensions: plugins, decision board, model proxy
+import plugins from './tabs/plugins.js';
+import decisions from './tabs/decisions.js';
+import modelProxy from './tabs/model-proxy.js';
 import { openPalette } from './palette.js';
 
 /** Navigation order and groups (botmux nav-items: 概覽 / 協作 / 數位員工 / 分析 / 管理). */
 export const TABS = [
   overview, workbench,
   sessions, closed, groups, schedules, runs, workflows, historyTab,
-  botconfig, agents, roles, skills, customization, hooks,
-  monitoring, monitorRoom, insights, usage, feedback,
+  decisions, // ---- extensions
+  botconfig, agents, roles, skills, plugins, customization, hooks,
+  monitoring, monitorRoom, insights, usage, modelProxy, feedback,
   terminal, connectors, settings, logs,
 ];
 const GROUPS = ['概覽', '協作', '數位員工', '分析', '管理'];
