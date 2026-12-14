@@ -4,7 +4,7 @@ import path from 'node:path';
 import { autoRetry } from '@grammyjs/auto-retry';
 import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import { accessEvents, adminCommand } from './admin.js';
+import { accessEvents, adminCommand, adminsFor } from './admin.js';
 import { audit } from './audit.js';
 import type { Config } from './config.js';
 import { paths } from './config.js';
@@ -12,9 +12,11 @@ import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
 import { handlePairMessage, PairLimiter } from './pairing.js';
 import { escapeHtml } from './render.js';
+import { isRichUnsupported, richState } from './rich.js';
 import type { Target } from './store.js';
 import type { ReplyRef } from './history/types.js';
 import type { PhotoOpts, SendOpts, Transport } from './transport.js';
+import type { CommandMeta, RouteMessage } from './group/types.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
 
@@ -49,6 +51,7 @@ export class TelegramTransport implements Transport {
   }
 
   async send(t: Target, html: string, opts?: SendOpts): Promise<number> {
+    if (opts?.rich) return this.sendRich(t, html, opts);
     const base = {
       ...this.thread(t),
       reply_markup: keyboard(opts),
@@ -66,6 +69,7 @@ export class TelegramTransport implements Transport {
   }
 
   async edit(t: Target, id: number, html: string, opts?: SendOpts): Promise<void> {
+    if (opts?.rich) return this.editRich(t, id, html, opts);
     const base = { reply_markup: keyboard(opts), link_preview_options: { is_disabled: true } };
     try {
       await this.bot.api.editMessageText(t.chatId, id, html, { ...base, parse_mode: 'HTML' });
@@ -130,6 +134,37 @@ export class TelegramTransport implements Transport {
   async draft(t: Target, draftId: number, html: string): Promise<void> {
     await this.bot.api.sendMessageDraft(t.chatId, draftId, html, { ...this.thread(t), ...(html ? { parse_mode: 'HTML' as const } : {}) });
   }
+
+  // ---- Bot API 10.1 rich messages (src/rich.ts)
+  private rich<T>(fn: () => Promise<T>): Promise<T> {
+    return fn().catch((e) => {
+      if (isRichUnsupported(e)) richState.unsupported = true;
+      throw e;
+    });
+  }
+
+  private async sendRich(t: Target, markdown: string, opts?: SendOpts): Promise<number> {
+    const m = await this.rich(() =>
+      this.bot.api.sendRichMessage(t.chatId, { markdown }, {
+        ...this.thread(t),
+        reply_markup: keyboard(opts),
+        ...(opts?.replyTo ? { reply_parameters: { message_id: opts.replyTo, allow_sending_without_reply: true } } : {}),
+      }),
+    );
+    return m.message_id;
+  }
+
+  private async editRich(t: Target, id: number, markdown: string, opts?: SendOpts): Promise<void> {
+    try {
+      await this.rich(() => this.bot.api.editMessageText(t.chatId, id, { markdown }, { reply_markup: keyboard(opts) }));
+    } catch (e) {
+      if (!isNotModified(e)) throw e;
+    }
+  }
+
+  async richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
+    await this.rich(() => this.bot.api.sendRichMessageDraft(t.chatId, draftId, { markdown }, this.thread(t)));
+  }
 }
 
 /** Where a message belongs: the chat, plus the topic if it was posted inside one. */
@@ -165,8 +200,13 @@ export interface TelegramHooks {
   // ---- multi-bot / automation (src/bots.ts, src/schedule/)
   /** Which configured bot this is; its allowedUsers override the global list. */
   bot?: { name: string; allowedUsers?: number[]; allowedBots?: number[]; ownIds?: () => Set<number> };
-  /** Extra slash commands handled outside the Manager (e.g. /schedule); return HTML. */
-  commands?: Record<string, (target: Target, arg: string, userId: number) => Promise<string>>;
+  /** Extra slash commands handled outside the Manager (e.g. /schedule); return HTML ('' = already replied / nothing to say). */
+  commands?: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>>;
+  // ---- /g group creation (src/group/)
+  /** Extra "is this message for me" rule (a /g topic or real group: every message goes to the session). */
+  addressed?: (target: Target, rawText: string) => boolean;
+  /** Called before a non-command message reaches the Manager; true = consumed (private reply modes). Must not block. */
+  route?: (m: RouteMessage) => boolean;
   /** Called after login with the bot's identity and a membership probe. */
   onReady?: (info: {
     id: number;
@@ -176,6 +216,8 @@ export interface TelegramHooks {
     canReadAll?: boolean;
     /** Is the bot an admin of the chat (admins see every message even with privacy mode on)? */
     isAdmin?: (chatId: number) => Promise<boolean | undefined>;
+    /** Raw Bot API (grammY) for features outside the Transport, e.g. /g topics (src/group/). */
+    api?: Bot['api'];
   }) => void;
   /** false: the caller restores and shuts down the shared Manager itself (several bots). */
   lifecycle?: boolean;
@@ -199,6 +241,24 @@ export function quotePrefix(r: ReplyRef, ownMessage: boolean): string {
   const excerpt = r.text ? `：「${r.text.replace(/\s+/g, ' ').slice(0, ownMessage ? 120 : 300)}${r.text.length > (ownMessage ? 120 : 300) ? '…' : ''}」` : '';
   const files = r.attachments?.length ? '（引用的附件已一併下載）' : '';
   return `[使用者引用了訊息 #${r.messageId}${ownMessage ? '（你先前的回覆）' : r.from ? `（${r.from}）` : ''}${excerpt}${files}]`;
+}
+
+/** /g: what command hooks get to know about the message (src/group/types.ts). */
+function commandMeta(msg: NonNullable<Context['message']>, raw: string): CommandMeta {
+  const r = msg.reply_to_message;
+  // In forums every topic message "replies" to the topic's first message; that is not a quote.
+  const quoted = r && !(msg.is_topic_message && r.message_id === msg.message_thread_id) && !r.forum_topic_created ? r : undefined;
+  const from = msg.from;
+  return {
+    messageId: msg.message_id,
+    chatType: msg.chat.type,
+    isForum: msg.chat.type === 'supergroup' ? !!msg.chat.is_forum : undefined,
+    chatTitle: 'title' in msg.chat ? msg.chat.title : undefined,
+    rawText: raw,
+    fromName: from ? [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username : undefined,
+    hasMedia: fileRefs(msg).length > 0,
+    ...(quoted ? { replyTo: { messageId: quoted.message_id, text: quoted.text ?? quoted.caption, hasMedia: fileRefs(quoted as any).length > 0, fromBot: !!quoted.from?.is_bot } } : {}),
+  };
 }
 
 /** Attachment refs for messages whose files were not downloaded. */
@@ -246,6 +306,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         return undefined;
       }
     },
+    api: bot.api,
   });
   const allowed = new Set(hooks.bot?.allowedUsers ?? cfg.allowedUsers);
   const allowedBots = new Set(hooks.bot?.allowedBots ?? []);
@@ -264,6 +325,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     if (mentionRe.test(text)) return true;
     mentionRe.lastIndex = 0;
     if (msg.reply_to_message?.from?.id === me.id) return true;
+    if (hooks.addressed?.(target, text)) return true; // /g: the whole topic / group is one session
     // Inside a forum topic that already has a session, every message continues it.
     return !!target.threadId && manager.hasSession(target);
   };
@@ -317,6 +379,11 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         if (pair.paired) {
           allowed.add(msg.from.id);
           cfg.allowedUsers.push(msg.from.id);
+          // pairing.ts made the first paired user an admin in config.json; mirror it live.
+          if (!cfg.admins.length) {
+            cfg.admins.push(msg.from.id);
+            accessEvents.emit('admins');
+          }
         }
         await ctx.reply(pair.reply);
         return;
@@ -328,7 +395,11 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     }
 
     const text = raw.replace(mentionRe, '').trim();
-    const cmd = text.match(/^\/([a-z_]+(?:-[a-z_]+)*)(?:@\w+)?\s*([\s\S]*)$/i);
+    let cmd = text.match(/^\/([a-z_]+)(?:@\w+)?\s*([\s\S]*)$/i);
+    // data: `/context-sharing` style names map to the `context_sharing` hook when one exists
+    // (Telegram command entities stop at "-"); otherwise unchanged (group's `reply` + "-mode").
+    const hy = text.match(/^\/([a-z_]+(?:-[a-z_]+)+)(?:@\w+)?\s*([\s\S]*)$/i);
+    if (hy && hooks.commands?.[hy[1].toLowerCase().replace(/-/g, '_')]) cmd = [hy[0], hy[1].replace(/-/g, '_'), hy[2]] as unknown as RegExpMatchArray;
     if (cmd?.[1].toLowerCase() === 'term') {
       await sendTermLink(bot, tx, manager, target, msg.chat.type === 'private', msg.from.id);
       return;
@@ -344,7 +415,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
             await bot.api.sendMessage(uid, html, { parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
           },
         },
-        { userId: msg.from.id, target, isPrivate: msg.chat.type === 'private' },
+        { userId: msg.from.id, target, isPrivate: msg.chat.type === 'private', bot: hooks.bot?.name },
         cmd[2],
       ).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
       await tx.send(target, out);
@@ -353,7 +424,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     const extra = cmd ? hooks.commands?.[cmd[1].toLowerCase()] : undefined;
     if (extra) {
       record(fileRefs(msg));
-      const out = await extra(target, cmd![2].trim(), msg.from.id).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
+      const out = await extra(target, cmd![2].trim(), msg.from.id, commandMeta(msg, raw)).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
       if (out) await tx.send(target, out); // '' = the command already posted what it had to say
       return;
     }
@@ -380,6 +451,15 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       await tx.send(target, escapeHtml(`附件下載失敗：${e?.message || e}`));
       return;
     }
+    // /g: private reply modes, auto-titles, rename notices (src/group/).
+    if (!cmd && hooks.route) {
+      const serviceTitle = msg.forum_topic_edited?.name ?? msg.new_chat_title;
+      const consumed = hooks.route({ target, text, rawText: raw, messageId: msg.message_id, fromId: msg.from.id, chatType: msg.chat.type, attachments, hasMedia: fileRefs(msg).length > 0, ...(serviceTitle !== undefined ? { serviceTitle } : {}) });
+      if (consumed) {
+        if (serviceTitle === undefined) record(attachments.length ? attachments : undefined);
+        return;
+      }
+    }
     // Do not block the update loop (the stop button must stay responsive while Claude starts).
     const prompt = replyTo && !cmd ? `${quotePrefix(replyTo, msg.reply_to_message?.from?.id === me.id)}\n${text}` : text;
     void manager.onMessage({ target, text: prompt, messageId: msg.message_id, attachments, fromId: msg.from.id }).catch((e) => warn('onMessage', e?.message || e));
@@ -403,7 +483,9 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   bot.catch((err) => warn('telegram handler error', err.error instanceof Error ? err.error.message : err.error));
 
-  await bot.api.setMyCommands([
+  // Command menus per role (BotCommandScope): everyone gets the default list; admins of
+  // this bot also see /admin in their private chat with it. Refreshed when admins change.
+  const baseCommands = [
     { command: 'new', description: '開新會話（可帶路徑）' },
     { command: 'stop', description: '中斷目前回合' },
     { command: 'status', description: '會話狀態' },
@@ -428,8 +510,20 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     ...(hooks.commands?.introduce ? [{ command: 'introduce', description: '自我介紹（agent、能力、怎麼叫我、其他 bot）' }] : []),
     ...(hooks.commands?.workflow ? [{ command: 'workflow', description: 'Workflow（list / run / status / cancel）' }] : []),
     ...(hooks.commands?.['context_sharing'] ? [{ command: 'context_sharing', description: '群組近況共享 on / off / status' }] : []),
+    ...(hooks.commands?.g
+      ? [
+          { command: 'g', description: '一個需求一個專屬空間（新話題／新群組）' },
+          { command: 't', description: '在這個 Forum 群組開新話題和新會話' },
+          { command: 'tw', description: '同 /t，但先建 git worktree' },
+          { command: 'reply_mode', description: '私聊模式：chat / topic / group' },
+        ]
+      : []),
     { command: 'help', description: '說明' },
-  ]).catch((e) => warn('setMyCommands', e.message));
+  ];
+  const menus = new CommandMenus(bot, baseCommands, () => adminsFor(cfg, hooks.bot?.name), () => [...allowed]);
+  await menus.init();
+  const onAdmins = () => void menus.refresh();
+  accessEvents.on('admins', onAdmins);
 
   if (hooks.lifecycle !== false) await manager.restore();
   // Long polling: no public endpoint or webhook needed.
@@ -437,9 +531,64 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   return async () => {
     accessEvents.off('revoke', onRevoke);
+    accessEvents.off('admins', onAdmins);
     await bot.stop();
     if (hooks.lifecycle !== false) await manager.shutdown();
   };
+}
+
+type MenuCommand = { command: string; description: string };
+
+/**
+ * Per-role command menus (setMyCommands with BotCommandScope): the default scope for
+ * everyone, plus a private-chat scope per admin with the /admin entry. `refresh()` adds
+ * and removes admin scopes after promote / demote / revoke.
+ */
+export class CommandMenus {
+  private shown = new Set<number>();
+
+  constructor(
+    private bot: Pick<Bot, 'api'>,
+    private base: MenuCommand[],
+    private admins: () => number[],
+    /** Users who may hold a stale admin menu from an earlier run (cleared quietly at start). */
+    private others: () => number[] = () => [],
+  ) {}
+
+  adminCommands(): MenuCommand[] {
+    const i = this.base.findIndex((c) => c.command === 'help');
+    const extra = { command: 'admin', description: '管理：使用者、配對碼、所有會話（僅限管理者）' };
+    return i < 0 ? [...this.base, extra] : [...this.base.slice(0, i), extra, ...this.base.slice(i)];
+  }
+
+  async init(): Promise<void> {
+    await this.bot.api.setMyCommands(this.base).catch((e) => warn('setMyCommands', e.message));
+    // Demoted while the daemon was down: their private menu still lists /admin. Telegram keeps
+    // menus across restarts, so drop non-admin scopes once (best effort, small lists only).
+    const admins = new Set(this.admins());
+    const stale = this.others().filter((u) => !admins.has(u));
+    if (stale.length <= 50) for (const uid of stale) await this.bot.api.deleteMyCommands({ scope: { type: 'chat', chat_id: uid } }).catch(() => {});
+    await this.refresh();
+  }
+
+  async refresh(): Promise<void> {
+    const want = new Set(this.admins());
+    for (const uid of want) {
+      if (this.shown.has(uid)) continue;
+      try {
+        await this.bot.api.setMyCommands(this.adminCommands(), { scope: { type: 'chat', chat_id: uid } });
+        this.shown.add(uid);
+      } catch (e: any) {
+        // e.g. the admin never opened a private chat with this bot yet: retried on the next refresh.
+        warn(`setMyCommands (admin ${uid})`, e?.message);
+      }
+    }
+    for (const uid of [...this.shown]) {
+      if (want.has(uid)) continue;
+      this.shown.delete(uid);
+      await this.bot.api.deleteMyCommands({ scope: { type: 'chat', chat_id: uid } }).catch((e) => warn(`deleteMyCommands (${uid})`, e?.message));
+    }
+  }
 }
 
 /** /term: the writable link is a credential, so it only ever goes to the requester's private chat. */

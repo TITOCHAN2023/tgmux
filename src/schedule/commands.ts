@@ -217,35 +217,40 @@ export interface ScheduleCaller {
  *   plus admins; default), `allowed`, or `admins`
  * - claim (take over the run identity): `allowed` (default) or `admins`; claiming a task whose
  *   identity is still valid additionally needs manage rights
- * With no `admins` configured every allowed user counts as an admin.
+ * Admins are resolved per bot at call time (`bots[].admins` or the global list; /admin
+ * promote|demote applies at once). With no admins for that bot every allowed user counts.
  */
 export interface SchedulePolicy {
   create: 'allowed' | 'admins';
   manage: 'allowed' | 'creator' | 'admins';
   claim: 'allowed' | 'admins';
-  isAdmin: (userId: number) => boolean;
+  isAdmin: (userId: number, bot?: string) => boolean;
 }
 
-export function schedulePolicy(p: { create?: string; manage?: string; claim?: string } | undefined, admins: number[]): SchedulePolicy {
+export function schedulePolicy(p: { create?: string; manage?: string; claim?: string } | undefined, admins: number[] | ((bot?: string) => number[])): SchedulePolicy {
+  const list = typeof admins === 'function' ? admins : () => admins;
   const pick = <T extends string>(v: string | undefined, ok: readonly T[], def: T): T => (ok.includes(v as T) ? (v as T) : def);
   return {
     create: pick(p?.create, ['allowed', 'admins'] as const, 'allowed'),
     manage: pick(p?.manage, ['allowed', 'creator', 'admins'] as const, 'creator'),
     claim: pick(p?.claim, ['allowed', 'admins'] as const, 'allowed'),
-    isAdmin: (uid) => !admins.length || admins.includes(uid),
+    isAdmin: (uid, bot) => {
+      const a = list(bot);
+      return !a.length || a.includes(uid);
+    },
   };
 }
 
 const TIER_LABEL = { allowed: '允許的使用者', creator: '建立者／認領者或管理者', admins: '管理者' };
 
-function mayCreate(p: SchedulePolicy | undefined, uid: number | undefined): void {
+function mayCreate(p: SchedulePolicy | undefined, uid: number | undefined, bot?: string): void {
   if (!p || p.create === 'allowed') return;
-  if (!uid || !p.isAdmin(uid)) throw new ScheduleError(`只有${TIER_LABEL[p.create]}可以建立定時任務`);
+  if (!uid || !p.isAdmin(uid, bot)) throw new ScheduleError(`只有${TIER_LABEL[p.create]}可以建立定時任務`);
 }
 
-function mayManage(p: SchedulePolicy | undefined, uid: number | undefined, s: { createdBy?: { userId?: number }; claimedBy?: { userId: number }; runAs?: number }): void {
+function mayManage(p: SchedulePolicy | undefined, uid: number | undefined, s: { target: Target; createdBy?: { userId?: number }; claimedBy?: { userId: number }; runAs?: number }): void {
   if (!p || p.manage === 'allowed') return;
-  if (uid && p.isAdmin(uid)) return;
+  if (uid && p.isAdmin(uid, s.target.bot)) return;
   if (p.manage === 'creator' && uid && (uid === s.createdBy?.userId || uid === s.claimedBy?.userId || uid === s.runAs)) return;
   throw new ScheduleError(`只有${TIER_LABEL[p.manage]}可以修改這個任務`);
 }
@@ -253,7 +258,7 @@ function mayManage(p: SchedulePolicy | undefined, uid: number | undefined, s: { 
 /** Claim checks: tier, plus manage rights when the current identity is still valid. */
 export function claimSchedule(sch: Scheduler, ref: string, uid: number, p: SchedulePolicy | undefined): ScheduleView {
   const s = sch.resolve(ref);
-  if (p?.claim === 'admins' && !p.isAdmin(uid)) throw new ScheduleError('只有管理者可以認領定時任務');
+  if (p?.claim === 'admins' && !p.isAdmin(uid, s.target.bot)) throw new ScheduleError('只有管理者可以認領定時任務');
   const id = sch.validIdentity(s);
   if (id.userId && id.userId !== uid) mayManage(p, uid, s);
   return sch.view(sch.claim(s.id, uid));
@@ -343,7 +348,7 @@ export async function handleScheduleIpc(req: ScheduleIpcReq, sch: Scheduler, cal
       return { schedules: shown.map(view), tz: sch.tz };
     }
     case 'add': {
-      if (rec) mayCreate(caller.policy, caller.userId);
+      if (rec) mayCreate(caller.policy, caller.userId, rec.target.bot);
       let target: Target;
       if (rec) target = req.topLevel ? { chatId: rec.target.chatId, bot: rec.target.bot } : { ...rec.target };
       else {
@@ -591,7 +596,7 @@ export async function telegramSchedule(target: Target, arg: string, sch: Schedul
     if (!spec && !opts.onMessage) return escapeHtml(`缺少時間。例如 /schedule 每天9:00 整理 issue，或 /schedule --on-message '部署失敗' 查原因\n\n${SPEC_EXAMPLES}`);
     if (!prompt.trim()) return `缺少要執行的內容。例如 <code>/schedule ${escapeHtml(spec || '每天9:00')} 檢查服務狀態</code>`;
     guard(opts);
-    mayCreate(env.policy, userId);
+    mayCreate(env.policy, userId, target.bot);
     const s = sch.add({
       target: opts.topLevel ? { chatId: target.chatId, bot: target.bot } : target,
       spec,

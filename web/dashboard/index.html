@@ -13,6 +13,7 @@
   <span class="brand">tgmux</span>
   <nav id="nav" hidden>
     <a href="#sessions" data-tab="sessions">會話</a>
+    <a href="#closed" data-tab="closed">已關閉</a>
     <a href="#schedules" data-tab="schedules">定時任務</a>
     <a href="#usage" data-tab="usage">用量</a>
     <a href="#agents" data-tab="agents">Agents</a>
@@ -37,6 +38,18 @@
       </table>
     </div>
     <p id="sessions-empty" class="muted" hidden>目前沒有進行中的會話。</p>
+  </section>
+
+  <section id="tab-closed" class="tab" hidden>
+    <div class="head"><h1>已關閉的會話</h1><span id="closed-meta" class="muted"></span></div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>會話</th><th>名稱 / 最後的訊息</th><th>Agent</th><th>聊天 / 話題</th><th>工作目錄</th><th>關閉</th><th>操作</th></tr></thead>
+        <tbody id="closed"></tbody>
+      </table>
+    </div>
+    <p id="closed-empty" class="muted" hidden>沒有已關閉的會話。</p>
+    <p class="muted">恢復會讓會話回到它原本的聊天或話題（同一個 agent、目錄和 CLI 會話）；那裡如果有進行中的會話，會先被關閉。和聊天室裡 /sessions 的 ▶ 按鈕相同。</p>
   </section>
 
   <section id="tab-schedules" class="tab" hidden>

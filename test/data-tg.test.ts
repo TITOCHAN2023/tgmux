@@ -64,11 +64,16 @@ test('telegram: quoted messages reach the prompt and the record; edits are recor
   const prompts: any[] = [];
   const inbound: any[] = [];
   const cbs: any[] = [];
+  const cmds: string[] = [];
   const fakeManager: any = { hasSession: () => false, onMessage: async (m: any) => void prompts.push(m), command: async () => undefined, onButton: async () => 'mgr' };
   const stop = await runTelegram({ allowedUsers: [7], agents: {}, defaultAgent: 'x' } as any, '555:AAA', () => fakeManager, {
     bot: { name: 'main' },
     onInbound: (m) => inbound.push(m),
     callbacks: { sch: async (data, uid) => (cbs.push({ data, uid }), '已認領') },
+    commands: {
+      context_sharing: async (_t, arg) => (cmds.push(`cs:${arg}`), ''),
+      reply: async (_t, arg) => (cmds.push(`reply:${arg}`), 'ok'),
+    },
     lifecycle: false,
   });
   try {
@@ -90,6 +95,12 @@ test('telegram: quoted messages reach the prompt and the record; edits are recor
     await until(() => cbs.length === 1);
     assert.deepEqual(cbs[0], { data: 'sch:claim:abcd1234', uid: 7 });
     await until(() => calls.some((c) => c.method === 'answerCallbackQuery' && c.body.text === '已認領'));
+    // `/context-sharing on` reaches the context_sharing hook; `/reply-mode` keeps group's reply + "-mode" path.
+    push({ message: { message_id: 30, date, chat: group, from: { id: 7, is_bot: false, first_name: 'Ann' }, text: '/context-sharing on' } });
+    push({ message: { message_id: 31, date, chat: { id: 7, type: 'private', first_name: 'Ann' }, from: { id: 7, is_bot: false, first_name: 'Ann' }, text: '/reply-mode topic' } });
+    await until(() => cmds.length === 2);
+    assert.deepEqual(cmds, ['cs:on', 'reply:-mode topic']);
+    assert.equal(prompts.length, 1);
     // allowed_updates asks for edits.
     const gu = calls.find((c) => c.method === 'getUpdates');
     assert.ok(gu?.body.allowed_updates?.includes('edited_message'));

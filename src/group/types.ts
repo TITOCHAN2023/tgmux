@@ -1,0 +1,113 @@
+/**
+ * `/g` (alias `/group`): one requirement = one dedicated conversation.
+ *
+ * Telegram bots cannot create groups (Bot API 10.5 has no such method), so there are two backends
+ * behind one UX:
+ *  - topic (default): a forum topic, in a "workspace" forum supergroup or the current forum /
+ *    private chat with topics. Bot API only.
+ *  - mtproto (opt-in): a real megagroup created by the user's own Telegram account (gramjs),
+ *    with this daemon's bots added as admins.
+ */
+
+export type GroupBackendKind = 'topic' | 'mtproto';
+
+/** Per-bot defaults for /g (config `bots[].groupCreation`). Command options win. */
+export interface GroupCreationDefaults {
+  /** Other bots of this daemon to bring along (name, @username or id). */
+  agents?: string[];
+  /** true: `/g <text>` treats the text as the task and starts at once (`--no-start` turns it off once). */
+  autoStart?: boolean;
+  /** Default working directory bound to new groups. */
+  dir?: string;
+  /** Backend for this bot's /g; default: config `group.backend`. */
+  backend?: GroupBackendKind | 'auto';
+  /** Private chats with this bot: chat (default) | topic | group. `/reply-mode` overrides per chat. */
+  privateReplyMode?: PrivateReplyMode;
+}
+
+export type PrivateReplyMode = 'chat' | 'topic' | 'group';
+
+/** Global /g settings (config `group`). */
+export interface GroupConfig {
+  /** topic (default) | mtproto | auto (mtproto when `tgmux group login` was done, else topic). */
+  backend?: GroupBackendKind | 'auto';
+  /** Forum supergroup where /g creates topics when it is not used inside a forum. The bot must be an admin with "manage topics". */
+  workspaceChatId?: number;
+  /** Topic icon color: one of Telegram's six RGB values, a name (blue, yellow, purple, green, pink, red) or "auto" (default, rotates). */
+  iconColor?: number | string;
+  /** Auto-title via a one-shot cheap CLI call. */
+  autoTitle?: {
+    /** Default true. Always off for sandboxed agents. */
+    enabled?: boolean;
+    /** Override the one-shot command (the prompt is appended as the last argument). */
+    command?: string[];
+    timeoutMs?: number;
+    /** Max title length in characters (default 20). */
+    maxLen?: number;
+  };
+  /** Where `--branch` worktrees go. Default: `<repo>-worktrees/<branch>` next to the repo. */
+  worktreeDir?: string;
+  /** Real-group backend (MTProto) options. */
+  mtproto?: {
+    /** SOCKS4/5 or MTProxy passed to gramjs (HTTP proxies are not supported by gramjs). */
+    proxy?: { ip: string; port: number; socksType?: 4 | 5; username?: string; password?: string; secret?: string; MTProxy?: boolean };
+    /** Connect over WebSocket (port 443); helps behind firewalls that block MTProto ports. */
+    useWSS?: boolean;
+    /** Description of created groups. */
+    about?: string;
+  };
+}
+
+/** A conversation created by /g, /t, /tw or a private-chat reply mode. */
+export interface GroupRec {
+  /** Conversation key of the creator bot (`<bot>/<chat>:<thread>`). */
+  key: string;
+  bot: string;
+  chatId: number;
+  threadId?: number;
+  /** topic = forum topic; chat = a real group made by the MTProto backend (the whole chat is one session). */
+  kind: 'topic' | 'chat';
+  via: 'g' | 't' | 'tw' | 'dm-topic' | 'dm-group';
+  /** Text the AI title is generated from (first 500 chars). */
+  titleSource?: string;
+  title: string;
+  /** placeholder: waiting for the first message; auto: provisional (first 20 chars), AI title pending; done / fixed: never renamed again. */
+  titleState: 'placeholder' | 'auto' | 'done' | 'fixed';
+  titleTries: number;
+  titleNextAt?: number;
+  createdBy: number;
+  createdAt: number;
+  cwd?: string;
+  worktree?: { path: string; branch: string; repo: string };
+  agents: string[];
+  origin: { chatId: number; threadId?: number; messageId?: number };
+  link?: string;
+}
+
+/** What tg.ts tells command hooks about the message (optional: console mode has none). */
+export interface CommandMeta {
+  messageId: number;
+  chatType: string;
+  isForum?: boolean;
+  chatTitle?: string;
+  /** Full text including @mentions and the `/cmd@bot` suffix (bot election, `--agents` by mention). */
+  rawText: string;
+  fromName?: string;
+  hasMedia?: boolean;
+  /** The message this command replies to (quoted message). */
+  replyTo?: { messageId: number; text?: string; hasMedia?: boolean; fromBot?: boolean };
+}
+
+/** A non-command message about to go to the session (tg.ts `route` hook). */
+export interface RouteMessage {
+  target: import('../store.js').Target;
+  text: string;
+  rawText: string;
+  messageId: number;
+  fromId: number;
+  chatType: string;
+  attachments?: string[];
+  hasMedia?: boolean;
+  /** forum_topic_edited / new_chat_title service message: someone renamed the topic / chat. */
+  serviceTitle?: string;
+}

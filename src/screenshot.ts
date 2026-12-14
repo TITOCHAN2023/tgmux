@@ -34,6 +34,8 @@ export interface RenderOpts {
   cols?: number;
   /** Grid height. Default: number of lines (trailing blank lines trimmed). */
   rows?: number;
+  /** Cursor cell (0-based, relative to the top of the captured screen); drawn as a block. */
+  cursor?: { x: number; y: number };
 }
 
 const MAX_COLS = 300;
@@ -186,6 +188,63 @@ export function ansiToText(ansi: string, maxChars = 3500): string {
   return out.join('\n');
 }
 
+// ---------------------------------------------------------------- glyph fallback
+
+/**
+ * TUI symbols that few fonts carry (botmux maps the Misc Technical triangles the same way).
+ * Each is replaced by an old BMP / ASCII look-alike, but only when no font on the host has
+ * the glyph (see glyphMissing); color-emoji-only coverage counts as missing, since an emoji
+ * squeezed into one cell reads worse than the plain fallback.
+ */
+export const GLYPH_FALLBACK: Record<string, string> = {
+  '⏴': '◀',
+  '⏵': '▶',
+  '⏶': '▲',
+  '⏷': '▼',
+  '⯇': '◀',
+  '⯈': '▶',
+  '⏺': '●',
+  '⏸': '‖',
+  '⏹': '■',
+  '⎿': '└',
+  '⎯': '─',
+  '✻': '*',
+  '✶': '*',
+  '✳': '*',
+  '✢': '*',
+  '✽': '*',
+  '⏎': '↵',
+};
+
+const glyphCache = new Map<string, boolean>();
+
+/** True when fontconfig knows no non-emoji font with this character (or fontconfig is unavailable). */
+export function glyphMissing(ch: string): boolean {
+  let v = glyphCache.get(ch);
+  if (v !== undefined) return v;
+  v = true;
+  try {
+    const cp = ch.codePointAt(0)!.toString(16);
+    const r = spawnSync('fc-list', [`:charset=${cp}`, 'family'], { encoding: 'utf8', timeout: 3000 });
+    if (r.status === 0) v = !r.stdout.split('\n').some((f) => f.trim() && !/emoji/i.test(f));
+  } catch {}
+  glyphCache.set(ch, v);
+  return v;
+}
+
+/** Test hook: preset glyph coverage. */
+export function setGlyphCoverage(map: Record<string, boolean> | undefined): void {
+  glyphCache.clear();
+  for (const [k, v] of Object.entries(map ?? {})) glyphCache.set(k, !v);
+}
+
+/** The character to draw for `ch`: itself, or its fallback when no host font has it. */
+export function displayGlyph(ch: string): string {
+  const first = String.fromCodePoint(ch.codePointAt(0)!);
+  const fb = GLYPH_FALLBACK[first];
+  return fb && glyphMissing(first) ? fb + ch.slice(first.length).replace(/[\ufe0e\ufe0f]/g, '') : ch;
+}
+
 // ---------------------------------------------------------------- fonts
 
 const MONO_CANDIDATES = [
@@ -296,6 +355,7 @@ function registerFonts(c: CanvasMod, fonts: ShotFonts): string {
 
 const BG = '#1a1b26';
 const FG = '#c0caf5';
+const LINK = '#7aa2f7';
 const ANSI16 = [
   '#15161e', '#f7768e', '#9ece6a', '#e0af68', '#7aa2f7', '#bb9af7', '#7dcfff', '#a9b1d6',
   '#414868', '#ff899d', '#9fe044', '#faba4a', '#8db0ff', '#c7a9ff', '#a4daff', '#c0caf5',
@@ -320,7 +380,11 @@ export async function renderAnsiPng(ansi: string, opts: RenderOpts & ShotOptions
   const c = await loadCanvas();
   if (!c) return undefined;
   const families = registerFonts(c, detectFonts(opts.fonts));
-  const { grid, cols, rows } = layoutCells(ansi, opts);
+  const laid = layoutCells(ansi, opts);
+  const { grid, cols } = laid;
+  // Trailing blank rows are trimmed, but keep the row the cursor sits on.
+  const cy = opts.cursor?.y ?? -1;
+  const rows = cy >= laid.rows && cy < Math.min(MAX_ROWS, opts.rows ?? MAX_ROWS) ? cy + 1 : laid.rows;
   const scale = Math.max(1, Math.min(3, opts.scale ?? 1.5));
   const size = Math.max(8, Math.min(32, opts.fontSize ?? 14));
   const font = (bold: boolean) => `${bold ? 'bold ' : ''}${size}px ${families}`;
@@ -341,15 +405,20 @@ export async function renderAnsiPng(ansi: string, opts: RenderOpts & ShotOptions
   ctx.textBaseline = 'middle';
   let curFont = '';
 
+  const cur = opts.cursor && opts.cursor.y >= 0 && opts.cursor.y < rows && opts.cursor.x >= 0 && opts.cursor.x < cols ? opts.cursor : undefined;
+  let curDrawn = false;
   for (let y = 0; y < rows; y++) {
-    const row = grid[y];
+    const row = grid[y] ?? [];
     for (let x = 0; x < row.length; x++) {
       const cell = row[x];
       if (!cell) continue;
       const s = cell.style;
-      let fg = paletteColor(s.fg !== undefined && typeof s.fg === 'number' && s.b && s.fg < 8 ? s.fg + 8 : s.fg) ?? FG;
+      let fg = paletteColor(s.fg !== undefined && typeof s.fg === 'number' && s.b && s.fg < 8 ? s.fg + 8 : s.fg) ?? (s.l ? LINK : FG);
       let bg = paletteColor(s.bg);
-      if (s.inv) [fg, bg] = [bg ?? BG, fg];
+      // The cursor is drawn as a block: the cell's colors swapped.
+      const isCur = !!cur && cur.y === y && (cur.x === x || (cell.w === 2 && cur.x === x + 1));
+      if (isCur) curDrawn = true;
+      if (!!s.inv !== isCur) [fg, bg] = [bg ?? BG, fg];
       const px = pad + x * cellW;
       const py = pad + y * cellH;
       const w = cellW * cell.w;
@@ -357,6 +426,9 @@ export async function renderAnsiPng(ansi: string, opts: RenderOpts & ShotOptions
         ctx.fillStyle = bg;
         ctx.fillRect(px, py, w + 0.5, cellH + 0.5);
       }
+      ctx.fillStyle = fg;
+      // OSC 8 hyperlinks are underlined (spaces inside a link too).
+      if (s.u || s.s || s.l) ctx.fillRect(px, s.u || s.l ? py + cellH - 2 : py + cellH / 2, w, 1);
       if (cell.ch === ' ') continue;
       const f = font(!!s.b);
       if (f !== curFont) {
@@ -364,16 +436,18 @@ export async function renderAnsiPng(ansi: string, opts: RenderOpts & ShotOptions
         curFont = f;
       }
       ctx.globalAlpha = s.d ? 0.6 : 1;
-      ctx.fillStyle = fg;
+      const ch = displayGlyph(cell.ch);
       // Center the glyph in its cell(s): CJK glyphs are narrower than two Latin cells.
-      const gw = ctx.measureText(cell.ch).width;
+      const gw = ctx.measureText(ch).width;
       const gx = gw > 0 && gw < w ? px + (w - gw) / 2 : px;
-      ctx.fillText(cell.ch, gx, py + cellH / 2, w + 1);
-      if (s.u || s.s) {
-        ctx.fillRect(px, s.u ? py + cellH - 2 : py + cellH / 2, w, 1);
-      }
+      ctx.fillText(ch, gx, py + cellH / 2, w + 1);
       ctx.globalAlpha = 1;
     }
+  }
+  // Cursor past the end of its line (or on an empty row).
+  if (cur && !curDrawn) {
+    ctx.fillStyle = FG;
+    ctx.fillRect(pad + cur.x * cellW, pad + cur.y * cellH, cellW, cellH);
   }
   return canvas.encode('png');
 }

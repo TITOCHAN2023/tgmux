@@ -43,6 +43,7 @@ export function resolveBots(cfg: Pick<Config, 'bots'>): BotSpec[] {
       defaultCwd: b.defaultCwd ? expandHome(b.defaultCwd) : undefined,
       allowedUsers: b.allowedUsers?.map(Number).filter(Number.isFinite),
       allowedBots: b.allowedBots?.map(Number).filter(Number.isFinite),
+      admins: b.admins?.map(Number).filter(Number.isFinite),
       primary: i === 0,
     };
   });
@@ -108,6 +109,10 @@ export class BotRouter implements Transport {
   draft(t: Target, draftId: number, html: string): Promise<void> {
     const tx = this.of(t);
     return tx.draft ? tx.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
+  }
+  richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
+    const tx = this.of(t);
+    return tx.richDraft ? tx.richDraft(t, draftId, markdown) : Promise.reject(new Error('rich drafts are not supported here'));
   }
 }
 

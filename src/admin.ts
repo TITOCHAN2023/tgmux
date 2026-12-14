@@ -12,7 +12,11 @@ import { formatCode, mintPairingCode, PAIR_TTL_MS, updateConfigFile } from './pa
 import { escapeHtml } from './render.js';
 import type { Target } from './store.js';
 
-/** `revoke`: drop the user from every bot's allow-list now. `allow`: a user was added. */
+/**
+ * `revoke` (uid): drop the user from every bot's allow-list now. `allow`: a user was added.
+ * `admins` (): an admin list changed (promote / demote / revoke / first pairing): bots refresh
+ * their per-role command menus (tg.ts).
+ */
 export const accessEvents = new EventEmitter();
 accessEvents.setMaxListeners(50);
 
@@ -30,6 +34,8 @@ export interface AdminCaller {
   userId: number;
   target: Target;
   isPrivate: boolean;
+  /** Bot the command was sent to (multi-bot): its own `admins` list applies when it has one. */
+  bot?: string;
 }
 
 export const ADMIN_HELP = `<b>/admin</b>（僅限管理者）
@@ -41,8 +47,31 @@ export const ADMIN_HELP = `<b>/admin</b>（僅限管理者）
 /admin sessions 所有聊天的進行中會話
 /admin kill &lt;會話 id&gt; 關閉任一會話`;
 
-export function isAdmin(cfg: Pick<Config, 'admins'>, userId: number): boolean {
-  return cfg.admins.includes(userId);
+type AccessCfg = Pick<Config, 'admins' | 'allowedUsers'> & { bots?: Config['bots'] };
+
+function botEntry(cfg: { bots?: Config['bots'] }, bot?: string) {
+  if (!bot) return undefined;
+  return cfg.bots?.find((b) => String(b.name).toLowerCase() === bot.toLowerCase());
+}
+
+/** The bot has its own admin list (`bots[].admins`); otherwise the global `admins` apply. */
+export function hasOwnAdmins(cfg: { bots?: Config['bots'] }, bot?: string): boolean {
+  return Array.isArray(botEntry(cfg, bot)?.admins);
+}
+
+/** Live admin list of a bot: `bots[].admins` when set, else the global `admins`. */
+export function adminsFor(cfg: Pick<Config, 'admins'> & { bots?: Config['bots'] }, bot?: string): number[] {
+  const own = botEntry(cfg, bot)?.admins;
+  return Array.isArray(own) ? own : cfg.admins;
+}
+
+/** Live allow-list of a bot: `bots[].allowedUsers` when set, else the global list. */
+export function allowedFor(cfg: AccessCfg, bot?: string): number[] {
+  return botEntry(cfg, bot)?.allowedUsers ?? cfg.allowedUsers;
+}
+
+export function isAdmin(cfg: Pick<Config, 'admins'> & { bots?: Config['bots'] }, userId: number, bot?: string): boolean {
+  return adminsFor(cfg, bot).includes(userId);
 }
 
 function nums(v: unknown): number[] {
@@ -62,19 +91,29 @@ function parseUserId(s: string | undefined): number | undefined {
 export async function adminCommand(deps: AdminDeps, who: AdminCaller, arg: string): Promise<string> {
   const [sub = '', ...rest] = arg.trim().split(/\s+/).filter(Boolean);
   const cmd = sub.toLowerCase();
-  if (!isAdmin(deps.cfg, who.userId)) {
-    audit('admin.denied', { userId: who.userId, cmd, chatId: who.target.chatId });
-    return '只有管理者（config.json 的 admins）可以使用 /admin。';
+  const bot = who.bot;
+  if (!isAdmin(deps.cfg, who.userId, bot)) {
+    audit('admin.denied', { userId: who.userId, cmd, chatId: who.target.chatId, ...(bot ? { bot } : {}) });
+    return hasOwnAdmins(deps.cfg, bot) ? `只有這個 bot 的管理者（config.json 的 bots[].admins）可以使用 /admin。` : '只有管理者（config.json 的 admins）可以使用 /admin。';
   }
   const cfg = deps.cfg;
+  // A bot with its own admin list only manages its own sessions.
+  const scoped = hasOwnAdmins(cfg, bot);
+  const mySessions = () => deps.sessions().filter((s) => !scoped || (s.target.bot ?? '').toLowerCase() === bot!.toLowerCase());
   switch (cmd) {
     case 'users': {
       audit('admin.users', { userId: who.userId });
-      const lines = [`<b>允許的使用者</b>（${cfg.allowedUsers.length}）`];
-      for (const u of cfg.allowedUsers) lines.push(`${isAdmin(cfg, u) ? '★' : '•'} <code>${u}</code>${isAdmin(cfg, u) ? ' 管理者' : ''}${u === who.userId ? '（你）' : ''}`);
-      const strays = cfg.admins.filter((a) => !cfg.allowedUsers.includes(a));
-      if (strays.length) lines.push(`<i>在 admins 但不在 allowedUsers：${strays.join(', ')}</i>`);
-      for (const b of cfg.bots ?? []) if (b.allowedUsers) lines.push(`bot <code>${escapeHtml(b.name)}</code> 自己的名單：${b.allowedUsers.join(', ') || '（空）'}`);
+      const allowed = allowedFor(cfg, bot);
+      const admins = adminsFor(cfg, bot);
+      const lines = [`<b>允許的使用者</b>（${allowed.length}）${scoped || botEntry(cfg, bot)?.allowedUsers ? ` · bot <code>${escapeHtml(bot!)}</code>` : ''}`];
+      for (const u of allowed) lines.push(`${admins.includes(u) ? '★' : '•'} <code>${u}</code>${admins.includes(u) ? ' 管理者' : ''}${u === who.userId ? '（你）' : ''}`);
+      const strays = admins.filter((a) => !allowed.includes(a));
+      if (strays.length) lines.push(`<i>在 admins 但不在允許名單：${strays.join(', ')}</i>`);
+      if (scoped) lines.push('<i>這個 bot 有自己的管理者名單（bots[].admins）。</i>');
+      for (const b of cfg.bots ?? []) {
+        if (b.allowedUsers && String(b.name).toLowerCase() !== (bot ?? '').toLowerCase()) lines.push(`bot <code>${escapeHtml(b.name)}</code> 自己的名單：${b.allowedUsers.join(', ') || '（空）'}`);
+        if (Array.isArray(b.admins) && String(b.name).toLowerCase() !== (bot ?? '').toLowerCase()) lines.push(`bot <code>${escapeHtml(b.name)}</code> 自己的管理者：${b.admins.join(', ') || '（空）'}`);
+      }
       return lines.join('\n');
     }
     case 'pair': {
@@ -98,7 +137,7 @@ export async function adminCommand(deps: AdminDeps, who: AdminCaller, arg: strin
     }
     case 'sessions': {
       audit('admin.sessions', { userId: who.userId });
-      const all = deps.sessions();
+      const all = mySessions();
       if (!all.length) return '目前沒有進行中的會話。';
       const lines = [`<b>所有進行中的會話</b>（${all.length}）`];
       for (const s of all.slice(0, 40)) {
@@ -113,7 +152,7 @@ export async function adminCommand(deps: AdminDeps, who: AdminCaller, arg: strin
     case 'kill': {
       const want = (rest[0] ?? '').toLowerCase();
       if (!/^[0-9a-f-]{4,36}$/.test(want)) return '用法：/admin kill &lt;會話 id 前綴&gt;';
-      const hits = deps.sessions().filter((s) => s.id.startsWith(want));
+      const hits = mySessions().filter((s) => s.id.startsWith(want));
       if (!hits.length) return `沒有進行中的會話符合 <code>${escapeHtml(want)}</code>。`;
       if (hits.length > 1) return `有 ${hits.length} 個會話符合 <code>${escapeHtml(want)}</code>，請多打幾個字。`;
       const ok = await deps.closeById(hits[0].id);
@@ -127,16 +166,28 @@ export async function adminCommand(deps: AdminDeps, who: AdminCaller, arg: strin
 
 function changeAccess(deps: AdminDeps, who: AdminCaller, cmd: 'revoke' | 'promote' | 'demote', uid: number): string {
   const cfg = deps.cfg;
-  const admins = cfg.admins;
+  const bot = who.bot;
+  // Promote / demote change the list that applies to this bot: its own, or the global one.
+  const own = hasOwnAdmins(cfg, bot);
+  const admins = adminsFor(cfg, bot);
+  const allowed = allowedFor(cfg, bot);
   if (cmd === 'revoke' && uid === who.userId) return '不能移除自己。要退出請由另一位管理者操作。';
   if ((cmd === 'revoke' || cmd === 'demote') && admins.includes(uid) && admins.length <= 1) return '這是最後一位管理者，不能移除或取消。請先 /admin promote 另一位。';
-  if (cmd === 'promote' && !cfg.allowedUsers.includes(uid)) return `<code>${uid}</code> 不在允許名單。請先讓對方配對（/admin pair），再設為管理者。`;
+  if (cmd === 'promote' && !allowed.includes(uid)) return `<code>${uid}</code> 不在允許名單。請先讓對方配對（/admin pair），再設為管理者。`;
   if (cmd === 'promote' && admins.includes(uid)) return `<code>${uid}</code> 已經是管理者。`;
   if (cmd === 'demote' && !admins.includes(uid)) return `<code>${uid}</code> 不是管理者。`;
-  if (cmd === 'revoke' && !cfg.allowedUsers.includes(uid) && !admins.includes(uid) && !(cfg.bots ?? []).some((b) => b.allowedUsers?.includes(uid))) return `<code>${uid}</code> 本來就不在允許名單。`;
+  if (cmd === 'revoke' && !cfg.allowedUsers.includes(uid) && !cfg.admins.includes(uid) && !(cfg.bots ?? []).some((b) => b.allowedUsers?.includes(uid) || b.admins?.includes(uid))) return `<code>${uid}</code> 本來就不在允許名單。`;
 
+  const sameBot = (b: any) => !!bot && b && String(b.name ?? '').toLowerCase() === bot.toLowerCase();
   // Persist first (atomic); only then change the live config.
   updateConfigFile((raw) => {
+    if (cmd !== 'revoke' && own) {
+      const entry = (Array.isArray(raw.bots) ? raw.bots : []).find(sameBot);
+      if (!entry) throw new Error(`config.json 找不到 bot「${bot}」`);
+      const a = nums(entry.admins);
+      entry.admins = cmd === 'promote' ? (a.includes(uid) ? a : [...a, uid]) : a.filter((x) => x !== uid);
+      return;
+    }
     const a = nums(raw.admins);
     if (cmd === 'promote') {
       raw.admins = a.includes(uid) ? a : [...a, uid];
@@ -145,22 +196,31 @@ function changeAccess(deps: AdminDeps, who: AdminCaller, cmd: 'revoke' | 'promot
     raw.admins = a.filter((x) => x !== uid);
     if (cmd === 'revoke') {
       raw.allowedUsers = nums(raw.allowedUsers).filter((x) => x !== uid);
-      if (Array.isArray(raw.bots)) for (const b of raw.bots) if (b && Array.isArray(b.allowedUsers)) b.allowedUsers = nums(b.allowedUsers).filter((x) => x !== uid);
+      if (Array.isArray(raw.bots)) {
+        for (const b of raw.bots) {
+          if (b && Array.isArray(b.allowedUsers)) b.allowedUsers = nums(b.allowedUsers).filter((x) => x !== uid);
+          if (b && Array.isArray(b.admins)) b.admins = nums(b.admins).filter((x) => x !== uid);
+        }
+      }
     }
   });
   if (cmd === 'promote') admins.push(uid);
+  else if (cmd === 'demote') removeIn(admins, uid);
   else {
-    removeIn(admins, uid);
-    if (cmd === 'revoke') {
-      removeIn(cfg.allowedUsers, uid);
-      for (const b of cfg.bots ?? []) removeIn(b.allowedUsers, uid);
-      accessEvents.emit('revoke', uid);
+    removeIn(cfg.admins, uid);
+    removeIn(cfg.allowedUsers, uid);
+    for (const b of cfg.bots ?? []) {
+      removeIn(b.allowedUsers, uid);
+      removeIn(b.admins, uid);
     }
+    accessEvents.emit('revoke', uid);
   }
-  audit(`admin.${cmd}`, { userId: who.userId, target: uid });
+  accessEvents.emit('admins');
+  audit(`admin.${cmd}`, { userId: who.userId, target: uid, ...(own && cmd !== 'revoke' ? { bot } : {}) });
+  const where = own && cmd !== 'revoke' ? `（bot <code>${escapeHtml(bot!)}</code>）` : '';
   return cmd === 'revoke'
     ? `已移除 <code>${uid}</code>：立即生效，對方的訊息會被拒絕（既有會話保留，可用 /admin kill 關閉）。`
     : cmd === 'promote'
-      ? `已將 <code>${uid}</code> 設為管理者。`
-      : `已取消 <code>${uid}</code> 的管理者身分。`;
+      ? `已將 <code>${uid}</code> 設為管理者${where}。`
+      : `已取消 <code>${uid}</code> 的管理者身分${where}。`;
 }

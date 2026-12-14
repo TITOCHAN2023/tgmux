@@ -7,7 +7,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { Config } from '../config.js';
 import { expandHome } from '../config.js';
 import { log, recentLogs, warn } from '../log.js';
-import type { SessionView } from '../manager.js';
+import type { ClosedSessionView, SessionView } from '../manager.js';
 import {
   buildClearCookie,
   buildSetCookie,
@@ -30,7 +30,8 @@ import {
 } from './auth.js';
 import { baseUrl, dashboardSettings, isLoopbackHost, type DashboardSettings } from './settings.js';
 import type { ScheduleBackend } from '../schedule/index.js';
-import { captureScreen, pasteText, sendKeys, sendText, MAX_PASTE } from './terminal.js';
+import { captureScreen, pasteText, sendKeys, sendText, MAX_PASTE, type Screen } from './terminal.js';
+import { FrameEncoder, TerminalHub } from './termhub.js';
 import { parseTime } from '../history/cli.js';
 import type { UsageGroupBy, UsageSummary } from '../usage/ledger.js';
 // ---- data
@@ -49,6 +50,9 @@ export interface DashboardBackend {
   isActiveSession(id: string): boolean;
   /** Schedules tab (src/schedule/); absent = no schedules API. */
   schedules?: ScheduleBackend;
+  /** Closed sessions (已關閉 view) and resuming one; absent = no such view. */
+  listClosed?(): ClosedSessionView[];
+  resumeById?(id: string): Promise<{ ok: boolean; message: string }>;
   /** Usage ledger summary (read-only). */
   usageSummary?(q: { since?: number; until?: number; by: UsageGroupBy }): UsageSummary;
   // ---- data (read-only API routes; UI can live in its own tab file)
@@ -114,6 +118,8 @@ export class Dashboard {
   private server?: http.Server;
   private wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PASTE + 4096 });
   private limiter = new FailureLimiter();
+  /** One capture loop per session, shared by all its web terminal viewers. */
+  readonly termHub: TerminalHub;
   private port = 0;
 
   constructor(
@@ -124,6 +130,11 @@ export class Dashboard {
   ) {
     this.settings = settings ?? dashboardSettings(cfg);
     this.tokens = new TokenSource(this.settings.tokenFile);
+    this.termHub = new TerminalHub(async (sid) => {
+      const name = this.backend.terminalOf(sid);
+      if (!name) throw new NoTerminal(sid);
+      return this.io.capture(name);
+    });
   }
 
   async start(): Promise<number> {
@@ -153,6 +164,7 @@ export class Dashboard {
   }
 
   async close(): Promise<void> {
+    this.termHub.close();
     for (const c of this.wss.clients) c.terminate();
     this.wss.close();
     await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
@@ -232,6 +244,10 @@ export class Dashboard {
 
     if (method === 'GET') {
       if (p === '/api/sessions') return this.json(res, 200, { sessions: this.backend.listSessions() });
+      if (p === '/api/sessions/closed') {
+        if (!this.backend.listClosed) return this.json(res, 404, { error: 'not available' });
+        return this.json(res, 200, { sessions: this.backend.listClosed() });
+      }
       if (p === '/api/schedules') {
         const sb = this.backend.schedules;
         return sb ? this.json(res, 200, { schedules: sb.list(), tz: sb.tz, ...(sb.meta ? { meta: sb.meta() } : {}) }) : this.json(res, 404, { error: 'schedules unavailable' });
@@ -305,6 +321,14 @@ export class Dashboard {
       log(`dashboard: schedule ${sm[2]} ${sm[1]} from ${this.remote(req)}`);
       audit('dashboard.schedule', { id: sm[1], action: sm[2], remote: this.remote(req) });
       return this.json(res, 200, { ok: true });
+    }
+    const rm = /^\/api\/sessions\/([0-9a-f-]{36})\/resume$/.exec(p);
+    if (rm) {
+      if (!this.backend.resumeById) return this.json(res, 404, { error: 'not available' });
+      const r = await this.backend.resumeById(rm[1]);
+      log(`dashboard: resume ${rm[1].slice(0, 8)} from ${this.remote(req)}: ${r.ok ? 'ok' : r.message}`);
+      audit('dashboard.resume', { session: rm[1], ok: r.ok, remote: this.remote(req) });
+      return this.json(res, r.ok ? 200 : 409, r.ok ? { ok: true, message: r.message } : { error: r.message });
     }
     const m = /^\/api\/sessions\/([0-9a-f-]{36})\/(close|interrupt|term-link)$/.exec(p);
     if (!m) return this.json(res, 404, { error: 'not found' });
@@ -467,10 +491,9 @@ export class Dashboard {
     let grant: string | undefined;
     let writable = false;
     let authed = false;
-    let last = '';
-    let timer: NodeJS.Timeout | undefined;
-    let busy = false;
-    let lastAuthCheck = 0;
+    let unsubscribe: (() => void) | undefined;
+    let authTimer2: NodeJS.Timeout | undefined;
+    const enc = new FrameEncoder();
 
     const send = (o: unknown) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(o));
     const bye = (code: number, reason: string) => {
@@ -489,33 +512,28 @@ export class Dashboard {
       return verifySessionCookie(token, cookie) ? 'read' : null;
     };
 
-    const tick = async () => {
-      if (busy || ws.readyState !== ws.OPEN) return;
-      busy = true;
-      try {
-        if (Date.now() - lastAuthCheck > 2000) {
-          lastAuthCheck = Date.now();
-          const a = access();
-          if (!a) return bye(4401, this.backend.isActiveSession(sid) ? 'expired' : 'session_closed');
-          if (writable && a !== 'write') {
-            writable = false;
-            send({ type: 'mode', writable: false, reason: 'expired' });
-          }
-        }
-        const name = this.backend.terminalOf(sid);
-        if (!name) return bye(4404, 'no_terminal');
-        const screen = await this.io.capture(name);
-        const s = JSON.stringify(screen);
-        if (s !== last) {
-          last = s;
-          send({ type: 'frame', ...screen });
-        }
-      } catch (e: any) {
+    const recheck = () => {
+      if (ws.readyState !== ws.OPEN) return;
+      const a = access();
+      if (!a) return bye(4401, this.backend.isActiveSession(sid) ? 'expired' : 'session_closed');
+      if (writable && a !== 'write') {
+        writable = false;
+        send({ type: 'mode', writable: false, reason: 'expired' });
+      }
+    };
+
+    // Frames come from the session's shared capture loop; each viewer gets its own diff.
+    const viewer = {
+      onScreen: (screen: Screen, keys: string[]) => {
+        if (ws.readyState !== ws.OPEN) return;
+        const f = enc.encode(screen, keys);
+        if (f) send(f);
+      },
+      onError: (e: any) => {
+        if (e instanceof NoTerminal) return bye(4404, 'no_terminal');
         send({ type: 'error', message: '擷取畫面失敗' });
         warn('web terminal capture', e?.message);
-      } finally {
-        busy = false;
-      }
+      },
     };
 
     const authTimer = setTimeout(() => {
@@ -541,11 +559,12 @@ export class Dashboard {
         const g = grant ? verifyTermGrant(this.tokens.current(), grant, sid) : undefined;
         log(`web terminal: ${sid.slice(0, 8)} opened (${writable ? 'writable' : 'read-only'}) from ${who}`);
         send({ type: 'hello', writable, exp: g?.ok ? g.grant.exp : undefined, session: sid.slice(0, 8) });
-        lastAuthCheck = Date.now();
-        void tick();
-        timer = setInterval(() => void tick(), 400);
+        authTimer2 = setInterval(recheck, 2000);
+        unsubscribe = this.termHub.subscribe(sid, viewer);
         return;
       }
+      // The client lost track (missed frame, tab woke up): next frame is a full one.
+      if (msg?.type === 'resync') return enc.reset();
       if (!['keys', 'text', 'paste'].includes(msg?.type)) return;
       // Writes re-check the grant every time (expiry / rotation / session close).
       if (!writable || access() !== 'write') {
@@ -561,16 +580,20 @@ export class Dashboard {
       } catch (e: any) {
         warn('web terminal input', e?.message);
       }
-      setTimeout(() => void tick(), 60);
+      this.termHub.poke(sid);
     });
 
     ws.on('close', () => {
       clearTimeout(authTimer);
-      clearInterval(timer);
+      clearInterval(authTimer2);
+      unsubscribe?.();
     });
     ws.on('error', () => {});
   }
 }
+
+/** The session has no live tmux pane (any more). */
+class NoTerminal extends Error {}
 
 /** Absolute path of an executable, or null. */
 export function resolveExecutable(cmd: string | undefined): string | null {

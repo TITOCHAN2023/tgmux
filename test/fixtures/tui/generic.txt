@@ -1,0 +1,8 @@
+> list the files
+✓ Read README.md
+✗ Bash npm run lint
+⠋ Reading the docs (esc to interrupt)
+Thinking… checking the build config
+✓ Done with everything
+✓ Readme looks fine
+The repo has 3 files.

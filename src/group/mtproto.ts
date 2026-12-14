@@ -1,0 +1,255 @@
+/**
+ * Real-group backend: the user's own Telegram account (MTProto via gramjs, package `telegram`)
+ * creates a megagroup, adds this daemon's bots and makes them admins. Opt-in: needs
+ * `tgmux group login`. The account session string is stored only encrypted in the secret store
+ * (src/secrets.ts) and is never logged or sent anywhere but Telegram.
+ *
+ * gramjs is an optional dependency and is loaded lazily, so the daemon runs without it.
+ */
+import type { SecretStore } from '../secrets.js';
+import type { GroupConfig } from './types.js';
+
+export const USER_SESSION_SECRET = 'tg-user-session';
+
+export interface UserSession {
+  apiId: number;
+  apiHash: string;
+  /** gramjs StringSession: full account access. Never print it. */
+  session: string;
+  userId?: string;
+  username?: string;
+  savedAt: string;
+}
+
+export function loadUserSession(store: SecretStore): UserSession | undefined {
+  const raw = store.get(USER_SESSION_SECRET);
+  if (!raw) return undefined;
+  try {
+    const s = JSON.parse(raw) as UserSession;
+    return s && typeof s.session === 'string' && Number.isInteger(s.apiId) && typeof s.apiHash === 'string' ? s : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function hasUserSession(store: SecretStore): boolean {
+  return store.has(USER_SESSION_SECRET);
+}
+
+export function saveUserSession(store: SecretStore, s: UserSession): void {
+  store.set(USER_SESSION_SECRET, JSON.stringify(s));
+}
+
+/** The pieces of gramjs we use (tests pass a fake with the same shape). */
+export interface GramModule {
+  TelegramClient: new (session: unknown, apiId: number, apiHash: string, opts: Record<string, unknown>) => GramClient;
+  StringSession: new (s: string) => unknown;
+  Api: any;
+  Logger?: new (level: string) => unknown;
+}
+
+export interface GramClient {
+  connect(): Promise<unknown>;
+  disconnect(): Promise<unknown>;
+  destroy?(): Promise<unknown>;
+  invoke(req: unknown): Promise<any>;
+  start(p: Record<string, unknown>): Promise<unknown>;
+  checkAuthorization(): Promise<boolean>;
+  getMe(): Promise<any>;
+  getInputEntity(ref: string): Promise<unknown>;
+  session: { save(): unknown };
+}
+
+let gramCache: Promise<GramModule> | undefined;
+
+/** Lazily import gramjs (`telegram`, or its maintained fork `teleproto`). */
+export function loadGram(): Promise<GramModule> {
+  return (gramCache ??= (async () => {
+    let lastErr: unknown;
+    for (const name of ['telegram', 'teleproto']) {
+      try {
+        const mod: any = await import(name);
+        const m = mod.default?.TelegramClient ? mod.default : mod;
+        const StringSession = m.sessions?.StringSession ?? (await import(`${name}/sessions/index.js`)).StringSession;
+        if (!m.TelegramClient || !m.Api || !StringSession) throw new Error(`${name}: unexpected module shape`);
+        return { TelegramClient: m.TelegramClient, Api: m.Api, Logger: m.Logger, StringSession };
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    gramCache = undefined;
+    throw new MtprotoUnavailable(`找不到 gramjs（npm 套件 telegram）：在 tgmux 目錄執行 npm install telegram（${(lastErr as Error)?.message ?? lastErr}）`);
+  })());
+}
+
+export class MtprotoUnavailable extends Error {}
+export class MtprotoError extends Error {}
+
+function clientOptions(mod: GramModule, cfg?: GroupConfig['mtproto']): Record<string, unknown> {
+  return {
+    connectionRetries: 3,
+    // Longer flood waits surface as errors instead of silently stalling /g.
+    floodSleepThreshold: 10,
+    ...(cfg?.useWSS ? { useWSS: true } : {}),
+    ...(cfg?.proxy ? { proxy: cfg.proxy } : {}),
+    ...(mod.Logger ? { baseLogger: new mod.Logger('error') } : {}),
+    deviceModel: 'tgmux',
+    appVersion: 'tgmux',
+  };
+}
+
+/** Turn gramjs errors into a short user-facing message; never includes the session. */
+export function describeMtprotoError(e: any): string {
+  const msg = String(e?.errorMessage || e?.message || e);
+  const secs = Number(e?.seconds);
+  if (/FLOOD_WAIT|FloodWait/i.test(msg) || (Number.isFinite(secs) && secs > 0)) return `Telegram 限流（flood wait），請 ${Number.isFinite(secs) ? secs : '一段時間'} 秒後再試`;
+  if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/i.test(msg)) return '帳號登入已失效：在主機上執行 tgmux group login 重新登入';
+  if (/CHANNELS_TOO_MUCH/i.test(msg)) return '這個帳號加入的群組／頻道已達上限，請先退出一些';
+  if (/USER_RESTRICTED|PEER_FLOOD/i.test(msg)) return '這個帳號被 Telegram 限制（可能被判定為濫用），暫時無法建群';
+  return msg.slice(0, 200);
+}
+
+export interface CreatedChat {
+  /** Bot API chat id (-100…). */
+  chatId: number;
+  inviteLink?: string;
+  /** Bots that could not be added or promoted, with the reason. */
+  failures: { bot: string; error: string }[];
+}
+
+/** Admin rights given to the bots (enough to read every message, rename the chat, manage topics, invite). */
+export const BOT_ADMIN_RIGHTS = {
+  changeInfo: true,
+  deleteMessages: true,
+  banUsers: false,
+  inviteUsers: true,
+  pinMessages: true,
+  addAdmins: false,
+  anonymous: false,
+  manageCall: false,
+  other: true,
+  manageTopics: true,
+};
+
+export interface UserClient {
+  createGroup(title: string, about: string, botUsernames: string[]): Promise<CreatedChat>;
+}
+
+/** gramjs-backed user client: one connection per operation, operations serialized. */
+export class GramUserClient implements UserClient {
+  private chain: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private session: UserSession,
+    private cfg: GroupConfig['mtproto'] = {},
+    private load: () => Promise<GramModule> = loadGram,
+  ) {}
+
+  createGroup(title: string, about: string, botUsernames: string[]): Promise<CreatedChat> {
+    const run = this.chain.then(() => this.doCreate(title, about, botUsernames));
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  private async doCreate(title: string, about: string, botUsernames: string[]): Promise<CreatedChat> {
+    const mod = await this.load();
+    const { Api } = mod;
+    const client = new mod.TelegramClient(new mod.StringSession(this.session.session), this.session.apiId, this.session.apiHash, clientOptions(mod, this.cfg));
+    try {
+      await client.connect();
+      if (!(await client.checkAuthorization())) throw new MtprotoError('帳號登入已失效：在主機上執行 tgmux group login 重新登入');
+      const upd = await client.invoke(new Api.channels.CreateChannel({ megagroup: true, title: title.slice(0, 128), about: about.slice(0, 255) }));
+      const ch = (upd?.chats ?? []).find((c: any) => c?.className === 'Channel' || c?.megagroup);
+      if (!ch) throw new MtprotoError('Telegram 沒有回傳新群組');
+      const channel = new Api.InputChannel({ channelId: ch.id, accessHash: ch.accessHash });
+      const chatId = Number(`-100${String(ch.id)}`);
+      const failures: CreatedChat['failures'] = [];
+      for (const username of botUsernames) {
+        try {
+          const user = await client.getInputEntity(username.startsWith('@') ? username : `@${username}`);
+          await client.invoke(new Api.channels.InviteToChannel({ channel, users: [user] }));
+          await client.invoke(new Api.channels.EditAdmin({ channel, userId: user, adminRights: new Api.ChatAdminRights(BOT_ADMIN_RIGHTS), rank: 'tgmux' }));
+        } catch (e) {
+          failures.push({ bot: username, error: describeMtprotoError(e) });
+        }
+      }
+      let inviteLink: string | undefined;
+      try {
+        const inv = await client.invoke(new Api.messages.ExportChatInvite({ peer: channel }));
+        inviteLink = inv?.link;
+      } catch (e) {
+        failures.push({ bot: '(invite link)', error: describeMtprotoError(e) });
+      }
+      return { chatId, inviteLink, failures };
+    } catch (e) {
+      if (e instanceof MtprotoError) throw e;
+      throw new MtprotoError(describeMtprotoError(e));
+    } finally {
+      await client.disconnect().catch(() => {});
+      await client.destroy?.().catch(() => {});
+    }
+  }
+}
+
+export interface LoginIO {
+  ask(q: string): Promise<string>;
+  hidden(q: string): Promise<string>;
+  log(s: string): void;
+}
+
+/**
+ * Interactive login (api_id / api_hash from my.telegram.org, phone, code, 2FA password).
+ * Returns the session; the caller stores it encrypted.
+ */
+export async function loginInteractive(io: LoginIO, cfg: GroupConfig['mtproto'] = {}, load: () => Promise<GramModule> = loadGram): Promise<UserSession> {
+  const mod = await load();
+  io.log('需要 api_id 和 api_hash：用這個帳號登入 https://my.telegram.org → API development tools 建立一個應用程式取得。');
+  const apiId = Number((await io.ask('api_id')).trim());
+  if (!Number.isSafeInteger(apiId) || apiId <= 0) throw new MtprotoError('api_id 應該是數字');
+  const apiHash = (await io.hidden('api_hash（輸入時不會顯示）')).trim();
+  if (!/^[0-9a-f]{32}$/i.test(apiHash)) throw new MtprotoError('api_hash 應該是 32 個十六進位字元');
+  const client = new mod.TelegramClient(new mod.StringSession(''), apiId, apiHash, clientOptions(mod, cfg));
+  let aborted: Error | undefined;
+  try {
+    await client.start({
+      phoneNumber: async () => (await io.ask('手機號碼（含國碼，例如 +886912345678）')).trim(),
+      phoneCode: async () => (await io.ask('Telegram 傳給你的登入碼')).trim(),
+      password: async (hint?: string) => io.hidden(`兩步驟驗證密碼${hint ? `（提示：${hint}）` : ''}（輸入時不會顯示）`),
+      firstAndLastNames: async () => {
+        throw new MtprotoError('這個手機號碼還沒有 Telegram 帳號；tgmux 不會幫你註冊新帳號');
+      },
+      onError: async (e: Error) => {
+        if (e instanceof MtprotoError || /輸入已結束|input closed/i.test(e?.message ?? '')) {
+          aborted = e;
+          return true;
+        }
+        io.log(`登入錯誤：${describeMtprotoError(e)}（請再試一次）`);
+        return false;
+      },
+    });
+    if (aborted) throw aborted;
+    const me = await client.getMe().catch(() => undefined);
+    const session = String(client.session.save() ?? '');
+    if (!session) throw new MtprotoError('登入沒有產生 session');
+    return { apiId, apiHash, session, userId: me?.id !== undefined ? String(me.id) : undefined, username: me?.username || undefined, savedAt: new Date().toISOString() };
+  } finally {
+    await client.disconnect().catch(() => {});
+    await client.destroy?.().catch(() => {});
+  }
+}
+
+/** Revoke the session at Telegram (best effort). */
+export async function logoutRemote(s: UserSession, cfg: GroupConfig['mtproto'] = {}, load: () => Promise<GramModule> = loadGram): Promise<boolean> {
+  const mod = await load();
+  const client = new mod.TelegramClient(new mod.StringSession(s.session), s.apiId, s.apiHash, clientOptions(mod, cfg));
+  try {
+    await client.connect();
+    await client.invoke(new mod.Api.auth.LogOut());
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await client.disconnect().catch(() => {});
+    await client.destroy?.().catch(() => {});
+  }
+}

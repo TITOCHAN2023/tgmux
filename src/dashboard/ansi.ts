@@ -13,6 +13,8 @@ export interface Style {
   u?: 1;
   inv?: 1;
   s?: 1;
+  /** Inside an OSC 8 hyperlink (rendered underlined; the URI itself is not kept). */
+  l?: 1;
 }
 
 export interface Run extends Style {
@@ -33,7 +35,8 @@ function applySgr(style: Style, params: string): Style {
   for (let i = 0; i < p.length; i++) {
     const c = p[i];
     if (c === 0) {
-      for (const k of Object.keys(s)) delete (s as any)[k];
+      // SGR reset does not end an OSC 8 hyperlink.
+      for (const k of Object.keys(s)) if (k !== 'l') delete (s as any)[k];
     } else if (c === 1) s.b = 1;
     else if (c === 2) s.d = 1;
     else if (c === 3) s.i = 1;
@@ -67,6 +70,16 @@ function applySgr(style: Style, params: string): Style {
   return s;
 }
 
+/** OSC 8 hyperlink: `ESC ] 8 ; params ; URI ST` opens a link, an empty URI closes it. */
+function osc8(style: Style, seq: string): Style {
+  const body = seq.replace(/^\x1b\]8;/, '').replace(/(?:\x07|\x1b\\)$/, '');
+  const uri = body.slice(body.indexOf(';') + 1);
+  const s: Style = { ...style };
+  if (uri) s.l = 1;
+  else delete s.l;
+  return s;
+}
+
 function sameStyle(a: Style, b: Style): boolean {
   const ka = Object.keys(a).filter((k) => k !== 't');
   const kb = Object.keys(b).filter((k) => k !== 't');
@@ -93,6 +106,7 @@ export function parseAnsi(text: string): Line[] {
       push(raw.slice(pos, m.index));
       pos = m.index + m[0].length;
       if (m[2] === 'm' && !m[1]?.startsWith('?')) style = applySgr(style, m[1] ?? '');
+      else if (m[0].startsWith('\x1b]8;')) style = osc8(style, m[0]);
     }
     push(raw.slice(pos));
     lines.push(line);

@@ -43,6 +43,10 @@ import { runAskHook } from './ask-hook.js';
 import { agyHookInstalled, agyHooksPath, installAgyHook, uninstallAgyHook } from './runners/agy-hooks.js';
 import { UsageLedger } from './usage/ledger.js';
 import { usageCmd } from './usage/cli.js';
+// ---- /g group creation (src/group/)
+import { groupCmd, makeGroupService } from './group/index.js';
+import type { CommandMeta } from './group/types.js';
+import { adminsFor } from './admin.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -80,6 +84,7 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
   tgmux agy-hook install|uninstall|status   forward Antigravity ask_question to Telegram
                              (adds/removes a "tgmux" entry in ~/.gemini/config/hooks.json)
+  tgmux group login|logout|status   opt-in real groups for /g: log in your own Telegram account (MTProto)
   tgmux usage [--since 7d] [--until T] [--by day|agent|chat|session|model] [--json]
                              token usage from the ledger ($TGMUX_HOME/usage/usage-YYYY-MM-DD.jsonl)
 `;
@@ -143,6 +148,8 @@ async function main(argv: string[]): Promise<number> {
       return agyHookCmd(rest[0]);
     case 'usage':
       return usageCmd(rest);
+    case 'group':
+      return groupCmd(rest);
     default:
       process.stdout.write(USAGE);
       return cmd ? 1 : 0;
@@ -305,7 +312,7 @@ async function start(consoleMode: boolean): Promise<number> {
     // data: the run identity left allowedUsers → a claim button in the task's chat.
     claimNotice: async (s, text) => void (await router.send(s.target, escapeHtml(text), { buttons: [[{ text: '🔑 認領，以我的身分執行', data: `sch:claim:${s.id}` }]] })),
   });
-  const policy = schedulePolicy(cfg.schedule?.permissions, cfg.admins);
+  const policy = schedulePolicy(cfg.schedule?.permissions, (bot) => adminsFor(cfg, bot));
   triggers = new MessageTriggers({
     scheduler,
     senderAllowed: (bot, f) => (f.ownBot ? true : f.isBot ? !!f.id && !!specs.find((sp) => sp.name === bot)?.allowedBots?.includes(f.id) : !!f.id && allowedFor(bot).includes(f.id)),
@@ -352,12 +359,14 @@ async function start(consoleMode: boolean): Promise<number> {
   });
   const workflowsOn = cfg.workflows?.enabled !== false;
 
-  const commands: Record<string, (target: Target, arg: string, userId: number) => Promise<string>> = {
+  // ---- /g group creation (src/group/): one requirement = one topic / group
+  const groupSvc = makeGroupService({ cfg, specs, store, manager, router, canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined), tz });
+
+  const commands: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>> = {
+    ...groupSvc.commands(),
     schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed, policy }),
     bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.listAll(target)))}</pre>`,
     ...(workflowsOn ? { workflow: (target: Target, arg: string, userId: number) => telegramWorkflow(target, arg, workflows, wfDir, userId) } : {}),
-    'context-sharing': async (target: Target, arg: string, userId: number) =>
-      contextSharingCommand({ target, arg, userId, cfg, store, primaryBot: specs[0].name, historyOn: !!history, botHub }),
     context_sharing: async (target: Target, arg: string, userId: number) =>
       contextSharingCommand({ target, arg, userId, cfg, store, primaryBot: specs[0].name, historyOn: !!history, botHub }),
     introduce: async (target: Target) => {
@@ -402,7 +411,9 @@ async function start(consoleMode: boolean): Promise<number> {
       const line = at && name !== specs[0].name ? at[2] : input;
       const target: Target = { chatId: 0, bot: name };
       if (!line.startsWith('/btn')) queueMicrotask(() => recordInbound(name, { target, text: line, from: { first_name: 'console' } }));
-      const m = line.match(/^\/([a-z_]+(?:-[a-z_]+)*)\s*(.*)$/i);
+      let m = line.match(/^\/([a-z_]+)\s*(.*)$/i);
+      const hy = line.match(/^\/([a-z_]+(?:-[a-z_]+)+)\s*(.*)$/i); // same hyphen alias as tg.ts
+      if (hy && commands[hy[1].toLowerCase().replace(/-/g, '_')]) m = [hy[0], hy[1].replace(/-/g, '_'), hy[2]] as unknown as RegExpMatchArray;
       try {
         if (m && m[1] === 'btn') {
           console.log('toast:', await manager.onButton(m[2].trim()));
@@ -411,7 +422,7 @@ async function start(consoleMode: boolean): Promise<number> {
         const extra = m ? commands[m[1].toLowerCase() as keyof typeof commands] : undefined;
         if (extra) {
           const out = await extra(target, m![2], 0);
-          if (out) await router.send(target, out);
+          if (out) await router.send(target, out); // '' = already replied (e.g. /g works in the background)
           return;
         }
         if (m) {
@@ -449,7 +460,9 @@ async function start(consoleMode: boolean): Promise<number> {
                 return `已認領 ${v.id}`;
               },
             },
-            onReady: (info) => botHub.register({ spec: sp, ...info }),
+            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info)),
+            addressed: (t, raw) => groupSvc.addressed(t, raw),
+            route: (m) => groupSvc.route(m),
             lifecycle: false,
           }),
         );

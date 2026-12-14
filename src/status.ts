@@ -7,15 +7,31 @@ import { escapeHtml } from './render.js';
 
 export type Phase = 'thinking' | 'tool' | 'writing' | 'waiting' | 'done' | 'error' | 'interrupted';
 
+/**
+ * Header colors follow botmux's stream-status palette (card-builder / stream-status-palette):
+ * working blue, needs-you yellow, idle/done green, stalled/failed red, interrupted orange.
+ * Telegram has no colored headers, so the color is the leading circle.
+ */
 export const PHASE_LABEL: Record<Phase, string> = {
-  thinking: '🟡 思考中',
-  tool: '🔧 執行工具',
-  writing: '✍️ 回覆中',
-  waiting: '⏸ 等待你的回應',
-  done: '✅ 完成',
-  error: '✗ 出錯',
-  interrupted: '⏹ 已中斷',
+  thinking: '🔵 思考中',
+  tool: '🔵 執行工具',
+  writing: '🔵 回覆中',
+  waiting: '🟡 等待你的回應',
+  done: '🟢 完成',
+  error: '🔴 出錯',
+  interrupted: '🟠 已中斷',
 };
+
+/** botmux "stalled": shown instead of the phase when nothing happened for a while. */
+export const STALLED_LABEL = '⚠️ 長時間無進展';
+
+/** No output / tool event for this long while busy = stalled (botmux shows 「长时间无进展」). */
+export const STALL_MS = 120_000;
+
+/** Tool calls that run a sub-agent: Claude Task / Agent, Codex collab agents. */
+export function isSubtask(summary: string): boolean {
+  return /^(?:🔧\s*)?(?:Task|Agent|spawn_?agent|collab(?:[_ ]?agent)?|subagent)\b/i.test(summary);
+}
 
 export interface ToolEntry {
   /** One-line summary, e.g. "Bash: npm test" (a leading "🔧 " is stripped). */
@@ -36,6 +52,19 @@ export interface StatusModel {
   thinking?: string;
   /** Short note for the header (error message, "累計 $0.12"). */
   note?: string;
+  /** Time since the last output / tool event, when it is past STALL_MS (running only). */
+  stalledMs?: number;
+  /** Hint line under a stalled header (which buttons to try). */
+  stallHint?: string;
+}
+
+/** Sub-agent tool calls still in flight. */
+export function runningSubtasks(m: Pick<StatusModel, 'tools'>): number {
+  return m.tools.filter((t) => t.ok === undefined && isSubtask(t.s)).length;
+}
+
+export function isStalled(m: StatusModel): boolean {
+  return isRunning(m.phase) && m.phase !== 'waiting' && (m.stalledMs ?? 0) >= STALL_MS;
 }
 
 export function fmtElapsed(ms: number): string {
@@ -61,9 +90,13 @@ export function isRunning(p: Phase): boolean {
 
 /** "<b>🔧 執行工具</b> · claude · 1m05s · <code>Bash: npm test</code>" */
 export function statusHeader(m: StatusModel, argMax = 60): string {
-  const parts = [`<b>${PHASE_LABEL[m.phase]}</b>`];
+  const stalled = isStalled(m);
+  const parts = [`<b>${stalled ? STALLED_LABEL : PHASE_LABEL[m.phase]}</b>`];
+  if (stalled) parts.push(`最後動作 ${Math.floor(m.stalledMs! / 60_000)}m 前`);
   if (m.agent) parts.push(escapeHtml(m.agent));
   parts.push(fmtElapsed(m.elapsedMs));
+  const subs = isRunning(m.phase) ? runningSubtasks(m) : 0;
+  if (subs) parts.push(`🧩 子任務 ${subs} 個執行中`);
   const cur = m.tools[m.tools.length - 1];
   if (m.phase === 'tool' && cur && m.showTools && argMax > 0) parts.push(`<code>${escapeHtml(clip(toolText(cur.s), argMax))}</code>`);
   if (!isRunning(m.phase) && m.tools.length) parts.push(`${m.tools.length} 個工具`);
@@ -112,6 +145,7 @@ export function statusPanel(m: StatusModel, budget: number): string {
   ];
   for (const [tools, think, arg] of tries) {
     const parts = [statusHeader(m, arg)];
+    if (isStalled(m) && m.stallHint && arg > 0) parts.push(`<i>${escapeHtml(m.stallHint)}</i>`);
     const tl = toolTimeline(m, tools);
     if (tl) parts.push(tl);
     // While the reply text streams, it speaks for itself.
@@ -122,5 +156,5 @@ export function statusPanel(m: StatusModel, budget: number): string {
     const s = parts.join('\n');
     if (s.length <= budget) return s;
   }
-  return `<b>${PHASE_LABEL[m.phase]}</b>`;
+  return `<b>${isStalled(m) ? STALLED_LABEL : PHASE_LABEL[m.phase]}</b>`;
 }
