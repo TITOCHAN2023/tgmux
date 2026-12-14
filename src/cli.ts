@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
-import { ensureHome, loadConfig, loadToken, paths, secrets, writeDefaultConfig } from './config.js';
+import { ensureHome, loadConfig, paths, secrets, writeDefaultConfig } from './config.js';
 import { ConsoleTransport, readConsoleLines } from './console.js';
 import { startDashboard } from './dashboard/server.js';
 import { dashboardCommand } from './dashboard/cli.js';
@@ -15,7 +15,15 @@ import { createHistory } from './history/index.js';
 import { inboundEvent, RecordingTransport } from './history/recorder.js';
 import { handleHistoryIpc } from './history/cli.js';
 import { historyCmd, hubCmd, secretCmd } from './security-cli.js';
-import { keyOf, Store } from './store.js';
+import { botOf, keyOf, setPrimaryBot, Store, type Target } from './store.js';
+import type { Transport } from './transport.js';
+import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots } from './bots.js';
+import { authSession } from './ipc-auth.js';
+import { escapeHtml } from './render.js';
+import { handleScheduleIpc, telegramSchedule } from './schedule/commands.js';
+import { dashboardSchedules, scheduleTimeZone } from './schedule/index.js';
+import { Scheduler, schedulesFile } from './schedule/scheduler.js';
+import { botsCmd, handoffCmd, scheduleCmd } from './automation-cli.js';
 import { runTelegram } from './tg.js';
 import { runDoctor } from './doctor.js';
 import { formatCode, mintPairingCode } from './pairing.js';
@@ -46,6 +54,10 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux send [--file F]... [text]   (inside a session) push a message/file to the chat; text may come from stdin
   tgmux history [--scope session|topic|chat] [--limit N] [--since T] [--until T] [--query Q] [--json]
                              (inside a session) read earlier messages of this chat/topic
+  tgmux schedule add|list|update|remove|pause|resume|run|done ...
+                             scheduled prompts (cron, every 2h, 30m, 每天9:00; --until-done); tgmux schedule --help
+  tgmux bots                 (inside a session) list the bots of this daemon and whether they are in this chat
+  tgmux handoff <bot> [text] (inside a session) hand the next step to another bot in this chat/topic; text may come from stdin
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
   tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
@@ -81,6 +93,13 @@ async function main(argv: string[]): Promise<number> {
       return hook(rest[0]);
     case 'history':
       return historyCmd(rest);
+    case 'schedule':
+    case 'schedules':
+      return scheduleCmd(rest);
+    case 'bots':
+      return botsCmd(rest);
+    case 'handoff':
+      return handoffCmd(rest);
     case 'hub':
       return hubCmd(rest);
     case 'secret':
@@ -159,6 +178,8 @@ Next:
 async function start(consoleMode: boolean): Promise<number> {
   ensureHome();
   const cfg = loadConfig();
+  const specs = resolveBots(cfg);
+  setPrimaryBot(specs[0].name);
   const store = new Store();
 
   if (fs.existsSync(paths.pid)) {
@@ -171,41 +192,92 @@ async function start(consoleMode: boolean): Promise<number> {
   fs.writeFileSync(paths.pid, String(process.pid), { mode: 0o600 });
   fs.rmSync(stopMarker(), { force: true });
 
-  let manager!: Manager;
   let stop: () => Promise<void>;
 
-  // Message history: local JSONL, optionally pushed to a central hub.
-  const token = consoleMode ? undefined : loadToken();
-  const bot = token ? token.split(':')[0] : 'console';
-  const history = createHistory({ home: paths.home, cfg: cfg.history, hub: cfg.hub, getSecret: (n) => secrets().get(n) });
-  const sessionFor = (t: { chatId: number; threadId?: number }) => store.activeFor(keyOf(t))?.id;
-  let recorder: RecordingTransport | undefined;
-  const wrap = (tx: import('./transport.js').Transport) =>
-    history ? (recorder = new RecordingTransport(tx, { bot, sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined })) : tx;
-  const recordInbound = (m: Omit<Parameters<typeof inboundEvent>[0], 'bot'>) => history?.record(inboundEvent({ ...m, bot, sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined }));
+  // ---- multi-bot: one Manager for all bots; transports are routed by target.bot (src/bots.ts).
+  const tokens = new Map<string, string>();
+  if (!consoleMode) {
+    for (const sp of specs) {
+      try {
+        tokens.set(sp.name, loadBotToken(sp));
+      } catch (e: any) {
+        if (sp.primary) throw e;
+        warn(`bot ${sp.name} skipped: ${e?.message || e}`);
+      }
+    }
+  }
+  const router = new BotRouter();
+  const manager = new Manager(cfg, store, router, BIN_DIR);
+  manager.setBotDefaults((name) => specs.find((sp) => sp.name === name) ?? {});
+  const botHub = new BotHub(specs, { tx: router, deliver: (target, text) => manager.onMessage({ target, text, auto: {} }) });
+  const historyBot = (name = specs[0].name) => tokens.get(name)?.split(':')[0] ?? (name === specs[0].name ? 'console' : `console-${name}`);
 
-  // Usage ledger and history access for /fork (before restore() starts any runner).
-  const configure = (m: Manager): Manager => {
-    m.setUsageLedger(new UsageLedger(path.join(paths.home, 'usage')), bot);
-    if (history) m.setHistoryReader((q) => history.query({ ...q, bot }));
-    return m;
+  // Message history: local JSONL, optionally pushed to a central hub. One recorder per bot.
+  const history = createHistory({ home: paths.home, cfg: cfg.history, hub: cfg.hub, getSecret: (n) => secrets().get(n) });
+  const sessionFor = (t: Target) => store.activeFor(keyOf(t))?.id;
+  const recorders: RecordingTransport[] = [];
+  const wrap = (name: string, tx: Transport) => {
+    if (!history) return tx;
+    const r = new RecordingTransport(tx, { bot: historyBot(name), sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined });
+    recorders.push(r);
+    return r;
+  };
+  const recordInbound = (name: string, m: Omit<Parameters<typeof inboundEvent>[0], 'bot'>) =>
+    history?.record(inboundEvent({ ...m, bot: historyBot(name), sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined }));
+
+  // ---- schedules (src/schedule/)
+  const tz = scheduleTimeZone(cfg);
+  const scheduler = new Scheduler({
+    file: schedulesFile(paths.home),
+    tz,
+    deliver: async (s, o) => {
+      if (!router.has(botOf(s.target))) throw new Error(`bot「${botOf(s.target)}」沒有在執行`);
+      await manager.onMessage({ target: s.target, text: o.prompt, auto: { notice: o.notice, silent: o.silent } });
+      const rec = store.activeFor(keyOf(s.target));
+      if (rec) scheduler.noteDelivered(rec.id, s.id);
+    },
+  });
+  const commands = {
+    schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId),
+    bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.list(target)))}</pre>`,
   };
 
+  // Usage ledger and history access for /fork (before restore() starts any runner). One Manager serves
+  // every bot, so the bot id is resolved per session: ledger and history records keep each bot apart.
+  const configure = (m: Manager): Manager => {
+    m.setUsageLedger(new UsageLedger(path.join(paths.home, 'usage')), (name) => historyBot(name));
+    if (history) m.setHistoryReader((q) => history.query({ ...q, bot: historyBot(q.bot) }));
+    return m;
+  };
+  configure(manager);
+
   if (consoleMode) {
-    const tx = wrap(new ConsoleTransport());
-    manager = configure(new Manager(cfg, store, tx, BIN_DIR));
-    const target = { chatId: 0 };
-    readConsoleLines(async (line) => {
-      if (!line.startsWith('/btn')) queueMicrotask(() => recordInbound({ target, text: line, from: { first_name: 'console' } }));
+    // Console impersonates every configured bot; prefix a line with "@<bot> " to talk to another one.
+    const shared = new ConsoleTransport();
+    for (const sp of specs) {
+      router.add(sp.name, wrap(sp.name, specs.length > 1 ? new LabeledTransport(sp.name, shared) : shared));
+      botHub.register({ spec: sp });
+    }
+    readConsoleLines(async (input) => {
+      const at = input.match(/^@([\w-]+)\s+([\s\S]*)$/);
+      const name = at && specs.some((sp) => sp.name === at[1].toLowerCase()) ? at[1].toLowerCase() : specs[0].name;
+      const line = at && name !== specs[0].name ? at[2] : input;
+      const target: Target = { chatId: 0, bot: name };
+      if (!line.startsWith('/btn')) queueMicrotask(() => recordInbound(name, { target, text: line, from: { first_name: 'console' } }));
       const m = line.match(/^\/([a-z_]+)\s*(.*)$/i);
       try {
         if (m && m[1] === 'btn') {
           console.log('toast:', await manager.onButton(m[2].trim()));
           return;
         }
+        const extra = m ? commands[m[1].toLowerCase() as keyof typeof commands] : undefined;
+        if (extra) {
+          await router.send(target, await extra(target, m![2], 0));
+          return;
+        }
         if (m) {
           const out = await manager.command(target, m[1].toLowerCase(), m[2]);
-          if (out) await tx.send(target, out); // '' = the manager already replied
+          if (out) await router.send(target, out); // '' = the manager already replied
           if (out !== undefined || m[1] === 'stop') return;
         }
         void manager.onMessage({ target, text: line });
@@ -217,18 +289,45 @@ async function start(consoleMode: boolean): Promise<number> {
     stop = () => manager.shutdown();
     log('console mode: type a message and press Enter');
   } else {
-    stop = await runTelegram(cfg, token!, (tx) => (manager = configure(new Manager(cfg, store, tx, BIN_DIR))), {
-      wrapTransport: wrap,
-      onInbound: recordInbound,
-    });
+    const stops: (() => Promise<void>)[] = [];
+    for (const sp of specs) {
+      const token = tokens.get(sp.name);
+      if (!token) continue;
+      try {
+        stops.push(
+          await runTelegram(cfg, token, (tx) => (router.add(sp.name, tx), manager), {
+            wrapTransport: (tx) => wrap(sp.name, tx),
+            onInbound: (m) => recordInbound(sp.name, m),
+            bot: { name: sp.name, allowedUsers: sp.allowedUsers, allowedBots: sp.allowedBots, ownIds: () => botHub.ownIds() },
+            commands,
+            onReady: (info) => botHub.register({ spec: sp, ...info }),
+            lifecycle: false,
+          }),
+        );
+      } catch (e: any) {
+        if (sp.primary) throw e;
+        warn(`bot ${sp.name} failed to start: ${e?.message || e}`);
+      }
+    }
+    await manager.restore();
+    stop = async () => {
+      for (const s of stops) await s().catch((e) => warn('bot stop', e?.message));
+      await manager.shutdown();
+    };
   }
+  scheduler.start();
+  log(`schedules: ${scheduler.all().filter((x) => x.state === 'active').length} active (time zone ${tz})`);
 
-  const ipc = serveIpc(paths.sock, (req) =>
-    req.op === 'history' ? handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot }) : manager.onIpc(req),
-  );
+  const ipc = serveIpc(paths.sock, async (req) => {
+    if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot) });
+    if (req.op === 'schedule') return handleScheduleIpc(req, scheduler, { rec: req.session !== undefined ? authSession(store, req) : undefined }, specs[0].name);
+    if (req.op === 'bots') return botHub.list(authSession(store, req).target);
+    if (req.op === 'handoff') return botHub.handoff(authSession(store, req), String(req.bot ?? ''), String(req.text ?? ''));
+    return manager.onIpc(req);
+  });
   log(`ipc listening on ${paths.sock}`);
 
-  const dashboard = await startDashboard(cfg, manager);
+  const dashboard = await startDashboard(cfg, Object.assign(manager, { schedules: dashboardSchedules(scheduler) }));
   if (dashboard) manager.setTermLinker((id) => dashboard.termLink(id, 'write'));
 
   let exiting = false;
@@ -238,8 +337,9 @@ async function start(consoleMode: boolean): Promise<number> {
     log(`${sig}: shutting down`);
     ipc.close();
     await dashboard?.close().catch(() => {});
+    scheduler.stop();
     await stop().catch((e) => warn('shutdown', e?.message));
-    recorder?.flush();
+    for (const r of recorders) r.flush();
     await history?.close().catch((e) => warn('history close', e?.message));
     try {
       if (Number(fs.readFileSync(paths.pid, 'utf8')) === process.pid) fs.unlinkSync(paths.pid);

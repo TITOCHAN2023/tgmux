@@ -15,7 +15,7 @@ import { StreamRunner } from './runners/stream.js';
 import { tmux, TmuxRunner, tmuxHasSession } from './runners/tmux.js';
 import { agyProfile, genericProfile, TuiRunner } from './runners/tui.js';
 import type { Runner, RunnerEvents, UsageDelta } from './runners/types.js';
-import { keyOf, type SessionRec, type Store, type Target } from './store.js';
+import { botOf, botOfKey, keyOf, type SessionRec, type Store, type Target } from './store.js';
 import type { Button, Transport } from './transport.js';
 import type { HistoryEvent, HistoryQuery } from './history/types.js';
 import { addTotals, deltaOf, fmtTokens, footerText, summarize, tokensOf, UsageLedger, type UsageContext, type UsageGroupBy, type UsageSummary, type UsageTotals } from './usage/ledger.js';
@@ -60,6 +60,8 @@ export interface InboundMessage {
   attachments?: string[];
   /** Telegram user id of the sender (usage attribution). */
   fromId?: number;
+  /** Automation (schedules / hand-offs): post this notice first; suppress the streamed reply when silent; throw on failure. */
+  auto?: { notice?: string; silent?: boolean };
 }
 
 const SYSTEM_PROMPT = `You are talking to the user through Telegram via Tgmux.
@@ -70,9 +72,20 @@ To push an extra message or a file to the same chat, run:
 Files the user uploads are saved locally and their absolute paths are given in the message.
 To read earlier messages of this chat (Telegram bots cannot fetch history themselves), run:
   tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query text] [--json]
+Scheduled / recurring prompts for this chat: tgmux schedule add "<cron | every 2h | 30m | 每天9:00>" "<prompt>" [--until-done] (see tgmux schedule --help).
+Other bots of this daemon: tgmux bots lists them; tgmux handoff <bot> 'message' hands the next step to one in this chat/topic.
 Keep replies concise; long outputs are split into several Telegram messages.`;
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
+
+/** Sink for silent automated turns: the reply is computed but never posted. */
+const NULL_TX: Transport = {
+  send: async () => 0,
+  edit: async () => {},
+  sendFile: async () => {},
+  typing: async () => {},
+  react: async () => {},
+};
 
 export { scrubEnv } from './env.js';
 import { scrubEnv } from './env.js';
@@ -109,7 +122,11 @@ export class Manager {
     if (m.fromId) live.callerId = m.fromId;
     if (rec.lastPrompt !== prompt) this.store.update(rec, { lastPrompt: prompt });
 
-    if (live.busy) {
+    if (m.auto?.notice) await this.tx.send(m.target, m.auto.notice).catch((e) => warn('auto notice', e?.message));
+    if (m.auto?.silent && !live.busy) {
+      live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs });
+      live.busy = true;
+    } else if (live.busy) {
       // Claude queues it; the answer lands in the running reply or a new one.
       if (m.messageId) await this.tx.react(m.target, m.messageId, '👀').catch(() => {});
     } else {
@@ -124,6 +141,7 @@ export class Manager {
     } catch (e: any) {
       warn('send to cli failed', e?.message);
       await this.endTurn(live, 'error', e?.message || String(e));
+      if (m.auto) throw e;
     }
   }
 
@@ -294,10 +312,10 @@ export class Manager {
       case 'cot': {
         const a = arg.trim().toLowerCase();
         if (a === 'on' || a === 'off') {
-          this.store.setChatSettings(target.chatId, { cot: a === 'on' });
+          this.store.setChatSettings(target.chatId, { cot: a === 'on' }, botOf(target));
           return a === 'on' ? '已開啟：回覆會顯示工具呼叫過程（🔧 行）。' : '已關閉：回覆只顯示文字，不顯示工具呼叫過程。';
         }
-        const on = this.store.chatSettings(target.chatId).cot !== false;
+        const on = this.store.chatSettings(target.chatId, botOf(target)).cot !== false;
         return `工具呼叫過程目前${on ? '顯示中' : '已隱藏'}（整個聊天適用）。\n用法：/cot on | /cot off`;
       }
       case 'usage':
@@ -308,7 +326,7 @@ export class Manager {
   }
 
   private async listChatSessions(target: Target): Promise<void> {
-    const all = this.store.listForChat(target.chatId);
+    const all = this.store.listForChat(target.chatId, botOf(target));
     const active = all.filter((r) => r.status === 'active');
     const closed = all.filter((r) => r.status === 'closed').slice(0, 8);
     if (!active.length && !closed.length) {
@@ -351,17 +369,19 @@ export class Manager {
     if (!want) {
       // botmux: with a live session, /resume belongs to the CLI itself.
       if (cur) return undefined;
-      const last = this.store.listForChat(target.chatId).find((r) => r.status === 'closed' && r.key === key);
+      const last = this.store.listForChat(target.chatId, botOf(target)).find((r) => r.status === 'closed' && r.key === key);
       if (!last) return '這裡沒有可恢復的會話。用 /sessions 查看這個聊天的會話。';
       return this.reopen(last);
     }
     if (!/^[0-9a-f-]{4,36}$/i.test(want)) return '用法：/resume [會話 id 前綴]';
-    const hits = this.store.listForChat(target.chatId).filter((r) => r.id.startsWith(want.toLowerCase()));
+    const hits = this.store.listForChat(target.chatId, botOf(target)).filter((r) => r.id.startsWith(want.toLowerCase()));
     if (hits.length > 1) return `有 ${hits.length} 個會話符合 <code>${escapeHtml(want)}</code>，請多打幾個字。`;
     let rec = hits[0];
     if (!rec) {
       // Another chat's session: copy it here as a fork (needs the full id, like botmux's cross-location resume).
-      const other = want.length === 36 ? this.store.get(want.toLowerCase()) : undefined;
+      const found = want.length === 36 ? this.store.get(want.toLowerCase()) : undefined;
+      // Sessions are per bot: another bot's session is never resumed or copied here.
+      const other = found && botOf(found.target) === botOf(target) ? found : undefined;
       if (!other) return `這個聊天找不到會話 <code>${escapeHtml(want)}</code>。用 /sessions 查看。`;
       return this.forkFrom(other, target, '', true);
     }
@@ -452,11 +472,11 @@ export class Manager {
     const name = `🍴 ${(task || parent.title || snippet(parent.lastPrompt, 40) || parent.id.slice(0, 8)).replace(/\s+/g, ' ').slice(0, 60)}`;
 
     // Destination: a new topic where possible; otherwise this chat (the current session is closed but kept).
-    let dest: Target = { chatId: here.chatId, threadId: here.threadId };
+    let dest: Target = { chatId: here.chatId, threadId: here.threadId, bot: botOf(here) };
     let newTopic = false;
     if (this.tx.createTopic) {
       try {
-        dest = { chatId: here.chatId, threadId: await this.tx.createTopic(here.chatId, name) };
+        dest = { chatId: here.chatId, threadId: await this.tx.createTopic(here.chatId, name, botOf(here)), bot: botOf(here) };
         newTopic = true;
       } catch (e: any) {
         log(`fork: no topic in ${here.chatId} (${e?.message || e}); using the same chat`);
@@ -490,7 +510,7 @@ export class Manager {
   private async forkSummaryPrompt(parent: SessionRec, task: string): Promise<string> {
     let events: HistoryEvent[] = [];
     try {
-      events = (await this.historyReader?.({ chatId: parent.target.chatId, threadId: parent.target.threadId ?? 0, sessionId: parent.id, limit: 60 })) ?? [];
+      events = (await this.historyReader?.({ bot: botOf(parent.target), chatId: parent.target.chatId, threadId: parent.target.threadId ?? 0, sessionId: parent.id, limit: 60 })) ?? [];
     } catch (e: any) {
       warn('fork: history read failed', e?.message);
     }
@@ -521,18 +541,22 @@ export class Manager {
   // ================================================================ usage ledger
 
   private ledger?: UsageLedger;
-  private botId = 'console';
+  private botId: string | ((botName: string) => string) = 'console';
 
-  /** The daemon registers the ledger (under $TGMUX_HOME/usage) and this bot's id. */
-  setUsageLedger(ledger: UsageLedger, botId: string): void {
+  /** The daemon registers the ledger (under $TGMUX_HOME/usage) and the bot id (multi-bot: a function of the bot name). */
+  setUsageLedger(ledger: UsageLedger, botId: string | ((botName: string) => string)): void {
     this.ledger = ledger;
     this.botId = botId;
+  }
+
+  private usageBotId(t: Target): string {
+    return typeof this.botId === 'function' ? this.botId(botOf(t)) : this.botId;
   }
 
   private usageCtx(live: Live): UsageContext {
     const r = live.rec;
     return {
-      bot: this.botId,
+      bot: this.usageBotId(r.target),
       sessionId: r.id,
       agent: r.agent,
       cliSessionId: r.cliSessionId,
@@ -581,10 +605,10 @@ export class Manager {
   }
 
   /** Ledger summary (dashboard / `/usage`). */
-  usageSummary(q: { since?: number; until?: number; by: UsageGroupBy; chatId?: number }): UsageSummary {
+  usageSummary(q: { since?: number; until?: number; by: UsageGroupBy; chatId?: number; bot?: string }): UsageSummary {
     const ledger = this.ledger ?? new UsageLedger(path.join(paths.home, 'usage'));
     const { records, invalid } = ledger.read({ since: q.since, until: q.until });
-    const rows = q.chatId === undefined ? records : records.filter((r) => r.chatId === q.chatId);
+    const rows = records.filter((r) => (q.chatId === undefined || r.chatId === q.chatId) && (q.bot === undefined || r.bot === q.bot));
     return summarize(rows, q.by, { since: q.since, until: q.until, invalid });
   }
 
@@ -600,8 +624,8 @@ export class Manager {
         ? `${s.total.turns} 回合 · 輸入 ${fmtTokens(s.total.inputTokens + s.total.cacheReadTokens + s.total.cacheWriteTokens)}（快取讀 ${fmtTokens(s.total.cacheReadTokens)}）· 輸出 ${fmtTokens(s.total.outputTokens)}${s.total.costUsd !== undefined ? ` · $${s.total.costUsd.toFixed(3)}` : ''}`
         : '沒有紀錄';
     try {
-      out.push(`這個聊天今天：${fmt(this.usageSummary({ since: dayStart.getTime(), by: 'agent', chatId: target.chatId }))}`);
-      const week = this.usageSummary({ since: now - 7 * 86400_000, by: 'agent', chatId: target.chatId });
+      out.push(`這個聊天今天：${fmt(this.usageSummary({ since: dayStart.getTime(), by: 'agent', chatId: target.chatId, bot: this.usageBotId(target) }))}`);
+      const week = this.usageSummary({ since: now - 7 * 86400_000, by: 'agent', chatId: target.chatId, bot: this.usageBotId(target) });
       out.push(`這個聊天近 7 天：${fmt(week)}`);
       for (const r of week.rows.slice(0, 5)) out.push(`  • ${escapeHtml(r.key)}：${fmtTokens(tokensOf(r))} tokens，${r.turns} 回合`);
     } catch (e: any) {
@@ -693,7 +717,7 @@ export class Manager {
         attach: isTmuxAgent(this.cfg.agents[r.agent]) ? tmuxAttach(r) : undefined,
       }));
     }
-    const rec = this.store.get(req.session);
+    const rec = this.store.get(req.session as string);
     if (!rec || typeof req.secret !== 'string' || !timingSafeEqualStr(rec.secret, req.secret)) {
       audit('ipc.auth_failed', { op: req.op, session: String(req.session).slice(0, 64) });
       throw new Error('unknown session or bad secret');
@@ -760,12 +784,21 @@ export class Manager {
   }
 
   private prefCwd(key: string): string {
-    return this.store.prefs(key).cwd ?? this.cfg.defaultCwd;
+    return this.store.prefs(key).cwd ?? this.botDefaults(botOfKey(key)).defaultCwd ?? this.cfg.defaultCwd;
   }
 
   private prefAgent(key: string): string {
     const a = this.store.prefs(key).agent;
-    return a && this.cfg.agents[a] ? a : this.cfg.defaultAgent;
+    if (a && this.cfg.agents[a]) return a;
+    const b = this.botDefaults(botOfKey(key)).defaultAgent;
+    return b && this.cfg.agents[b] ? b : this.cfg.defaultAgent;
+  }
+
+  // ---- multi-bot: per-bot defaults (src/bots.ts)
+  private botDefaults: (bot: string) => { defaultAgent?: string; defaultCwd?: string } = () => ({});
+
+  setBotDefaults(fn: (bot: string) => { defaultAgent?: string; defaultCwd?: string }): void {
+    this.botDefaults = fn;
   }
 
   private spec(rec: SessionRec): AgentSpec {
@@ -810,7 +843,7 @@ export class Manager {
       intervalMs: this.cfg.editIntervalMs,
       stopData: `stop:${live.rec.id}`,
       replyTo,
-      showTools: this.store.chatSettings(live.rec.target.chatId).cot !== false,
+      showTools: this.store.chatSettings(live.rec.target.chatId, botOf(live.rec.target)).cot !== false,
     });
   }
 
@@ -852,6 +885,7 @@ export class Manager {
     env.TGMUX_SESSION = rec.id;
     env.TGMUX_SECRET = rec.secret;
     env.TGMUX_SOCK = paths.sock;
+    env.TGMUX_BOT = botOf(rec.target);
     if (process.env.TGMUX_HOME) env.TGMUX_HOME = process.env.TGMUX_HOME;
     env.PATH = `${this.binDir}${path.delimiter}${env.PATH ?? ''}`;
     // /fork: until the forked CLI reports its own id, launch from the parent's id.

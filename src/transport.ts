@@ -20,5 +20,5 @@ export interface Transport {
   typing(t: Target): Promise<void>;
   react(t: Target, messageId: number, emoji: string): Promise<void>;
   /** Create a forum topic (forum supergroup, or private chat with topics) and return its thread id. Throws where topics are unsupported. */
-  createTopic?(chatId: number, name: string): Promise<number>;
+  createTopic?(chatId: number, name: string, /** Router: which bot creates it (multi-bot). */ bot?: string): Promise<number>;
 }

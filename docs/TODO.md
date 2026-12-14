@@ -47,9 +47,17 @@
 - ⬜ hub 速率限制、hub 端 TLS 直接支援、引用訊息（reply_to）存進紀錄
 
 ## 之後
-- ⬜ 定時任務（`/schedule`、`tgmux schedule`）
-- ⬜ 多 bot 同群協作（Bot API 10.0 起支援 bot-to-bot）、handoff
 - ✅ 用量帳本（usage ledger，`~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`）、回覆結尾的 token 與上下文用量、`/usage`、`tgmux usage`、後台「用量」頁（各 runner 回報 `usage` 事件後生效）
 - ⬜ Workflow；用量依 provider／定價歸屬、預算上限
 - ⬜ 原生串流 sendMessageDraft、Rich Messages
 - ⬜ 沙箱（bwrap）
+
+## 自動化與多 bot（subagent automation）
+- ✅ 定時任務：`/schedule`、`tgmux schedule add|list|update|remove|pause|resume|run|done`；5 欄 cron（自寫解析器、依 `timezone`）、`every`、一次性（`30m`、ISO、`明天9:00`）、中文寫法；`--silent`、`--until-done`（`--deadline`、`--retry-every`）
+- ✅ 排程持久化（0600、原子寫入）、先記錄再送出（重啟不重複）、補跑規則、帳本；管理後台「定時任務」分頁（暫停／恢復／立即執行／刪除）
+- ✅ 一個 daemon 多個 bot（`bots` 設定，向下相容），會話／偏好／紀錄按 bot 分開，舊狀態自動遷移
+- ✅ `tgmux bots`、`tgmux handoff`（daemon 內部直接送達，加可見的交接訊息、防無限互丟）；跨 daemon 用 `allowedBots` + BotFather 的 bot-to-bot 設定
+- ⬜ 定時任務：工作日曆（法定假日）、Bash 前置條件、每次開新話題（`createForumTopic`）、按任務指定模型、連續失敗通知建立者
+- ⬜ 定時任務：訊息觸發（其他 bot 的訊息觸發任務）、建立者身分（runAs）與權限分級
+- ⬜ 多 bot：群上下文共享（沒被 @ 的 bot 補看錯過的訊息）、`/introduce`、跨機器 bot 名冊
+- ⬜ 管理後台：新增／編輯定時任務、執行紀錄頁；`tgmux setup` 引導新增第二個 bot

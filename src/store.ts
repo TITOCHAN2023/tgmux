@@ -7,6 +7,8 @@ export interface Target {
   chatId: number;
   /** Forum topic / private-chat topic id. Undefined for plain chats and the forum "General" topic. */
   threadId?: number;
+  /** Bot name (config `bots[].name`) that owns this conversation. Undefined = the primary bot. */
+  bot?: string;
 }
 
 export interface SessionRec {
@@ -63,8 +65,62 @@ interface State {
 /** Closed sessions kept for /sessions and /resume; older ones are dropped. */
 const MAX_CLOSED = 500;
 
+// ---- multi-bot: conversation keys are `<bot>/<chatId>:<threadId>` (see src/bots.ts)
+
+let primaryBot = 'main';
+
+/** Name of the primary bot; targets without `bot` belong to it. Set once at startup. */
+export function setPrimaryBot(name: string): void {
+  primaryBot = name;
+}
+
+export function getPrimaryBot(): string {
+  return primaryBot;
+}
+
+export function botOf(t: Target): string {
+  return t.bot || primaryBot;
+}
+
 export function keyOf(t: Target): string {
-  return `${t.chatId}:${t.threadId ?? 0}`;
+  return `${botOf(t)}/${t.chatId}:${t.threadId ?? 0}`;
+}
+
+/** Bot name of a conversation key. */
+export function botOfKey(key: string): string {
+  const i = key.indexOf('/');
+  return i > 0 ? key.slice(0, i) : primaryBot;
+}
+
+/** Key of chat-wide settings (`chats` map): per bot, like everything else. */
+function chatKey(chatId: number, bot?: string): string {
+  return `${bot || primaryBot}/${chatId}`;
+}
+
+/** Pre-multi-bot state used `<chatId>:<threadId>` / `<chatId>` keys: move them to the primary bot. */
+function migrateKeys(s: State): boolean {
+  let changed = false;
+  const legacy = (k: string) => !k.includes('/');
+  const move = (k: string) => `${primaryBot}/${k}`;
+  for (const r of Object.values(s.sessions)) {
+    if (!r.target.bot) {
+      r.target = { ...r.target, bot: primaryBot };
+      changed = true;
+    }
+    if (legacy(r.key)) {
+      r.key = move(r.key);
+      changed = true;
+    }
+  }
+  for (const m of [s.active, s.prefs, s.chats] as Record<string, unknown>[]) {
+    for (const k of Object.keys(m)) {
+      if (!legacy(k)) continue;
+      m[move(k)] ??= m[k];
+      delete m[k];
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 export class Store {
@@ -86,6 +142,8 @@ export class Store {
         for (const r of Object.values(this.s.sessions)) if (r.status === 'closed' && !r.closedAt) r.closedAt = r.updatedAt;
         this.s.v = 2;
       }
+      // Multi-bot keys. In memory only; the daemon persists it with its next write (read-only CLI uses must not write).
+      migrateKeys(this.s);
     }
   }
 
@@ -107,10 +165,11 @@ export class Store {
     return Object.values(this.s.sessions).filter((r) => r.status === 'active');
   }
 
-  /** Every session (active and closed) of one chat, all topics, newest first. */
-  listForChat(chatId: number): SessionRec[] {
+  /** Every session (active and closed) of one chat and bot, all topics, newest first. */
+  listForChat(chatId: number, bot?: string): SessionRec[] {
+    const b = bot || primaryBot;
     return Object.values(this.s.sessions)
-      .filter((r) => r.target.chatId === chatId)
+      .filter((r) => r.target.chatId === chatId && botOf(r.target) === b)
       .sort((a, b) => (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt));
   }
 
@@ -125,17 +184,18 @@ export class Store {
     this.save();
   }
 
-  chatSettings(chatId: number): ChatSettings {
-    return this.s.chats[String(chatId)] ?? {};
+  chatSettings(chatId: number, bot?: string): ChatSettings {
+    return this.s.chats[chatKey(chatId, bot)] ?? {};
   }
 
-  setChatSettings(chatId: number, p: ChatSettings): void {
-    this.s.chats[String(chatId)] = { ...this.chatSettings(chatId), ...p };
+  setChatSettings(chatId: number, p: ChatSettings, bot?: string): void {
+    this.s.chats[chatKey(chatId, bot)] = { ...this.chatSettings(chatId, bot), ...p };
     this.save();
   }
 
   create(target: Target, cwd: string, agent: string): SessionRec {
     const now = Date.now();
+    target = { ...target, bot: botOf(target) };
     const rec: SessionRec = {
       id: crypto.randomUUID(),
       key: keyOf(target),

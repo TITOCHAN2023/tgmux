@@ -19,6 +19,8 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 - 使用者白名單（`allowedUsers`）
 - 會話管理：`/sessions` 列出並恢復關閉的會話、`/resume`、`/retry`、`/rename`、`/restart`、`/fork`（分叉到新話題，繼承上下文）
 - 用量帳本：每回合的 token 用量寫進 `~/.tgmux/usage/`，回覆結尾顯示輸入／輸出 token 與上下文用量，`/usage`、`tgmux usage`、後台「用量」頁可查
+- 定時任務：`/schedule` 和 `tgmux schedule`（cron、`every 2h`、`30m`、`每天9:00`、`--until-done` 跟進）
+- 一個 daemon 跑多個 bot，同一個群裡分工；`tgmux bots`、`tgmux handoff` 讓 bot 互相交接
 
 ## 安裝
 
@@ -79,6 +81,8 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 | `idleMinutes` | `30` | stream 模式閒置多久就停掉行程（會話保留，下次會接續） |
 | `editIntervalMs` | `1500` | 串流訊息兩次編輯之間的最短間隔 |
 | `showUsageInFooter` | `true` | CLI 有回報用量時，在回覆結尾顯示輸入／輸出 token 和上下文用量 |
+| `timezone` | 主機時區 | 定時任務用的 IANA 時區（例如 `Asia/Taipei`）；環境變數 `TGMUX_TIMEZONE` 優先 |
+| `bots` | 無（單一 bot） | 多個 bot，見下方「多 bot 協作」 |
 | `dashboard` | `{"enabled": true, "host": "127.0.0.1", "port": 7895}` | 管理後台；另可設 `publicUrl`（反向代理後的網址）、`termLinkMinutes`（可寫終端連結有效分鐘數，預設 60） |
 
 要走 proxy 的話，設定 `HTTPS_PROXY`（或 `TGMUX_PROXY`）。
@@ -133,6 +137,8 @@ tgmux service uninstall
 | `/fork <任務>` | 分叉出新會話並把任務當第一則訊息。Claude 用 `--resume <id> --fork-session`、Codex 用 `thread/fork`，完整繼承上下文；其他 CLI 會附上原會話近期對話紀錄的摘要。Forum 超級群（bot 需有管理話題權限）和開了話題的私聊會建立新話題；其他聊天則由新會話取代目前會話（原會話可用 `/resume` 回去） |
 | `/cot on\|off` | 顯示或隱藏回覆裡的工具呼叫行（🔧），整個聊天適用 |
 | `/usage` | 目前會話、這個聊天今天和近 7 天的 token 用量 |
+| `/schedule …` | 定時任務：`/schedule 每天9:00 內容` 新增，`/schedule list`、`/schedule remove\|pause\|resume\|run <id>` 管理 |
+| `/bots` | 列出這個 daemon 的 bot 和它們在不在這個聊天室 |
 
 其他以 `/` 開頭的訊息會原樣交給 Claude。
 
@@ -170,6 +176,72 @@ tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽�
 
 可寫連結的憑證放在網址的 `#` 後面，瀏覽器不會把它送到伺服器，頁面載入後也會從網址列移除。拿到可寫連結的人都能操作那個會話，請勿轉傳。畫面用 `tmux capture-pane` 擷取後經 WebSocket 傳送，前端是純 HTML，不從外部 CDN 載入任何東西。
 
+## 定時任務
+
+到點時 daemon 把 prompt 送進目標聊天室（話題）的會話，沒有會話就開一個，回覆照常串流回聊天室。
+
+```text
+/schedule 每天9:00 整理昨天的 issue
+/schedule 0 9 * * 1-5 檢查 CI，有紅燈才說
+/schedule 每30分鐘 靜默 檢查服務，掛了才用 tgmux send 報警
+/schedule list            /schedule remove <id>     /schedule pause|resume|run <id>
+```
+
+在會話裡，CLI 用 `tgmux schedule`（跟 `tgmux send` 一樣用會話自己的 secret 驗證，只看得到、改得到自己 bot 和聊天室的任務）：
+
+```bash
+tgmux schedule add "every 2h" "巡檢服務" [--name N] [--silent] [--top-level]
+tgmux schedule add "2026-12-31T10:00" "發版提醒"
+tgmux schedule add "7 10 * * *" "PR #123 合併後切回主幹" --until-done --deadline 2026-12-20 [--retry-every 6h]
+tgmux schedule list [--all] [--json]
+tgmux schedule update <id> --schedule "0 9 * * 1-5" --prompt "新內容"
+tgmux schedule pause|resume|remove|run <id>
+tgmux schedule done <id|self> --note "已切回主幹"
+```
+
+- **時間寫法**：5 欄 cron（`@daily` 等巨集也可以）、`every 30m`（能整除 60 分／24 時的間隔會對齊整點）、`30m`／`in 2h`（一次性）、ISO 時間、`每天9:00`、`工作日每天9:00`、`每週一10:00`、`每月1號9:00`、`每小時`、`30分鐘後`、`明天9:00`。cron 和中文寫法依 `timezone` 計算；ISO 時間沒帶時區時也用這個時區。
+- **位置**：預設是建立任務的聊天室和話題；`--top-level` 改成聊天室主頁。在主機終端（會話外）要加 `--chat <id> [--thread <id>] [--bot <name>]`，可以看到、管理所有任務。
+- **靜默**（`--silent`、`/schedule … 靜默 …`）：不發開始通知，串流回覆也不送出；agent 需要通知時自己 `tgmux send`。
+- **直到完成**（`--until-done`）：每次執行時 prompt 末尾會附上第幾次、截止時間和標記方式；agent 確認做完後執行 `tgmux schedule done <id>`，任務才結束。一次性任務做完沒標記，就隔 `--retry-every`（預設 1 天）再跑；送出失敗 1 小時內重試。到了 `--deadline` 會做最後一次收尾執行，之後關閉為「已到期」。
+- **存放**：`~/.tgmux/schedules.json`（權限 600，原子寫入），記錄下次執行時間、上次執行的時段和帳本（執行、失敗、錯過次數）。
+- **重啟與補跑**：送出前就先把「下次執行時間」寫進檔案，所以 daemon 當掉或重啟都不會重複執行同一個時段（送出途中被中斷的那次記為失敗，不重送）。準點後 5 分鐘內都算準時。daemon 停機期間錯過的時段：循環任務直接跳到下一次（記為「錯過」）；一次性任務在 24 小時內會補跑一次，超過就關閉為「已錯過」；`--until-done` 任務立刻補跑一次，再接上原本的節奏。暫停期間的時段恢復後不補跑。
+- 管理後台的「定時任務」分頁可以看所有任務，暫停、恢復、立即執行、刪除。
+- 本機 socket 權限是 600，同一個系統帳號的程式（包括 agent 自己）都能連；會話範圍是為了避免誤操作，不是對抗同帳號程式的安全邊界。
+
+## 多 bot 協作
+
+一個 daemon 可以同時跑多個 Telegram bot，每個 bot 綁不同的預設 agent。把它們拉進同一個群，就能一個寫、一個審。
+
+```json
+"bots": [
+  { "name": "main", "defaultAgent": "claude" },
+  { "name": "codex", "defaultAgent": "codex", "defaultCwd": "~/projects/app" }
+]
+```
+
+- 每個 bot 的 token 存在加密 secret 裡：第一個 bot 沿用 `bot-token`，其他是 `bot-token-<name>`（可用 `tokenSecret` 改名），用 `tgmux secret set bot-token-codex` 寫入，或設環境變數 `TGMUX_BOT_TOKEN_CODEX`。
+- 每個 bot 可以有自己的 `allowedUsers`（沒寫就用全域的）。
+- 會話、偏好（`/cd`、`/agent`）和訊息紀錄都按 bot 分開：同一個話題裡兩個 bot 各有各的會話。會話鍵是 `<bot>/<chatId>:<threadId>`；舊版單 bot 的狀態啟動時自動歸到第一個 bot。沒設定 `bots` 時這個 bot 叫 `main`，所以從單 bot 改成多 bot 時，第一個 bot 的 `name` 請用 `main`，既有會話才接得上。
+- `/sessions`、`/resume`、`/fork` 只看得到、恢復得了目前這個 bot 的會話；`/cot` 和 `/usage` 也是按 bot 計算。
+- 沒有 `bots` 欄位時行為和以前一樣。
+
+在會話裡：
+
+```bash
+tgmux bots                              # 這個 daemon 有哪些 bot、在不在這個聊天室
+tgmux handoff codex <<'MSG'
+交接：
+- 目前結論：支付回調逾時集中在 09:00–09:10
+- 上下文：服務 pay-gateway，最近一次變更 PR #1234
+- 期望下一步：判斷要不要回滾 #1234
+- 完成標準：給出根因和回滾決定
+MSG
+```
+
+`tgmux handoff` 會由目前的 bot 在同一個聊天室／話題發一則看得到的交接訊息（@ 對方），同時在 daemon 內部直接把內容送進對方 bot 在這個話題的會話，對方的回覆照常串流回來。對方 bot 不在這個聊天室時會拒絕。同一個話題 10 分鐘內最多交接 12 次，避免兩個 bot 無限互丟。交接主要用在群組：私聊的話題是每個 bot 各自的，跨 bot 不通。
+
+**跨 daemon 的 bot**：Telegram bot 預設看不到其他 bot 的訊息。Bot API 10.0（2026 年 5 月）起可以在 @BotFather 為 bot 開啟 bot 對 bot 通訊（兩邊都要開）。開啟後，把對方 bot 的 user id 加進自己這個 bot 的 `allowedBots`，對方 @ 你的 bot 或回覆它的訊息就會被當成一般請求處理。同一個 daemon 裡的 bot 不需要這個設定：它們的交接走內部傳遞，彼此經由 Telegram 收到的訊息一律忽略，不會重複處理。
+
 ## 架構
 
 ```
@@ -179,7 +251,7 @@ Telegram ──long polling──▶ tg.ts ──▶ manager.ts ──▶ runner
                                   ipc.ts ◀─┴── `tgmux send` / `tgmux hook`  (unix socket + per-session secret)
 ```
 
-- 會話鍵是 `chatId:threadId`。狀態存在 `~/.tgmux/state.json`（權限 600）。
+- 會話鍵是 `<bot>/chatId:threadId`。狀態存在 `~/.tgmux/state.json`（權限 600）。
 - 子行程拿不到 bot token：`TGMUX_*`、`BOTMUX_*`、`CLAUDECODE*` 這些環境變數會先清掉。tmux 模式使用獨立的 socket（`tmux -L tgmux`）。
 - `tgmux send` 和 hook 呼叫都要帶每個會話各自的 secret，只能操作自己的會話。
 

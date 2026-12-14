@@ -104,11 +104,11 @@ export class TelegramTransport implements Transport {
 }
 
 /** Where a message belongs: the chat, plus the topic if it was posted inside one. */
-function targetOf(ctx: Context): Target | undefined {
+function targetOf(ctx: Context, bot?: string): Target | undefined {
   const msg = ctx.message;
   if (!msg) return undefined;
   const threadId = msg.is_topic_message ? msg.message_thread_id : undefined;
-  return { chatId: msg.chat.id, threadId };
+  return { chatId: msg.chat.id, threadId, ...(bot ? { bot } : {}) };
 }
 
 /** Optional integration points (history recording etc.); all fields optional. */
@@ -124,6 +124,15 @@ export interface TelegramHooks {
     attachments?: string[];
     ts: number;
   }) => void;
+  // ---- multi-bot / automation (src/bots.ts, src/schedule/)
+  /** Which configured bot this is; its allowedUsers override the global list. */
+  bot?: { name: string; allowedUsers?: number[]; allowedBots?: number[]; ownIds?: () => Set<number> };
+  /** Extra slash commands handled outside the Manager (e.g. /schedule); return HTML. */
+  commands?: Record<string, (target: Target, arg: string, userId: number) => Promise<string>>;
+  /** Called after login with the bot's identity and a membership probe. */
+  onReady?: (info: { id: number; username: string; canPost: (chatId: number) => Promise<boolean | undefined> }) => void;
+  /** false: the caller restores and shuts down the shared Manager itself (several bots). */
+  lifecycle?: boolean;
 }
 
 /** Attachment refs for messages whose files were not downloaded. */
@@ -140,7 +149,9 @@ function fileRefs(msg: NonNullable<Context['message']>): string[] {
 
 export async function runTelegram(cfg: Config, token: string, makeManager: (tx: Transport) => Manager, hooks: TelegramHooks = {}): Promise<() => Promise<void>> {
   const agent = proxyAgent();
-  const bot = new Bot(token, { client: { baseFetchConfig: agent ? { agent, compress: true } : { compress: true } } });
+  // TGMUX_TELEGRAM_API: a local Bot API server (or a fake one in tests) instead of api.telegram.org.
+  const apiRoot = process.env.TGMUX_TELEGRAM_API?.replace(/\/+$/, '') || undefined;
+  const bot = new Bot(token, { client: { apiRoot, baseFetchConfig: agent ? { agent, compress: true } : { compress: true } } });
   bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 30 }));
   const rawTx = new TelegramTransport(bot);
   const tx = hooks.wrapTransport ? hooks.wrapTransport(rawTx) : rawTx;
@@ -149,7 +160,20 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   await bot.init();
   const me = bot.botInfo;
   log(`telegram: logged in as @${me.username}`);
-  const allowed = new Set(cfg.allowedUsers);
+  hooks.onReady?.({
+    id: me.id,
+    username: me.username ?? '',
+    canPost: async (chatId) => {
+      try {
+        await bot.api.getChat(chatId);
+        return true;
+      } catch (e) {
+        return e instanceof GrammyError && (e.error_code === 400 || e.error_code === 403) ? false : undefined;
+      }
+    },
+  });
+  const allowed = new Set(hooks.bot?.allowedUsers ?? cfg.allowedUsers);
+  const allowedBots = new Set(hooks.bot?.allowedBots ?? []);
   if (!allowed.size) warn('allowedUsers is empty: every message will be refused. Run `tgmux pair` and DM the bot /pair <code>.');
   const pairLimiter = new PairLimiter();
 
@@ -173,8 +197,10 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   bot.on('message', async (ctx) => {
     const msg = ctx.message;
-    const target = targetOf(ctx);
-    if (!target || !msg.from || msg.from.is_bot) return;
+    const target = targetOf(ctx, hooks.bot?.name);
+    if (!target || !msg.from) return;
+    // Bots of this daemon hand off in-process; other bots only if listed (Bot API 10.0 bot-to-bot).
+    if (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id))) return;
     const raw = msg.text ?? msg.caption ?? '';
     const record = (attachments?: string[]) => {
       try {
@@ -191,7 +217,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     }
     mentionRe.lastIndex = 0;
 
-    if (!allowed.has(msg.from.id)) {
+    if (!allowed.has(msg.from.id) && !(msg.from.is_bot && allowedBots.has(msg.from.id))) {
       const pair = msg.chat.type === 'private' ? handlePairMessage(raw, msg.from.id, pairLimiter) : undefined;
       if (pair) {
         log(`pairing attempt by user ${msg.from.id}: ${pair.paired ? 'ok' : 'refused'}`);
@@ -213,6 +239,12 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     const cmd = text.match(/^\/([a-z_]+)(?:@\w+)?\s*([\s\S]*)$/i);
     if (cmd?.[1].toLowerCase() === 'term') {
       await sendTermLink(bot, tx, manager, target, msg.chat.type === 'private', msg.from.id);
+      return;
+    }
+    const extra = cmd ? hooks.commands?.[cmd[1].toLowerCase()] : undefined;
+    if (extra) {
+      record(fileRefs(msg));
+      await tx.send(target, await extra(target, cmd![2].trim(), msg.from.id).catch((e) => escapeHtml(`錯誤：${e?.message || e}`)));
       return;
     }
     if (cmd) {
@@ -261,16 +293,18 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     { command: 'fork', description: '分叉出新會話（繼承上下文）' },
     { command: 'cot', description: '顯示／隱藏工具呼叫過程' },
     { command: 'usage', description: 'token 用量' },
+    ...(hooks.commands?.schedule ? [{ command: 'schedule', description: '定時任務（list / 新增 / 刪除）' }] : []),
+    ...(hooks.commands?.bots ? [{ command: 'bots', description: '這個 daemon 的 bot' }] : []),
     { command: 'help', description: '說明' },
   ]).catch((e) => warn('setMyCommands', e.message));
 
-  await manager.restore();
+  if (hooks.lifecycle !== false) await manager.restore();
   // Long polling: no public endpoint or webhook needed.
   void bot.start({ allowed_updates: ['message', 'callback_query'], onStart: () => log('telegram: polling') });
 
   return async () => {
     await bot.stop();
-    await manager.shutdown();
+    if (hooks.lifecycle !== false) await manager.shutdown();
   };
 }
 

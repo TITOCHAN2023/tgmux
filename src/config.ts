@@ -38,6 +38,23 @@ export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
   'qoder-acp': { driver: 'acp', command: ['qodercli', '--acp'], description: 'Qoder CLI（ACP，無終端）' },
 };
 
+export interface BotConfig {
+  /** Short stable name, used in session keys and `tgmux handoff <name>`. */
+  name: string;
+  /** Secret-store name of the token. Default: "bot-token" for the first bot, "bot-token-<name>" for the others. */
+  tokenSecret?: string;
+  defaultAgent?: string;
+  defaultCwd?: string;
+  /** Overrides the global allowedUsers for this bot. */
+  allowedUsers?: number[];
+  /**
+   * Telegram user ids of bots in OTHER daemons whose addressed messages this bot accepts
+   * (Bot API 10.0 bot-to-bot; enable it for both bots in @BotFather). Bots of this daemon
+   * never need it: their handoffs are delivered in-process.
+   */
+  allowedBots?: number[];
+}
+
 /** Legacy `/mode` values. */
 export type Mode = 'stream' | 'tmux';
 
@@ -70,6 +87,13 @@ export interface Config {
     /** Lifetime of writable terminal links (/term). */
     termLinkMinutes?: number;
   };
+  /** IANA time zone for schedules (cron, "每天9:00", ISO times without offset). Default: host zone; env TGMUX_TIMEZONE wins. */
+  timezone?: string;
+  /**
+   * Several Telegram bots in one daemon (see src/bots.ts). Absent = one bot whose token
+   * is the `bot-token` secret. The first entry is the primary bot.
+   */
+  bots?: BotConfig[];
   /** Stream-mode processes idle this long are stopped (session is kept and resumed later). */
   idleMinutes: number;
   /** Min interval between edits of one streaming message. */

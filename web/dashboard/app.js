@@ -80,7 +80,7 @@
     tb.replaceChildren();
     sessions.sort((a, b) => b.updatedAt - a.updatedAt);
     for (const s of sessions) {
-      const where = s.target.threadId ? `${s.target.chatId} / ${s.target.threadId}` : String(s.target.chatId);
+      const where = (s.target.bot ? `${s.target.bot} · ` : '') + (s.target.threadId ? `${s.target.chatId} / ${s.target.threadId}` : String(s.target.chatId));
       const ops = el('td', { class: 'actions' });
       if (s.tmux) {
         ops.append(
@@ -108,6 +108,56 @@
     }
     $('sessions-empty').hidden = sessions.length > 0;
     $('sessions-meta').textContent = `${sessions.length} 個進行中 · 每 5 秒更新`;
+  }
+
+  const SCHED_STATE = { active: '進行中', finished: '已執行完', done: '已完成', expired: '已到期', missed: '已錯過' };
+
+  async function scheduleAction(id, what, confirmText) {
+    if (confirmText && !confirm(confirmText)) return;
+    try {
+      await api(`/api/schedules/${id}/${what}`, { method: 'POST' });
+      showError('');
+    } catch (e) {
+      showError(`操作失敗：${e.message}`);
+    }
+    loadSchedules();
+  }
+
+  async function loadSchedules() {
+    const { schedules, tz } = await api('/api/schedules');
+    const tb = $('schedules');
+    tb.replaceChildren();
+    schedules.sort((a, b) => (a.nextRun || Infinity) - (b.nextRun || Infinity));
+    for (const s of schedules) {
+      const where = `${s.target.bot ? s.target.bot + ' · ' : ''}${s.target.chatId}${s.target.threadId ? ' / ' + s.target.threadId : ''}`;
+      const state = s.state !== 'active' ? SCHED_STATE[s.state] || s.state : s.enabled ? '啟用' : '暫停';
+      const tags = [s.silent ? '靜默' : '', s.untilDone ? '直到完成' : ''].filter(Boolean).join('、');
+      const ops = el('td', { class: 'actions' });
+      if (s.state === 'active') {
+        const run = el('button', { class: 'link', text: '立即執行', onclick: () => scheduleAction(s.id, 'run') });
+        run.disabled = !s.enabled;
+        ops.append(
+          run,
+          s.enabled
+            ? el('button', { class: 'link', text: '暫停', onclick: () => scheduleAction(s.id, 'pause') })
+            : el('button', { class: 'link', text: '恢復', onclick: () => scheduleAction(s.id, 'resume') }),
+        );
+      }
+      ops.append(el('button', { class: 'link danger', text: '刪除', onclick: () => scheduleAction(s.id, 'remove', `刪除定時任務 ${s.id}？`) }));
+      const ledger = `執行 ${s.ledger.runs} · 失敗 ${s.ledger.failures} · 錯過 ${s.ledger.missed}`;
+      tb.append(el('tr', {},
+        el('td', { class: 'mono', text: s.id }),
+        el('td', { class: 'mono', text: s.spec, title: s.rule }),
+        el('td', { class: 'path', text: (s.name ? `「${s.name}」 ` : '') + s.prompt, title: s.prompt }),
+        el('td', { class: 'mono', text: where }),
+        el('td', { text: state + (tags ? `（${tags}）` : ''), title: s.lastError || '' }),
+        el('td', { text: s.nextRun ? fmtTime(s.nextRun) : '—' }),
+        el('td', { class: 'muted', text: ledger, title: s.lastError || '' }),
+        ops,
+      ));
+    }
+    $('schedules-empty').hidden = schedules.length > 0;
+    $('schedules-meta').textContent = `${schedules.length} 個 · 時區 ${tz}（下次執行以瀏覽器時區顯示）`;
   }
 
   async function loadAgents() {
@@ -165,7 +215,7 @@
     $('usage-meta').textContent = s.rows.length ? (s.invalid ? `${s.invalid} 行格式無效，未計入` : '') : '這段期間沒有用量紀錄';
   }
 
-  const LOADERS = { sessions: loadSessions, usage: loadUsage, agents: loadAgents, config: loadConfig, logs: loadLogs };
+  const LOADERS = { sessions: loadSessions, schedules: loadSchedules, usage: loadUsage, agents: loadAgents, config: loadConfig, logs: loadLogs };
 
   function route() {
     const tab = (location.hash || '#sessions').slice(1);
@@ -175,7 +225,7 @@
     clearInterval(timer);
     const run = () => LOADERS[name]().then(() => showError(''), (e) => e.message !== 'unauthorized' && showError(e.message));
     run();
-    if (name === 'sessions' || name === 'logs') timer = setInterval(run, 5000);
+    if (name === 'sessions' || name === 'logs' || name === 'schedules') timer = setInterval(run, 5000);
   }
 
   async function main() {

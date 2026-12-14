@@ -110,7 +110,7 @@ test('usage events: ledger lines, ownership markers, footer, session totals', as
   const { tx, store, m, ledger } = setup();
   await m.onMessage({ target: T, text: 'hello', fromId: 42 });
   await tick();
-  const rec = store.activeFor('-100:7')!;
+  const rec = store.activeFor('main/-100:7')!;
   assert.equal(rec.lastPrompt, 'hello');
   assert.deepEqual(rec.usage, { inputTokens: 100, outputTokens: 20, cacheReadTokens: 1000, cacheWriteTokens: 0 });
   assert.deepEqual(rec.context, { used: 50_000, window: 200_000 });
@@ -140,7 +140,7 @@ test('usage events: ledger lines, ownership markers, footer, session totals', as
   // second turn: cumulative totals grow; ledger sums deltas.
   await m.onMessage({ target: T, text: 'again', fromId: 42 });
   await tick();
-  assert.equal(store.activeFor('-100:7')!.usage!.inputTokens, 200);
+  assert.equal(store.activeFor('main/-100:7')!.usage!.inputTokens, 200);
   const s = summarize(ledger.read().records, 'agent');
   assert.equal(s.total.turns, 2);
   assert.equal(s.total.cacheReadTokens, 2000);
@@ -188,7 +188,7 @@ test('/rename, /close, /sessions, /resume keep and reopen the same CLI session',
   const { tx, m, store } = setup();
   await m.onMessage({ target: T, text: 'first' });
   await tick();
-  const rec = store.activeFor('-100:7')!;
+  const rec = store.activeFor('main/-100:7')!;
   const cli = rec.cliSessionId;
   assert.ok(cli);
   assert.match((await m.command(T, 'rename', '  my   task  '))!, /my task/);
@@ -197,7 +197,7 @@ test('/rename, /close, /sessions, /resume keep and reopen the same CLI session',
   assert.equal(m.listSessions()[0].title, 'my task');
 
   await m.command(T, 'close', '');
-  assert.equal(store.activeFor('-100:7'), undefined);
+  assert.equal(store.activeFor('main/-100:7'), undefined);
   assert.equal(store.get(rec.id)!.status, 'closed');
   assert.ok(store.get(rec.id)!.closedAt);
 
@@ -210,7 +210,7 @@ test('/rename, /close, /sessions, /resume keep and reopen the same CLI session',
   // /resume with no session here reopens the last closed one.
   const out = (await m.command(T, 'resume', ''))!;
   assert.match(out, /已恢復會話/);
-  assert.equal(store.activeFor('-100:7')!.id, rec.id);
+  assert.equal(store.activeFor('main/-100:7')!.id, rec.id);
   await m.onMessage({ target: T, text: 'second' });
   await tick();
   const r = runners.at(-1)!;
@@ -223,14 +223,14 @@ test('/rename, /close, /sessions, /resume keep and reopen the same CLI session',
   // Button path: close, then resume via the /sessions button.
   await m.command(T, 'close', '');
   assert.equal(await m.onButton(`rs:${rec.id}`), '已恢復');
-  assert.equal(store.activeFor('-100:7')!.id, rec.id);
+  assert.equal(store.activeFor('main/-100:7')!.id, rec.id);
 
   // Resume by id prefix replaces the current session.
   await m.command(T, 'new', '');
-  const fresh = store.activeFor('-100:7')!;
+  const fresh = store.activeFor('main/-100:7')!;
   assert.notEqual(fresh.id, rec.id);
   assert.match((await m.command(T, 'resume', rec.id.slice(0, 6)))!, /原會話/);
-  assert.equal(store.activeFor('-100:7')!.id, rec.id);
+  assert.equal(store.activeFor('main/-100:7')!.id, rec.id);
   assert.equal(store.get(fresh.id)!.status, 'closed');
   assert.match((await m.command(T, 'resume', 'zzzz'))!, /用法/);
 });
@@ -245,7 +245,7 @@ test('/retry resends the last prompt; /restart relaunches with resume and ignore
   assert.deepEqual(first.sent, ['do the thing', 'do the thing']);
   assert.match((await m.command(T, 'retry', ''))!, /10 秒/);
 
-  const rec = store.activeFor('-100:7')!;
+  const rec = store.activeFor('main/-100:7')!;
   const out = (await m.command(T, 'restart', ''))!;
   assert.match(out, /接續 CLI 會話/);
   const second = runners.at(-1)!;
@@ -261,17 +261,17 @@ test('/fork: Claude forks natively into a new topic', async () => {
   const { tx, m, store } = setup();
   await m.onMessage({ target: T, text: 'context' });
   await tick();
-  const parent = store.activeFor('-100:7')!;
+  const parent = store.activeFor('main/-100:7')!;
   const out = (await m.command(T, 'fork', 'write tests'))!;
   assert.match(out, /新話題/);
   await tick();
-  const child = store.activeFor('-100:101')!;
+  const child = store.activeFor('main/-100:101')!;
   assert.ok(child);
   assert.equal(child.forkOf!.sessionId, parent.id);
   assert.equal(child.forkOf!.native, true);
   assert.equal(child.cwd, parent.cwd);
   assert.equal(child.agent, parent.agent);
-  assert.equal(store.activeFor('-100:7')!.id, parent.id, 'parent stays active');
+  assert.equal(store.activeFor('main/-100:7')!.id, parent.id, 'parent stays active');
   const r = runners.at(-1)!;
   assert.equal(r.opts.resumeId, parent.cliSessionId);
   assert.ok(r.opts.extraArgs.includes('--fork-session'));
@@ -290,7 +290,7 @@ test('/fork: Codex uses thread/fork (forkFrom); others get a history summary in 
   const P: Target = { chatId: 77 };
   await m.onMessage({ target: P, text: 'ctx' });
   await tick();
-  const parent = store.activeFor('77:0')!;
+  const parent = store.activeFor('main/77:0')!;
   await m.command(P, 'fork', 'branch');
   await tick();
   const r = runners.at(-1)!;
@@ -312,13 +312,13 @@ test('/fork: Codex uses thread/fork (forkFrom); others get a history summary in 
   const G: Target = { chatId: 88 };
   await g.m.onMessage({ target: G, text: 'ctx' });
   await tick();
-  const gp = g.store.activeFor('88:0')!;
+  const gp = g.store.activeFor('main/88:0')!;
   assert.equal(await g.m.command(G, 'fork', 'next step'), '');
   const intro = g.tx.all().find((h) => h.includes('分叉出新會話'))!;
   assert.match(intro, /無法在這個聊天建立新話題/);
   assert.match(intro, /\/resume/);
   await tick();
-  const child = g.store.activeFor('88:0')!;
+  const child = g.store.activeFor('main/88:0')!;
   assert.notEqual(child.id, gp.id);
   assert.equal(g.store.get(gp.id)!.status, 'closed');
   assert.equal(child.forkOf!.native, false);
@@ -358,3 +358,36 @@ test('store migration: v1 state gets closedAt and chats', () => {
   assert.deepEqual(s.chatSettings(1), {});
   assert.equal(s.listForChat(1)[0].id, 'a');
 });
+
+test('multi-bot: /sessions, /resume, /cot and /usage are scoped per bot in the same chat', async () => {
+  const { tx, m, store, ledger } = setup();
+  m.setUsageLedger(ledger, (name) => `id-${name}`);
+  const A: Target = { chatId: -300, threadId: 9, bot: 'main' };
+  const B: Target = { chatId: -300, threadId: 9, bot: 'codex' };
+  await m.onMessage({ target: A, text: 'from A' });
+  await m.onMessage({ target: B, text: 'from B' });
+  await tick();
+  const ra = store.activeFor('main/-300:9')!;
+  const rb = store.activeFor('codex/-300:9')!;
+  assert.ok(ra && rb && ra.id !== rb.id, 'two bots, two sessions in one topic');
+  await m.command(A, 'close', '');
+  await m.command(B, 'close', '');
+  await m.command(A, 'sessions', '');
+  const listA = tx.last().html;
+  assert.match(listA, new RegExp(ra.id.slice(0, 8)));
+  assert.doesNotMatch(listA, new RegExp(rb.id.slice(0, 8)));
+  // Another bot's session is not resumable here, by prefix or full id.
+  assert.match((await m.command(A, 'resume', rb.id.slice(0, 8)))!, /找不到/);
+  assert.match((await m.command(A, 'resume', rb.id))!, /找不到/);
+  assert.match((await m.command(B, 'resume', ''))!, /已恢復會話/);
+  assert.equal(store.activeFor('codex/-300:9')!.id, rb.id);
+  assert.equal(store.activeFor('main/-300:9'), undefined);
+  // /cot is per bot.
+  await m.command(A, 'cot', 'off');
+  assert.equal(store.chatSettings(-300, 'main').cot, false);
+  assert.notEqual(store.chatSettings(-300, 'codex').cot, false);
+  // Ledger lines carry each bot's id.
+  const bots = new Set(ledger.read({}).records.map((r) => r.bot));
+  assert.ok(bots.has('id-main') && bots.has('id-codex'));
+});
+
