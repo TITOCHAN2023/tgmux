@@ -50,6 +50,15 @@ export interface SessionRec {
   pendingForks?: { target: Target; task: string; at?: number }[];
   /** A turn in flight (cleared when it ends): lets a daemon restart pick the reply up again. */
   turn?: TurnState;
+  // ---- chat features (package B)
+  /** Telegram user who started the session (topic starter; /relay owner, close-own-session). */
+  ownerId?: number;
+  /** /modelpin: model / effort explicitly pinned to this session (survives restart and resume). */
+  modelPinned?: boolean;
+  /** /idlecompact: send /compact after `minutes` idle (default 55). */
+  idleCompact?: { on: boolean; minutes?: number };
+  /** Last /compact sent by idle-compact (no second compact without new activity). */
+  idleCompactAt?: number;
 }
 
 /** In-flight turn, persisted so a restarted daemon can finish the same reply. */
@@ -75,11 +84,33 @@ export interface ChatSettings {
   cot?: boolean;
   /** /context-sharing on|off: overrides config groupContext.enabled for this chat (stored under the primary bot). */
   contextSharing?: boolean;
+  // ---- chat features (package B)
+  /** /mention-mode: overrides the bot default for this group. */
+  mentionMode?: 'always' | 'topic' | 'never' | 'ambient';
+  /** /oncall bind: everyone in the group may talk; new sessions start in `dir`. */
+  oncall?: { dir: string; by?: number; at: number; auto?: boolean };
+  /** /oncall unbind (or released): never auto-bound again by defaultOncall. */
+  oncallReleased?: boolean;
+  /** /card pin on|off: overrides the bot's pinStreamingCard here. */
+  cardPin?: boolean;
+  /** Message id of the status card this bot pinned (unpinned when the next one is pinned). */
+  pinnedCard?: number;
+  /** Group messages that arrive while a turn runs wait for it to end (serial processing). */
+  serial?: boolean;
+  /** Close sessions here after this many idle minutes (0/undefined = never; locked sessions are kept). */
+  idleCloseMinutes?: number;
+  /** Assistant mode: the owner of this group (the user who added the bot, or /assistant claim). */
+  assistantOwner?: number;
+  /** /project enable: this bot is the controller of the group's project. */
+  projectMode?: boolean;
 }
 
 export interface ChatPrefs {
   cwd?: string;
   agent?: string;
+  /** /model, /effort without a session: used by the next session here. */
+  model?: string;
+  effort?: string;
 }
 
 interface State {
@@ -121,6 +152,13 @@ export function keyOf(t: Target): string {
 export function botOfKey(key: string): string {
   const i = key.indexOf('/');
   return i > 0 ? key.slice(0, i) : primaryBot;
+}
+
+/** Target of a conversation key (`<bot>/<chatId>:<threadId>`). */
+export function targetOfKey(key: string): Target {
+  const m = /^(?:([^/]+)\/)?(-?\d+):(\d+)$/.exec(key);
+  if (!m) return { chatId: 0, bot: botOfKey(key) };
+  return { chatId: Number(m[2]), ...(Number(m[3]) ? { threadId: Number(m[3]) } : {}), bot: m[1] || primaryBot };
 }
 
 /** Key of chat-wide settings (`chats` map): per bot, like everything else. */
@@ -300,6 +338,18 @@ export class Store {
 
   prefs(key: string): ChatPrefs {
     return (this.s.prefs[key] ||= {});
+  }
+
+  /** Every chat-wide settings entry (dashboard, idle close). Keys are `<bot>/<chatId>`. */
+  allChatSettings(): { bot: string; chatId: number; s: ChatSettings }[] {
+    return Object.entries(this.s.chats).map(([k, s]) => ({ bot: k.slice(0, k.indexOf('/')), chatId: Number(k.slice(k.indexOf('/') + 1)), s }));
+  }
+
+  /** Drop the per-conversation cwd of every conversation of one chat (/oncall bind takes effect). */
+  clearChatCwd(chatId: number, bot?: string): void {
+    const prefix = `${bot || primaryBot}/${chatId}:`;
+    for (const [k, p] of Object.entries(this.s.prefs)) if (k.startsWith(prefix) && p.cwd) delete p.cwd;
+    this.save();
   }
 
   setPrefs(key: string, p: ChatPrefs): void {

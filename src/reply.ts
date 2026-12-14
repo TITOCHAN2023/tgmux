@@ -220,6 +220,8 @@ export class ReplyStream {
 
   /** sendmode: `tgmux send --buttons` rows shown above 🔁 / 📸 on the finished reply. */
   extraButtons?: Button[][];
+  /** chat features: footer signature on the finished reply (footerSignature). */
+  signature?: string;
 
   /** Next text starts a new paragraph (new assistant message / content block). */
   breakText(): void {
@@ -409,8 +411,9 @@ export class ReplyStream {
   }
 
   private footer(): string {
-    if (this.running || !this.usageNote) return '';
-    return `<i>${escapeHtml(this.usageNote)}</i>`;
+    if (this.running) return '';
+    const parts = [this.usageNote, this.signature].filter(Boolean);
+    return parts.length ? `<i>${escapeHtml(parts.join(' · '))}</i>` : '';
   }
 
   /** Message HTML for the current state (exposed for tests). */

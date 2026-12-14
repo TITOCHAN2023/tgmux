@@ -18,6 +18,7 @@ import type { Target } from './store.js';
 import type { ReplyRef } from './history/types.js';
 import type { DraftOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
 import type { CommandMeta, RouteMessage } from './group/types.js';
+import type { ChatCmdCtx, ChatTgHooks, UserRef, Verdict } from './chatcmd/types.js';
 // ---- events (src/events.ts) / integrations (src/hooks/telegram.ts, src/voice/)
 import { onMyChatMember } from './hooks/telegram.js';
 
@@ -233,9 +234,37 @@ export interface TelegramHooks {
   }) => void;
   /** false: the caller restores and shuts down the shared Manager itself (several bots). */
   lifecycle?: boolean;
+  // ---- chat features (src/chatcmd/): guests, mention mode, oncall, roles, pickers, feedback ...
+  chat?: ChatTgHooks;
   // ---- integrations (src/voice/index.ts)
   /** Voice / audio messages: speech to text. `text` goes in front of the prompt; `error` is replied and the message dropped. */
   transcribe?: (m: { target: Target; files: string[]; kind: 'voice' | 'audio'; messageId: number }) => Promise<{ text?: string; error?: string }>;
+}
+
+/** tgmux's own commands (Manager + /admin + /term); anything else unknown goes to the CLI. */
+const MANAGER_COMMANDS = new Set(['start', 'help', 'new', 'stop', 'status', 'cd', 'mode', 'cli', 'agent', 'attach', 'term', 'close', 'screenshot', 'shot', 'display', 'sessions', 'resume', 'retry', 'rename', 'restart', 'fork', 'forklist', 'cot', 'usage', 'admin']);
+
+/** Users @-mentioned in a message (entities), and whether someone other than `me` is. */
+function mentionsOf(msg: NonNullable<Context['message']>, me: { id: number; username?: string }): { users: UserRef[]; others: boolean } {
+  const text = msg.text ?? msg.caption ?? '';
+  const ents = msg.entities ?? msg.caption_entities ?? [];
+  const users: UserRef[] = [];
+  let others = false;
+  for (const e of ents) {
+    if (e.type === 'mention') {
+      const u = text.slice(e.offset + 1, e.offset + e.length);
+      if (u.toLowerCase() !== (me.username ?? '').toLowerCase()) {
+        others = true;
+        users.push({ username: u });
+      }
+    } else if (e.type === 'text_mention' && e.user) {
+      if (e.user.id !== me.id) {
+        others = true;
+        users.push({ id: e.user.id, username: e.user.username, name: [e.user.first_name, e.user.last_name].filter(Boolean).join(' ') });
+      }
+    }
+  }
+  return { users, others };
 }
 
 /**
@@ -346,8 +375,35 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   };
 
   bot.on('callback_query:data', async (ctx) => {
-    if (!allowed.has(ctx.from.id)) return ctx.answerCallbackQuery({ text: '未授權' });
     const data = ctx.callbackQuery.data;
+    // ---- chat features: guests may press some buttons (feedback, send buttons, questions); grant cards check operate themselves.
+    const ch = hooks.chat;
+    if (ch) {
+      const operator = allowed.has(ctx.from.id);
+      const m = ctx.callbackQuery.message;
+      const prefix = data.split(':')[0];
+      const tgt: Target = { chatId: m?.chat.id ?? ctx.from.id, ...(m && 'is_topic_message' in m && m.is_topic_message ? { threadId: m.message_thread_id } : {}), ...(hooks.bot?.name ? { bot: hooks.bot.name } : {}) };
+      if (!operator && ch.blocked(tgt, ctx.from.id, false)) return ctx.answerCallbackQuery({ text: '未授權' });
+      if (!operator && !(ch.guestCallback(prefix) && ch.talk(tgt, ctx.from.id, false).ok) && prefix !== 'gc' && prefix !== 'gr') return ctx.answerCallbackQuery({ text: '未授權' });
+      try {
+        const r = await ch.callback(data, {
+          bot: hooks.bot?.name ?? '',
+          userId: ctx.from.id,
+          operator,
+          chatId: m?.chat.id,
+          threadId: tgt.threadId,
+          messageId: m?.message_id,
+          keyboard: (m as any)?.reply_markup?.inline_keyboard,
+        });
+        if (r) {
+          if (r.keyboard && m) await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: r.keyboard as any } }).catch(() => {});
+          return ctx.answerCallbackQuery({ text: r.toast.slice(0, 190) });
+        }
+      } catch (e: any) {
+        return ctx.answerCallbackQuery({ text: `錯誤：${e?.message || e}`.slice(0, 190) });
+      }
+      if (!operator && !['sb', 'aq'].includes(prefix)) return ctx.answerCallbackQuery({ text: '未授權' });
+    } else if (!allowed.has(ctx.from.id)) return ctx.answerCallbackQuery({ text: '未授權' });
     const cb = hooks.callbacks?.[data.split(':')[0]];
     if (cb) return ctx.answerCallbackQuery({ text: (await cb(data, ctx.from.id).catch((e) => `錯誤：${e?.message || e}`)).slice(0, 190) });
     // display: 🖥 runs the /term flow (the writable link only ever goes to a private chat).
@@ -368,6 +424,17 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     // Bots of this daemon hand off in-process; other bots only if listed (Bot API 10.0 bot-to-bot).
     if (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id))) return;
     const raw = msg.text ?? msg.caption ?? '';
+    // ---- chat features: blocked users are dropped silently; who is who for /grant @username
+    const ch = hooks.chat;
+    const isOperator = allowed.has(msg.from.id) || (msg.from.is_bot && allowedBots.has(msg.from.id));
+    if (ch) {
+      ch.observe(msg.from);
+      if (ch.blocked(target, msg.from.id, isOperator)) return;
+      if (msg.forum_topic_created && target.threadId) {
+        await ch.topicCreated(target, msg.forum_topic_created.name, msg.from.id, isOperator).catch((e) => warn('topic created', e?.message));
+        return;
+      }
+    }
     // ---- data: quoted message (reply_to), recorded and offered to triggers / the prompt
     const replyTo = quotedRef(msg);
     const fetchQuoted = replyTo?.attachments?.length ? () => downloadAttachments(bot, token, msg.reply_to_message as any, agent) : undefined;
@@ -378,15 +445,42 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         warn('record inbound', e?.message);
       }
     };
-    if (!addressed(ctx, raw, target)) {
-      mentionRe.lastIndex = 0;
+    const mentioned = ch ? mentionsOf(msg, { id: me.id, username: me.username }) : undefined;
+    let isAddressed = addressed(ctx, raw, target);
+    mentionRe.lastIndex = 0;
+    // chat features: mention mode (always / topic / never / ambient), 1-person groups without @.
+    let explicit = isAddressed;
+    if (ch && msg.chat.type !== 'private') {
+      const continues = !!target.threadId && manager.hasSession(target);
+      const strict = raw.startsWith('/') || new RegExp(`@${me.username}\\b`, 'i').test(raw) || msg.reply_to_message?.from?.id === me.id || !!hooks.addressed?.(target, raw);
+      explicit = strict;
+      isAddressed = strict || (await ch.implicit(target, { continues, mentionsOthers: !!mentioned?.others, chatType: msg.chat.type }));
+    }
+    if (!isAddressed) {
       // Ambient group context (only visible with privacy mode off); never strangers' DMs.
       if (msg.chat.type !== 'private') record(fileRefs(msg));
       return;
     }
-    mentionRe.lastIndex = 0;
 
-    if (!allowed.has(msg.from.id) && !(msg.from.is_bot && allowedBots.has(msg.from.id))) {
+    // chat features: guests (grants, oncall, p2pOpen) may talk; unauthorised @ in a group opens a request card.
+    let verdict: Verdict = { ok: isOperator, operator: isOperator, via: isOperator ? 'operator' : undefined };
+    if (ch && !isOperator) {
+      verdict = ch.talk(target, msg.from.id, false);
+      if (!verdict.ok) {
+        if (msg.chat.type !== 'private') {
+          record(fileRefs(msg));
+          if (!explicit) return; // implicit (no @): stay quiet
+          audit('user.refused', { userId: msg.from.id, username: msg.from.username, chatId: msg.chat.id, chatType: msg.chat.type });
+          const out = await ch.request({ target, userId: msg.from.id, name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), username: msg.from.username, messageId: msg.message_id, text: raw.replace(mentionRe, '').trim(), chatType: msg.chat.type }).catch((e) => void warn('grant request', e?.message));
+          mentionRe.lastIndex = 0;
+          if (out) await tx.send(target, out, { replyTo: msg.message_id }).catch(() => {});
+          return;
+        }
+        // Private chats: pairing first (below); otherwise maybe a request to the admins.
+      }
+    }
+
+    if (!verdict.ok && !allowed.has(msg.from.id) && !(msg.from.is_bot && allowedBots.has(msg.from.id))) {
       const pair = msg.chat.type === 'private' ? handlePairMessage(raw, msg.from.id, pairLimiter) : undefined;
       if (pair) {
         log(`pairing attempt by user ${msg.from.id}: ${pair.paired ? 'ok' : 'refused'}`);
@@ -405,7 +499,11 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       }
       log(`refused user ${msg.from.id} in chat ${msg.chat.id}`);
       audit('user.refused', { userId: msg.from.id, username: msg.from.username, chatId: msg.chat.id, chatType: msg.chat.type });
-      if (msg.chat.type === 'private') await ctx.reply(`未授權。你的 Telegram user id 是 ${msg.from.id}。\n管理者可以在主機上執行 tgmux pair 取得配對碼，再傳 /pair <配對碼> 給我；或把這個 id 加到 allowedUsers。`);
+      if (msg.chat.type === 'private') {
+        // chat features: grantRequestToOwnerDm sends the admins a request card.
+        const req = ch ? await ch.request({ target, userId: msg.from.id, name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), username: msg.from.username, messageId: msg.message_id, text: raw, chatType: msg.chat.type }).catch(() => '') : '';
+        await ctx.reply(req ? `${req.replace(/<[^>]+>/g, '')}\n（你的 Telegram user id 是 ${msg.from.id}）` : `未授權。你的 Telegram user id 是 ${msg.from.id}。\n管理者可以在主機上執行 tgmux pair 取得配對碼，再傳 /pair <配對碼> 給我；或把這個 id 加到 allowedUsers。`);
+      }
       return;
     }
 
@@ -415,6 +513,68 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     // (Telegram command entities stop at "-"); otherwise unchanged (group's `reply` + "-mode").
     const hy = text.match(/^\/([a-z_]+(?:-[a-z_]+)+)(?:@\w+)?\s*([\s\S]*)$/i);
     if (hy && hooks.commands?.[hy[1].toLowerCase().replace(/-/g, '_')]) cmd = [hy[0], hy[1].replace(/-/g, '_'), hy[2]] as unknown as RegExpMatchArray;
+    // ---- chat features: /mention-mode etc., guards for guests, multi-line command cascades
+    if (ch) {
+      if (hy && ch.has(hy[1].toLowerCase().replace(/-/g, '_'))) cmd = [hy[0], hy[1].replace(/-/g, '_'), hy[2]] as unknown as RegExpMatchArray;
+      const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+      if (cmd && verdict.operator && lines.length > 1 && lines.every((l) => /^\/[a-z_][\w-]*/i.test(l))) {
+        record(fileRefs(msg));
+        void (async () => {
+          for (const line of lines.slice(0, 10)) {
+            const m = line.match(/^\/([a-z_][\w-]*)(?:@\w+)?\s*([\s\S]*)$/i)!;
+            const name = m[1].toLowerCase().replace(/-/g, '_');
+            const c: ChatCmdCtx = { userId: msg.from!.id, operator: true, verdict, chatType: msg.chat.type, messageId: msg.message_id, mentions: [] };
+            let out: string | undefined;
+            if (ch.has(name)) out = await ch.command(target, name, m[2].trim(), c);
+            else if (hooks.commands?.[name]) out = await hooks.commands[name](target, m[2].trim(), msg.from!.id, commandMeta(msg, line));
+            else out = await manager.command(target, name, m[2].trim()).catch((e) => escapeHtml(e?.message || String(e)));
+            if (out) await tx.send(target, out).catch(() => {});
+            if (out === undefined) {
+              const refused = ch.passthrough(target, name, verdict);
+              if (refused) {
+                await tx.send(target, refused).catch(() => {});
+                continue;
+              }
+              await manager.onMessage({ target, text: line, fromId: msg.from!.id }).catch((e) => warn('cascade', e?.message));
+              await ch.waitIdle(target);
+            }
+          }
+        })().catch((e) => warn('cascade', e?.message));
+        return;
+      }
+      if (cmd) {
+        const name = cmd[1].toLowerCase();
+        const known = MANAGER_COMMANDS.has(name) || !!hooks.commands?.[name] || ch.has(name);
+        if (!verdict.operator) {
+          const refused = known ? ch.guard(target, name, cmd[2], verdict, true, msg.from.id) : ch.guard(target, name, cmd[2], verdict, false, msg.from.id) ?? ch.passthrough(target, name, verdict);
+          if (refused) {
+            record(fileRefs(msg));
+            await tx.send(target, refused, { replyTo: msg.message_id });
+            return;
+          }
+        }
+        if (ch.has(name)) {
+          record(fileRefs(msg));
+          const r = msg.reply_to_message;
+          const quoted = r && !(msg.is_topic_message && r.message_id === msg.message_thread_id) && !r.forum_topic_created && r.from && r.from.id !== me.id ? r.from : undefined;
+          const c: ChatCmdCtx = {
+            userId: msg.from.id,
+            operator: verdict.operator,
+            verdict,
+            chatType: msg.chat.type,
+            isForum: msg.chat.type === 'supergroup' ? !!msg.chat.is_forum : undefined,
+            messageId: msg.message_id,
+            fromName: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '),
+            username: msg.from.username,
+            mentions: mentioned?.users ?? [],
+            ...(quoted ? { replyUser: { id: quoted.id, username: quoted.username, name: [quoted.first_name, quoted.last_name].filter(Boolean).join(' ') } } : {}),
+          };
+          const out = await ch.command(target, name, cmd[2].trim(), c).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
+          if (out) await tx.send(target, out);
+          return;
+        }
+      }
+    }
     if (cmd?.[1].toLowerCase() === 'term') {
       await sendTermLink(bot, tx, manager, target, msg.chat.type === 'private', msg.from.id);
       return;
@@ -454,6 +614,11 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         return;
       }
       // Unknown command: pass through to Claude as-is (e.g. its own slash commands in tmux mode).
+      const refused = ch?.passthrough(target, cmd[1].toLowerCase(), verdict);
+      if (refused) {
+        await tx.send(target, refused);
+        return;
+      }
     }
 
     let attachments: string[] = [];
@@ -490,7 +655,17 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     // sendmode: sender / chat for the <sender> and <chat> envelope
     const from = { id: msg.from.id, name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), username: msg.from.username, isBot: msg.from.is_bot };
     const chat = { type: msg.chat.type, title: 'title' in msg.chat ? msg.chat.title : undefined, topicId: target.threadId };
-    void manager.onMessage({ target, text: prompt, messageId: msg.message_id, attachments, fromId: msg.from.id, from, chat }).catch((e) => warn('onMessage', e?.message || e));
+    const deliver = () => void manager.onMessage({ target, text: prompt, messageId: msg.message_id, attachments, fromId: msg.from!.id, from, chat }).catch((e) => warn('onMessage', e?.message || e));
+    if (ch) {
+      if (!verdict.operator) ch.consume(target, msg.from.id, verdict);
+      // Serial groups: wait for the running turn instead of joining it.
+      if (ch.queue(target, deliver)) {
+        await tx.react(target, msg.message_id, '👌').catch(() => {});
+        record(attachments.length ? attachments : undefined);
+        return;
+      }
+    }
+    deliver();
     // After onMessage's synchronous part, so a session created for this message is already active.
     if (!cmd) record(attachments.length ? attachments : undefined);
   });
@@ -510,7 +685,24 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   });
 
   // ---- events (src/events.ts): chat.bot_added (my_chat_member); a denying sync hook makes the bot leave
-  bot.on('my_chat_member', (ctx) => onMyChatMember(ctx.myChatMember, bot.api, hooks.bot?.name, me.id));
+  // chat features (one handler: grammY runs only the first matching one): welcome DM, auto-start, assistant owner, defaultOncall.
+  bot.on('my_chat_member', async (ctx) => {
+    const u = ctx.myChatMember;
+    await onMyChatMember(u, bot.api, hooks.bot?.name, me.id);
+    if (!hooks.chat || !u || (u.new_chat_member.user && u.new_chat_member.user.id !== me.id)) return;
+    await hooks.chat
+      .memberUpdate({
+        chatId: u.chat.id,
+        chatType: u.chat.type,
+        title: 'title' in u.chat ? u.chat.title : undefined,
+        fromId: u.from.id,
+        fromName: [u.from.first_name, u.from.last_name].filter(Boolean).join(' '),
+        status: u.new_chat_member.status,
+        oldStatus: u.old_chat_member.status,
+        operator: allowed.has(u.from.id),
+      })
+      .catch((e) => warn('my_chat_member', e?.message));
+  });
   // Bot API 10.3: the user tapped the native stop button of a streamed draft (can_stop) = ⏹.
   bot.on('stopped_message_generation', async (ctx) => {
     const u = ctx.update.stopped_message_generation;
@@ -563,6 +755,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
           { command: 'reply_mode', description: '私聊模式：chat / topic / group' },
         ]
       : []),
+    ...(hooks.commands?.dash ? [{ command: 'dash', description: '管理後台（Mini App）' }] : []),
+    ...(hooks.chat?.menu() ?? []),
     { command: 'help', description: '說明' },
   ];
   const menus = new CommandMenus(bot, baseCommands, () => adminsFor(cfg, hooks.bot?.name), () => [...allowed]);

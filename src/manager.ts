@@ -5,6 +5,7 @@ import { audit } from './audit.js';
 // ---- events (src/events.ts)
 import { events, promptSubmit, toolFinished, toolStarted, turnEnded, whereOf } from './events.js';
 import { isAdmin } from './admin.js';
+import type { ChatManagerHooks } from './chatcmd/types.js';
 import { authIpc, type IpcAuthReq, type IpcLevel } from './ipc-auth.js';
 import { DEFAULT_RESTART_WINDOW_MS, DEFAULT_TURN_GRACE_MS, TurnCredentials } from './turn-cred.js';
 import type { AgentSpec, Config } from './config.js';
@@ -26,7 +27,7 @@ import { ASK_WAIT_MS, PERM_WAIT_MS } from './ask-hook.js';
 import { installOpencodeAskPlugin, opencodeConfigContent } from './runners/opencode-ask.js';
 import { estimateCost, loadPricing, priceFor, type PricingTable } from './usage/pricing.js';
 import { BudgetTracker, fmtBudget } from './usage/budget.js';
-import { botOf, botOfKey, keyOf, type SessionRec, type Store, type Target, type TurnState } from './store.js';
+import { botOf, botOfKey, keyOf, targetOfKey, type SessionRec, type Store, type Target, type TurnState } from './store.js';
 import type { Button, Transport } from './transport.js';
 import type { HistoryEvent, HistoryQuery } from './history/types.js';
 import { addTotals, deltaOf, fmtTokens, footerText, summarize, tokensOf, UsageLedger, type UsageContext, type UsageGroupBy, type UsageSummary, type UsageTotals } from './usage/ledger.js';
@@ -195,6 +196,8 @@ export class Manager {
       dmTarget: (rec, dm) => this.dmTarget(rec, dm),
       showUsage: () => this.cfg.showUsageInFooter !== false,
       maxUpload: MAX_UPLOAD,
+      finalExtras: (rec) => this.chat?.finalExtras?.(rec), // chat features
+      onFinal: (rec, id) => this.chat?.onFinal?.(rec, id),
     });
   }
 
@@ -223,6 +226,7 @@ export class Manager {
       return;
     }
     const rec = existing ?? this.createSession(m.target, undefined, m.auto);
+    if (!existing && m.fromId && !m.auto) this.store.update(rec, { ownerId: m.fromId }); // chat features: topic starter
     const live = this.liveOf(rec);
     live.lastActive = Date.now();
     // ---- automation: per-task agent/model only for a new session; turn-end promise for the run history
@@ -263,7 +267,11 @@ export class Manager {
     if (!live.busy) events.emit('session.idle', { ...whereOf(rec, botOf(rec.target)), transition: 'exit', prevState: 'idle', newState: 'busy', source: 'prompt' });
     if (m.auto?.notice) noticeId = await this.tx.send(m.target, m.auto.notice).catch((e) => void warn('auto notice', e?.message));
     // ---- sendmode: the turn's sender / reply target; a finished card while busy gets a new one
-    const sendInfo = { text: m.text, sender: m.from ?? (m.fromId ? { id: m.fromId } : undefined), chat: m.chat, attachments: m.attachments, context: missed, messageId: m.messageId, automated: !!m.auto, silent: !!m.auto?.silent };
+    // chat features: role / whiteboard / project blocks (not for the CLI's own slash commands)
+    const extra = /^\/[\w:-]+(\s|$)/.test(m.text.trim()) ? undefined : this.chat?.turnContext?.(rec);
+    const context = [missed, extra].filter(Boolean).join('\n') || undefined;
+    if (extra && !this.sendMode.send) prompt = `${extra}\n\n${prompt}`;
+    const sendInfo = { text: m.text, sender: m.from ?? (m.fromId ? { id: m.fromId } : undefined), chat: m.chat, attachments: m.attachments, context, messageId: m.messageId, automated: !!m.auto, silent: !!m.auto?.silent };
     const joining = live.busy && !(this.sendMode.send && live.reply && !live.reply.running && !m.auto?.silent);
     this.sendMode.beginTurn(live, sendInfo, joining);
     if (m.auto?.silent && !live.busy) {
@@ -278,6 +286,7 @@ export class Manager {
       live.busy = true;
       this.creds.beginTurn(rec.id);
       await live.reply.begin();
+      this.chat?.onTurnStart?.(rec, live.reply);
     }
     const opened = live.reply;
     this.display.poke(rec); // display: refresh the live screenshot +1 s after input
@@ -1665,6 +1674,8 @@ export class Manager {
   private reapIdle(): void {
     const limit = this.cfg.idleMinutes * 60_000;
     for (const live of this.live.values()) {
+      // Dashboard lock (src/dashboard/session-meta.ts): a locked session keeps its process.
+      if (this.chat?.locked?.(live.rec.id)) continue;
       if (live.runner && !live.runner.persistent && !live.busy && Date.now() - live.lastActive > limit) {
         log(`idle: stopping ${live.rec.id.slice(0, 8)}`);
         live.stopping = true;
@@ -1679,15 +1690,20 @@ export class Manager {
     const key = keyOf(target);
     const agent = over?.agent && this.cfg.agents[over.agent] ? over.agent : this.prefAgent(key);
     const rec = this.store.create(target, cwd ?? this.prefCwd(key), agent);
-    if (over?.model) this.store.update(rec, { model: over.model });
-    if (over?.effort) this.store.update(rec, { effort: over.effort });
+    // chat features: /model, /effort of this conversation, then the bot's defaultModel / defaultEffort
+    const pref = this.store.prefs(key);
+    const def = this.chat?.sessionDefaults?.(target);
+    const model = over?.model ?? pref.model ?? def?.model;
+    const effort = over?.effort ?? pref.effort ?? def?.effort;
+    if (model) this.store.update(rec, { model });
+    if (effort) this.store.update(rec, { effort });
     log(`session ${rec.id.slice(0, 8)} created for ${key} (${rec.agent}, ${rec.cwd})`);
     audit('session.create', { session: rec.id, chatId: target.chatId, threadId: target.threadId ?? 0, agent: rec.agent, cwd: rec.cwd });
     return rec;
   }
 
   private prefCwd(key: string): string {
-    return this.store.prefs(key).cwd ?? this.botDefaults(botOfKey(key)).defaultCwd ?? this.cfg.defaultCwd;
+    return this.store.prefs(key).cwd ?? this.chat?.cwd?.(targetOfKey(key)) ?? this.botDefaults(botOfKey(key)).defaultCwd ?? this.cfg.defaultCwd;
   }
 
   private prefAgent(key: string): string {
@@ -1818,6 +1834,11 @@ export class Manager {
     const shotShown = this.display.isLive(live.rec);
     await this.display.turnEnd(live.rec).catch((e) => warn('final screenshot', e?.message));
     if (reply?.running) await reply.finish(state, note, { repost: shotShown && !reply.native() });
+    try {
+      this.chat?.onTurnEnd?.(live.rec, state, note);
+    } catch (e: any) {
+      warn('chat turn end', e?.message);
+    }
     void this.afterTurn(live).catch((e) => warn('after turn', e?.message));
   }
 
@@ -1870,13 +1891,13 @@ export class Manager {
       extraArgs: claudeFork ? [...baseArgs, '--fork-session'] : baseArgs,
       resumeId: rec.cliSessionId ?? (claudeFork ? fork : undefined),
       forkFrom: claudeFork ? undefined : fork,
-      systemPrompt: this.sendMode.systemPrompt(SYSTEM_PROMPT),
+      systemPrompt: [this.sendMode.systemPrompt(SYSTEM_PROMPT), this.chat?.systemExtra?.(rec)].filter(Boolean).join('\n\n'),
       env,
       sessionName: tmuxName(rec),
       hookCommand: `${shq(process.execPath)} ${shq(path.join(this.binDir, '..', 'dist', 'cli.js'))} hook`,
       transcriptPath: rec.transcriptPath,
       resumeOffset: this.live.get(rec.id)?.resumeOffset,
-      sandbox: this.cfg.agents[rec.agent]?.sandbox,
+      sandbox: this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined),
       // Claude tmux: PermissionRequest hook -> Telegram buttons (agent option "permissionHook": false turns it off).
       permissionHook: (this.cfg.agents[rec.agent]?.options as any)?.permissionHook !== false,
     };
@@ -2056,6 +2077,86 @@ export class Manager {
     }
   }
 
+  // ---------------------------------------------------------------- chat features (package B, src/chatcmd/)
+
+  private chat?: ChatManagerHooks;
+
+  setChatHooks(h: ChatManagerHooks): void {
+    this.chat = h;
+  }
+
+  /** Active session of a conversation. */
+  sessionOf(target: Target): SessionRec | undefined {
+    return this.store.activeFor(keyOf(target));
+  }
+
+  /** Is a turn running in this session? */
+  isBusy(sessionId: string): boolean {
+    return !!this.live.get(sessionId)?.busy;
+  }
+
+  /** Last user / CLI activity of a session (ms epoch; its creation time when never live). */
+  lastActivity(sessionId: string): number {
+    const l = this.live.get(sessionId);
+    return l?.lastActive ?? this.store.get(sessionId)?.updatedAt ?? 0;
+  }
+
+  /** Is the CLI process of this session running? */
+  isRunning(sessionId: string): boolean {
+    return !!this.live.get(sessionId)?.runner?.alive();
+  }
+
+  /** Driver of a session's agent. */
+  driverOf(rec: SessionRec): string | undefined {
+    return this.cfg.agents[rec.agent]?.driver;
+  }
+
+  /** Terminal keys into a tmux-backed session (control row, /keys). */
+  async sendKeys(sessionId: string, keys: string[]): Promise<boolean> {
+    const live = this.live.get(sessionId);
+    if (!live?.runner?.sendKeys) return false;
+    await live.runner.sendKeys(...keys);
+    this.display.poke(live.rec);
+    return true;
+  }
+
+  /** Type a line into the CLI as-is (its own slash commands: /model, /compact, /rewind, /btw). Starts the process when needed. */
+  async sendRaw(sessionId: string, text: string): Promise<void> {
+    const rec = this.store.get(sessionId);
+    if (!rec || rec.status !== 'active') throw new UserError('這個會話已關閉');
+    const live = this.liveOf(rec);
+    const runner = await this.ensureRunner(live);
+    live.lastActive = Date.now();
+    await runner.send(text);
+  }
+
+  /** Last lines of a tmux-backed session's screen. */
+  async capture(sessionId: string, lines = 40): Promise<string> {
+    return (await this.live.get(sessionId)?.runner?.capture?.(lines).catch(() => '')) || '';
+  }
+
+  /** Change model / effort of a session (persisted); `restart` relaunches the CLI with them (resuming its context). */
+  async setModel(rec: SessionRec, p: { model?: string | null; effort?: string | null; pinned?: boolean }, restart: boolean): Promise<string | undefined> {
+    const patch: Partial<SessionRec> = {};
+    if (p.model !== undefined) patch.model = p.model ?? undefined;
+    if (p.effort !== undefined) patch.effort = p.effort ?? undefined;
+    if (p.pinned !== undefined) patch.modelPinned = p.pinned || undefined;
+    this.store.update(rec, patch);
+    if (!restart) return undefined;
+    const live = this.live.get(rec.id);
+    if (!live?.runner && !(isTmuxAgent(this.cfg.agents[rec.agent]) && tmuxHasSession(tmuxName(rec)))) return undefined; // next launch picks it up
+    return this.restart(rec.target);
+  }
+
+  /** Re-key an active session to another conversation (/relay): same process, replies go there from now on. */
+  relaySession(rec: SessionRec, to: Target): void {
+    const old = this.store.activeFor(keyOf(to));
+    if (old && old.id !== rec.id) throw new UserError('目標那裡已經有進行中的會話，先 /close 再轉過去。');
+    this.store.rebind(rec, to);
+    this.sendMode.forget(rec.id);
+    audit('session.relay', { session: rec.id, chatId: to.chatId, threadId: to.threadId ?? 0 });
+  }
+
   private status(target: Target): string {
     const rec = this.store.activeFor(keyOf(target));
     if (!rec) return `這裡還沒有會話。\n下一則訊息會用 <code>${escapeHtml(this.prefAgent(keyOf(target)))}</code>，在 <code>${escapeHtml(this.prefCwd(keyOf(target)))}</code> 開新會話。`;
@@ -2196,7 +2297,7 @@ function tmuxAttach(rec: SessionRec): string {
   return `tmux -L ${TMUX_SOCKET} attach -t ${tmuxName(rec)}`;
 }
 
-function isClaudeDriver(d: string | undefined): boolean {
+export function isClaudeDriver(d: string | undefined): boolean {
   return d === 'claude-tmux' || d === 'claude-stream';
 }
 
@@ -2286,5 +2387,19 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 /g [名稱] 一個需求一個專屬空間（新話題或真群組；--start 直接開工、--agents、--dir、--branch）
 /t [標題]、/tw [標題] 在這個 Forum 群組開新話題（/tw 先建 git worktree）
 /reply-mode chat|topic|group 私聊裡每則新訊息怎麼開會話
+
+<b>權限與群組</b>
+/grant [則數]（整群，或回覆某人／@某人）授權別人對話；/revoke 收回
+/mention-mode always|topic|never|ambient 群組要不要 @ 我
+/oncall bind &lt;目錄&gt;|unbind|status 值班群：人人可問、固定目錄
+/serial on|off 群組序列處理；/autoclose &lt;分鐘&gt;|off 閒置自動關會話
+<b>模型與工作區</b>
+/model、/effort 按鈕切換模型／思考強度；/modelpin &lt;模型&gt; [強度] 固定；/models 管理者設 bot 預設
+/repo 選倉庫開新會話（/repo wt 先建 worktree）
+/role 角色（人設）：set、set-mode、team、cap、profile
+<b>終端與會話</b>
+/keys 終端按鍵面板；/rewind、/btw（Claude tmux）；/idlecompact on|off|分鐘
+/relay 把你的會話轉到這裡；/quote 引用其他話題當素材
+/card pin on|off 置頂狀態卡；/project enable 專案模式；/assistant 助理模式；/dismiss 關閉會話並離開群組
 
 直接傳文字、圖片或檔案就會交給 CLI。`;
