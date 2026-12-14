@@ -14,7 +14,7 @@ before(async () => {
   fs.mkdirSync(path.join(e.work, 'proj-a'), { recursive: true });
   fs.mkdirSync(path.join(e.work, 'proj-b'), { recursive: true });
   e.tg.forumChats.add(G);
-  await e.start({ config: { budgets: { chatDaily: { usd: 5 } } } });
+  await e.start({ config: { budgets: { chatDaily: { usd: 5 } }, steward: { enabled: true, chatId: OWNER, owners: [OWNER] } } });
 });
 after(() => e.close());
 
@@ -117,4 +117,28 @@ test('misc: /adopt (nothing to adopt in an empty home), /detach, /tts, /skills, 
   const before = e.lastId(OWNER);
   e.say('/keys');
   await e.waitMsg(/./, { after: before });
+});
+
+test('/decisions: the agent asks with `tgmux decide ask`, the card reaches the steward chat, the owner picks, the answer returns to the session', async () => {
+  assert.ok(e.tg.calls.some((x) => x.method === 'setMyCommands' && JSON.stringify(x.body).includes('"decisions"')), '/decisions in the menu');
+  await e.cmd('/decisions', /沒有待拍板的決策/);
+  const after = e.lastId(FRIEND);
+  e.say('sh "$TG" decide ask "要部署嗎" --option "A=現在部署" --option "B=明天再說" --recommend A', { from: FRIEND, chat: FRIEND });
+  const card = await e.waitMsg(/待你拍板[\s\S]*要部署嗎/, { chat: OWNER, timeout: 30000, where: (m) => m.buttons.flat().some((b) => /A\. 現在部署/.test(b.text)) });
+  const list = await e.cmd('/decisions', /待拍板（1）/);
+  assert.match(list.text, /要部署嗎/);
+  assert.match((await e.press(card, /A\. 現在部署/)) ?? '', /已選 A/);
+  // the answer comes back to the asking session as a new message (a new turn there)
+  await waitFor(() => e.fakeLines().some((l) => /^msg 請依照這個決定繼續/.test(l)), 30000);
+  await e.waitMsg(/🟢 完成[\s\S]*ok: 請依照這個決定繼續/, { chat: FRIEND, after, timeout: 30000 });
+  await e.cmd('/decisions', /沒有待拍板的決策/);
+});
+
+test('tgmux plugin: list / service status from the host (host credential), refused without it', async () => {
+  const { callIpc } = await import('../src/ipc.ts');
+  const l = e.cli(['plugin', 'list']);
+  assert.equal(l.code, 0, l.err);
+  const st = e.cli(['plugin', 'service', 'status']);
+  assert.equal(st.code, 0, st.err);
+  await assert.rejects(callIpc(e.sock, { op: 'plugin', action: 'status' } as any), /host credential/);
 });

@@ -16,6 +16,11 @@ before(async () => {
     path.join(e.home, 'workflows', 'review.json'),
     JSON.stringify({ description: '兩步', steps: [{ id: 'a', prompt: 'echo step-a-{{input}}' }, { id: 'b', send: '結果：{{steps.a.output}}' }] }),
   );
+  // workflow2 DAG: an agent node, a human gate on the send node, and a branch the gate's rejection skips
+  fs.writeFileSync(
+    path.join(e.home, 'workflows', 'ship.json'),
+    JSON.stringify({ description: '有關卡', nodes: [{ id: 'build', prompt: 'echo built-{{input}}' }, { id: 'announce', depends: ['build'], send: '已上線：{{nodes.build.output}}', gate: true }] }),
+  );
   await e.start({ extraBots: { helper: ['222222:BBBB', 'helperbot'] } });
 });
 after(() => e.close());
@@ -70,6 +75,26 @@ test('/workflow: list, run (prompt step answered with tgmux send → next step),
   assert.ok(status);
   const runs = await e.cmd('/workflow runs', /review/);
   assert.match(runs.text, /完成/);
+});
+
+test('/workflow (DAG): approval gate → ✅ runs the gated node; ❌ on a second run skips it', async () => {
+  await sleep(4000);
+  let after = e.lastId();
+  e.say('/workflow run ship v1');
+  const card = await e.waitMsg(/announce/, { after, timeout: 40000, where: (m) => m.buttons.flat().some((b) => /✅/.test(b.text)) });
+  assert.ok(e.fakeLines().includes('msg echo built-v1'), 'the agent node ran before the gate');
+  await e.press(card, /✅/);
+  await e.waitMsg(/^已上線：built-v1/, { after, timeout: 30000 });
+  await sleep(4000);
+  after = e.lastId();
+  e.say('/workflow run ship v2');
+  const card2 = await e.waitMsg(/announce/, { after, timeout: 40000, where: (m) => m.buttons.flat().some((b) => /❌/.test(b.text)) });
+  await e.press(card2, /❌/);
+  await e.waitMsg(/需要核准[\s\S]*已由 使用者 100 拒絕/, { after, timeout: 15000 });
+  await e.waitMsg(/Workflow <b>ship<\/b>[\s\S]*🚫 <code>announce<\/code>/, { after, timeout: 30000 });
+  assert.ok(!e.visible().some((m) => m.id > after && /^已上線：built-v2/.test(m.text)), 'rejected node never sends');
+  const runs = await e.cmd('/workflow runs', /ship/);
+  assert.ok(runs);
 });
 
 test('/introduce, /bots, /context-sharing in a group with two bots', async () => {

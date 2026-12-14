@@ -375,10 +375,10 @@ export class FakeTelegram {
   }
 
   /** Wait until a visible message matches; returns it. Messages up to `after` (an id) are ignored. */
-  waitMsg(bot: FakeBot, re: RegExp, o: { chat?: number; thread?: number; after?: number; timeout?: number; kind?: Msg['kind'] } = {}): Promise<Msg> {
+  waitMsg(bot: FakeBot, re: RegExp, o: { chat?: number; thread?: number; after?: number; timeout?: number; kind?: Msg['kind']; where?: (m: Msg) => boolean } = {}): Promise<Msg> {
     const chat = o.chat ?? OWNER;
     return waitFor(
-      () => this.visible(bot, chat, o.thread).find((m) => m.id > (o.after ?? 0) && (!o.kind || m.kind === o.kind) && re.test(m.text)),
+      () => this.visible(bot, chat, o.thread).find((m) => m.id > (o.after ?? 0) && (!o.kind || m.kind === o.kind) && re.test(m.text) && (!o.where || o.where(m))),
       o.timeout ?? 20000,
       `message ${re} in chat ${chat}${o.thread ? ` topic ${o.thread}` : ''}; visible:\n${this.visible(bot, chat, o.thread)
         .map((m) => `  #${m.id} [${m.kind}${m.threadId ? ` t${m.threadId}` : ''}] ${m.text.slice(0, 160).replace(/\n/g, ' ⏎ ')}`)

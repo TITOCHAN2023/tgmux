@@ -189,3 +189,26 @@ prompts, outputs, results, parameters, inputs and errors read `（僅管理者�
 - `POST /validate` `{ def, name? }` → `{ ok, def, summary }`
 - `GET /library/:name` → `{ name, raw, def?, summary?, error? }`; `POST /library/:name` `{ def, overwrite? }`; `POST /library/:name/clone` `{ to }`; `POST /library/:name/delete`
 - `POST /drafts/:id/{start|save|cancel}` `{ name?, overwrite? }`
+
+### Plugins (插件) `/api/plugins`
+
+Registered by `src/plugins/wiring.ts`. Admin; install and remove need owner.
+
+- `GET ''` → `{ plugins: [{ id, packageName, version, source, linked?, installedAt, enabled, bots[], displayName?, description?, broken, capabilities[], skills[{ name, description? }], mcp?: { transport }, commands[{ name, description }], dependencies[], service?: { state, pid?, restarts, lastExit?, mode, port? } }], bots[] }`
+- `POST /install` `{ source, link? }` → plugin
+- `POST /:id/enable` `{ enabled, bot? }` → plugin
+- `POST /:id/service` `{ action: 'start'|'stop'|'restart' }` → status
+- `GET /:id/logs` → `{ out: string[], err: string[] }`
+- `POST /:id/remove` → `{ ok }`
+
+### Model proxy (模型代理) `/api/model-proxy`
+
+- `GET ''` (admin) → `{ port, running, requests, errors, fallbacks, upstreams[{ name, protocol, baseUrl, key: boolean }], routes[], recent[{ at, session, protocol, path, model?, upstream?, tried[], status, ms, tokens?, error? }] }`
+
+### Decisions (決策看板) `/api/decisions`
+
+Registered by `src/decide/service.ts`.
+
+- `GET ?state=pending|answered|cancelled` (viewer) → `{ decisions: [{ id, sessionId, bot, target, sessionTitle?, agent?, question, options[{ key, label }], recommend?, reason?, context?, state, createdAt, updatedAt, answer?: { choice?, text?, by?, byName?, via, at }, delivery?: { ok, at, error? }, activeSession }], steward: { bot, chatId: number|null } | null }`
+- `POST /:id/answer` `{ choice?, text? }` (owner, or a dashboard user whose id is a decision owner) → decision
+- `POST /:id/cancel`, `POST /:id/redeliver` (admin) → decision
