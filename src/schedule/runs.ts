@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { warn } from '../log.js';
+import { t } from '../i18n/index.js';
 import { readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
 
 /**
@@ -65,7 +66,7 @@ export class RunLog {
       for (const r of list) {
         if (r.status === 'running') {
           r.status = 'interrupted';
-          r.reason = r.reason ?? 'daemon 重啟，未等到回合結束';
+          r.reason = r.reason ?? t('automation.schedule.runs.interruptedByRestart');
           dirty = true;
         }
       }

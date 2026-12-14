@@ -2,16 +2,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { paths } from '../config.js';
+import { t } from '../i18n/index.js';
 import { callIpc } from '../ipc.js';
 import { sessionAuthFromEnv } from '../turn-cred.js';
-import { parseWhiteboardArgs, printWhiteboard, runWhiteboard, WHITEBOARD_USAGE } from '../whiteboard/cli.js';
+import { parseWhiteboardArgs, printWhiteboard, runWhiteboard, whiteboardUsage } from '../whiteboard/cli.js';
 import { WhiteboardError, WhiteboardStore } from '../whiteboard/store.js';
 
 const readStdin = () => (process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8'));
 
 export async function whiteboardCmd(args: string[]): Promise<number> {
   if (args.includes('--help') || args.includes('-h')) {
-    console.log(WHITEBOARD_USAGE);
+    console.log(whiteboardUsage());
     return 0;
   }
   let req;
@@ -33,14 +34,9 @@ export async function whiteboardCmd(args: string[]): Promise<number> {
   }
 }
 
-const PROJECT_USAGE = `用法（在 tgmux 會話裡）：
-  tgmux project init --title <名稱> --goal <目標> [--phase <階段>] [--focus <當前推進>]
-  tgmux project update [--phase ..] [--focus ..] [--progress 0-100] [--remaining 'a；b'] [--blocker ..] [--clear-blockers] [--milestone ..] [--next-milestone ..]
-  tgmux project status [--json]
-  tgmux project close [--milestone <成果>]
-  tgmux project resume [--phase ..] [--focus ..]
-  tgmux dispatch <bot> --title <標題> <任務說明>     派子任務給另一個 bot（開新話題、登記到進度卡）
-  tgmux report <結果摘要> [--status completed|blocked|failed|in_progress]   子任務回報`;
+function projectUsage(): string {
+  return t('chat.cli.projectUsage');
+}
 
 function flags(args: string[], names: Record<string, string>, bools: string[] = []): { o: Record<string, any>; free: string[] } {
   const o: Record<string, any> = {};
@@ -51,7 +47,7 @@ function flags(args: string[], names: Record<string, string>, bools: string[] = 
     if (bools.includes(k)) o[names[k] ?? k] = true;
     else if (k && names[k] !== undefined) {
       const v = args[++i];
-      if (v === undefined) throw new Error(`${a} 需要一個值`);
+      if (v === undefined) throw new Error(t('chat.cli.needsValue', { flag: a }));
       o[names[k]] = v;
     } else free.push(a);
   }
@@ -62,14 +58,14 @@ const UPDATE_FLAGS = { title: 'title', goal: 'goal', phase: 'phase', focus: 'foc
 
 async function ipc(req: Record<string, unknown>): Promise<any> {
   const auth = sessionAuthFromEnv(paths.run);
-  if (!auth) throw new Error('這個指令只能在 tgmux 會話裡使用（TGMUX_SESSION 沒有設定）');
+  if (!auth) throw new Error(t('chat.cli.sessionOnly'));
   return callIpc(paths.sock, { ...req, ...auth } as any, 60_000);
 }
 
 export async function projectCmd(args: string[]): Promise<number> {
   const [action = 'status', ...rest] = args;
   if (action === '--help' || action === '-h' || action === 'help') {
-    console.log(PROJECT_USAGE);
+    console.log(projectUsage());
     return 0;
   }
   try {
@@ -79,12 +75,23 @@ export async function projectCmd(args: string[]): Promise<number> {
     if (o.json || action !== 'status') console.log(JSON.stringify(o.json ? r : { ok: true, title: r.project?.title, status: r.project?.status }, null, o.json ? 1 : 0));
     else {
       const p = r.project;
-      console.log(`${p.title}（${p.status === 'closed' ? '已完成' : '進行中'}）\n目標：${p.goal}\n階段：${p.phase}${p.progress !== undefined ? ` ${p.progress}%` : ''}\n當前：${p.focus}\n阻塞：${p.blockers.join('；') || '無'}\n子任務：\n${p.tasks.map((t: any) => `  - [${t.status}] ${t.title} (${t.bot})${t.note ? `：${t.note}` : ''}`).join('\n') || '  （無）'}`);
+      console.log(
+        t('chat.cli.projectStatus', {
+          title: p.title,
+          state: p.status === 'closed' ? t('chat.cli.closed') : t('chat.cli.active'),
+          goal: p.goal,
+          phase: p.phase,
+          progress: p.progress !== undefined ? ` ${p.progress}%` : '',
+          focus: p.focus,
+          blockers: p.blockers.join(t('chat.cli.sep')) || t('chat.cli.none'),
+          tasks: p.tasks.map((x: any) => `  - [${x.status}] ${x.title} (${x.bot})${x.note ? t('chat.cli.taskNote', { note: x.note }) : ''}`).join('\n') || t('chat.cli.noTasks'),
+        }),
+      );
     }
     return 0;
   } catch (e: any) {
     console.error(e?.message || e);
-    console.error(PROJECT_USAGE);
+    console.error(projectUsage());
     return 1;
   }
 }
@@ -95,9 +102,9 @@ export async function dispatchCmd(args: string[]): Promise<number> {
     const [bot, ...words] = free;
     let task = words.join(' ');
     if (!task.trim()) task = readStdin();
-    if (!bot || !o.title || !task.trim()) throw new Error(PROJECT_USAGE);
+    if (!bot || !o.title || !task.trim()) throw new Error(projectUsage());
     const r = await ipc({ op: 'dispatch', bot, title: o.title, task });
-    console.log(`已派給 ${r.bot}${r.threadId ? `（話題 ${r.threadId}）` : ''}`);
+    console.log(t('chat.cli.dispatched', { bot: r.bot, topic: r.threadId ? t('chat.cli.topic', { id: r.threadId }) : '' }));
     return 0;
   } catch (e: any) {
     console.error(e?.message || e);
@@ -111,7 +118,7 @@ export async function reportCmd(args: string[]): Promise<number> {
     let text = free.join(' ');
     if (!text.trim()) text = readStdin();
     const r = await ipc({ op: 'report', text, ...(o.status ? { status: o.status } : {}) });
-    console.log(r.delivered ? '已回報（進度卡已更新，並交回派工方）' : '已記錄');
+    console.log(r.delivered ? t('chat.cli.reported') : t('chat.cli.recorded'));
     return 0;
   } catch (e: any) {
     console.error(e?.message || e);

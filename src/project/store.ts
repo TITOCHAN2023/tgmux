@@ -6,10 +6,28 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { currentLocale, t } from '../i18n/index.js';
 import { escapeHtml } from '../render.js';
 
 export type TaskStatus = 'pending' | 'in_progress' | 'blocked' | 'completed' | 'failed';
-export const TASK_STATUS: Record<TaskStatus, string> = { pending: '未開始', in_progress: '進行中', blocked: '阻塞', completed: '已完成', failed: '失敗' };
+/** Status labels, in the caller's locale (getters: evaluated at use). */
+export const TASK_STATUS: Record<TaskStatus, string> = {
+  get pending() {
+    return t('chat.project.status.pending');
+  },
+  get in_progress() {
+    return t('chat.project.status.in_progress');
+  },
+  get blocked() {
+    return t('chat.project.status.blocked');
+  },
+  get completed() {
+    return t('chat.project.status.completed');
+  },
+  get failed() {
+    return t('chat.project.status.failed');
+  },
+};
 const STATUS_ICON: Record<TaskStatus, string> = { pending: '⚪', in_progress: '🔵', blocked: '🔴', completed: '✅', failed: '❌' };
 
 export interface ProjectTask {
@@ -80,15 +98,15 @@ export class ProjectStore {
   }
 
   init(chatId: number, o: { title: string; goal: string; phase?: string; focus?: string; controller: { bot: string; threadId?: number } }): Project {
-    if (this.get(chatId)) throw new Error('這個聊天已經有專案了；要繼續請用 tgmux project update 或 resume');
-    if (!o.title.trim() || !o.goal.trim()) throw new Error('--title 和 --goal 必填');
+    if (this.get(chatId)) throw new Error(t('chat.project.exists'));
+    if (!o.title.trim() || !o.goal.trim()) throw new Error(t('chat.project.required'));
     const now = Date.now();
     const p: Project = {
       chatId,
       title: o.title.trim().slice(0, 80),
       goal: o.goal.trim().slice(0, 500),
-      phase: o.phase?.trim() || '規劃',
-      focus: o.focus?.trim() || '拆解並派發首批子任務',
+      phase: o.phase?.trim() || t('chat.project.defaultPhase'),
+      focus: o.focus?.trim() || t('chat.project.defaultFocus'),
       remaining: [],
       blockers: [],
       milestones: [],
@@ -107,7 +125,7 @@ export class ProjectStore {
     if (u.phase !== undefined) p.phase = u.phase.slice(0, 60);
     if (u.focus !== undefined) p.focus = u.focus.slice(0, 200);
     if (u.progress !== undefined) {
-      if (!Number.isInteger(u.progress) || u.progress < 0 || u.progress > 100) throw new Error('--progress 要是 0-100 的整數');
+      if (!Number.isInteger(u.progress) || u.progress < 0 || u.progress > 100) throw new Error(t('chat.project.progressRange'));
       p.progress = u.progress;
     }
     if (u.remaining !== undefined) p.remaining = u.remaining.split(/[；;·\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 20);
@@ -122,7 +140,7 @@ export class ProjectStore {
   close(p: Project, milestone?: string): Project {
     p.status = 'closed';
     p.progress = 100;
-    p.phase = '已完成';
+    p.phase = t('chat.project.closedPhase');
     p.blockers = [];
     p.remaining = [];
     if (milestone) p.milestones = [...p.milestones, { text: milestone, at: Date.now() }].slice(-20);
@@ -165,42 +183,47 @@ function topicLink(chatId: number, threadId?: number): string | undefined {
 /** The card (HTML). */
 export function renderProject(p: Project): string {
   const done = p.status === 'closed';
-  const by = (s: TaskStatus) => p.tasks.filter((t) => t.status === s).length;
-  const summary = [by('blocked') && `${by('blocked')} 項阻塞`, by('in_progress') && `${by('in_progress')} 項進行中`, by('pending') && `${by('pending')} 項未開始`, by('completed') && `${by('completed')} 項已完成`, by('failed') && `${by('failed')} 項失敗`].filter(Boolean).join(' · ');
+  const by = (s: TaskStatus) => p.tasks.filter((x) => x.status === s).length;
+  const summary = (['blocked', 'in_progress', 'pending', 'completed', 'failed'] as const)
+    .filter((s) => by(s))
+    .map((s) => t(`chat.project.sum.${s}`, { n: by(s) }))
+    .join(' · ');
   const lines = [
-    `📋 <b>${escapeHtml(p.title)}</b>　${done ? '✅ 已完成' : '🔵 進行中'}`,
-    `<b>目標</b>：${escapeHtml(p.goal)}`,
-    `<b>階段</b>：${escapeHtml(p.phase)}${p.progress !== undefined ? `（${p.progress}%）` : ''}`,
-    `<b>當前推進</b>：${escapeHtml(p.focus)}`,
+    t('chat.project.card.title', { title: escapeHtml(p.title), state: done ? t('chat.project.card.done') : t('chat.project.card.active') }),
+    t('chat.project.card.goal', { goal: escapeHtml(p.goal) }),
+    t('chat.project.card.phase', { phase: escapeHtml(p.phase), progress: p.progress !== undefined ? t('chat.project.card.progress', { n: p.progress }) : '' }),
+    t('chat.project.card.focus', { focus: escapeHtml(p.focus) }),
   ];
-  if (summary) lines.push(`<b>推進概況</b>：${summary}`);
-  if (p.blockers.length) lines.push('', '<b>待決策／阻塞</b>', ...p.blockers.map((b, i) => `${i + 1}. ${escapeHtml(b)}`));
+  if (summary) lines.push(t('chat.project.card.summary', { summary }));
+  if (p.blockers.length) lines.push('', t('chat.project.card.blockers'), ...p.blockers.map((b, i) => `${i + 1}. ${escapeHtml(b)}`));
   const order: TaskStatus[] = ['blocked', 'in_progress', 'pending', 'failed', 'completed'];
   const tasks = [...p.tasks].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
   if (tasks.length) {
-    lines.push('', '<b>子任務</b>');
-    for (const t of tasks.slice(0, 20)) {
-      const link = topicLink(p.chatId, t.threadId);
-      const name = link ? `<a href="${escapeHtml(link)}">${escapeHtml(t.title)}</a>` : escapeHtml(t.title);
-      lines.push(`${STATUS_ICON[t.status]} ${name} · ${escapeHtml(t.bot)} · ${TASK_STATUS[t.status]}${t.note ? `\n   <i>${escapeHtml(t.note.replace(/\s+/g, ' ').slice(0, 120))}</i>` : ''}`);
+    lines.push('', t('chat.project.card.tasks'));
+    for (const task of tasks.slice(0, 20)) {
+      const link = topicLink(p.chatId, task.threadId);
+      const name = link ? `<a href="${escapeHtml(link)}">${escapeHtml(task.title)}</a>` : escapeHtml(task.title);
+      lines.push(`${STATUS_ICON[task.status]} ${name} · ${escapeHtml(task.bot)} · ${TASK_STATUS[task.status]}${task.note ? `\n   <i>${escapeHtml(task.note.replace(/\s+/g, ' ').slice(0, 120))}</i>` : ''}`);
     }
-    if (tasks.length > 20) lines.push(`<i>另有 ${tasks.length - 20} 項</i>`);
+    if (tasks.length > 20) lines.push(t('chat.project.card.moreTasks', { n: tasks.length - 20 }));
   }
-  if (p.remaining.length) lines.push('', '<b>待辦計劃</b>', ...p.remaining.slice(0, 5).map((r) => `• ${escapeHtml(r)}`));
+  if (p.remaining.length) lines.push('', t('chat.project.card.remaining'), ...p.remaining.slice(0, 5).map((r) => `• ${escapeHtml(r)}`));
   const ms = p.milestones.slice(-3);
   if (ms.length || p.nextMilestone) {
-    lines.push('', '<b>最近里程碑</b>');
+    lines.push('', t('chat.project.card.milestones'));
     for (const m of ms) lines.push(`• ${escapeHtml(m.text)}`);
-    if (p.nextMilestone) lines.push(`➡️ 下一節點：${escapeHtml(p.nextMilestone)}`);
+    if (p.nextMilestone) lines.push(t('chat.project.card.next', { text: escapeHtml(p.nextMilestone) }));
   }
-  lines.push('', `<i>更新於 ${new Date(p.updatedAt).toLocaleString('zh-TW', { hour12: false })}</i>`);
+  lines.push('', t('chat.project.card.updated', { time: new Date(p.updatedAt).toLocaleString(currentLocale() === 'en' ? 'en-US' : 'zh-TW', { hour12: false }) }));
   return lines.join('\n');
 }
 
-/** Orchestrator protocol for the controller bot of a project-mode chat (envelope block). */
-export const PROJECT_PROTOCOL = `<tgmux_project>你是本群的專案主控。每輪：先 tgmux project status 讀狀態；有變化就 tgmux project update（--phase/--focus/--remaining/--blocker/--clear-blockers/--milestone/--next-milestone/--progress）；沒有專案時，使用者要啟動專案就 tgmux project init --title <名> --goal <目標>。把工作拆成子任務交給其他 bot：tgmux dispatch <bot> --title <具體標題，最多 24 字> '<任務說明>'（每個子任務開一個話題，自動登記到進度卡）；子任務 bot 會用 tgmux report 回報，回報會送到你這裡。完成時 tgmux project close --milestone <成果>。向使用者匯報前先核對進度卡。</tgmux_project>`;
+/** Orchestrator protocol for the controller bot of a project-mode chat (envelope block), in the chat's locale. */
+export function projectProtocol(): string {
+  return t('chat.project.protocol');
+}
 
 /** Line for a worker that got a dispatched task. */
 export function workerNote(title: string): string {
-  return `完成或受阻時，用 tgmux report '<結果摘要>' --status completed|blocked|failed|in_progress 回報（會同步到專案進度卡並交回派工方）；必要時也可以在這個話題用 tgmux send 告訴使用者。子任務：${title}`;
+  return t('chat.project.workerNote', { title });
 }

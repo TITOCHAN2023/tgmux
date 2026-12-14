@@ -1,7 +1,14 @@
 // 定時任務 + 執行紀錄 (static markup in index.html; logic moved here from the old app.js).
 import { $, api, el, fmtTime, fmtDur, showError, can } from '../core.js';
+import { t } from '../i18n.js';
 
-const SCHED_STATE = { active: '進行中', finished: '已執行完', done: '已完成', expired: '已到期', missed: '已錯過' };
+const SCHED_STATE = () => ({
+  active: t('schedules.state.active'),
+  finished: t('schedules.state.finished'),
+  done: t('schedules.state.done'),
+  expired: t('schedules.state.expired'),
+  missed: t('schedules.state.missed'),
+});
 
 async function scheduleAction(id, what, confirmText) {
   if (confirmText && !confirm(confirmText)) return;
@@ -9,7 +16,7 @@ async function scheduleAction(id, what, confirmText) {
     await api(`/api/schedules/${id}/${what}`, { method: 'POST' });
     showError('');
   } catch (e) {
-    showError(`操作失敗：${e.message}`);
+    showError(t('schedules.actionFailed', { error: e.message }));
   }
   loadSchedules();
 }
@@ -23,37 +30,38 @@ async function loadSchedules() {
   schedules.sort((a, b) => (a.nextRun || Infinity) - (b.nextRun || Infinity));
   for (const s of schedules) {
     const where = `${s.target.bot ? s.target.bot + ' · ' : ''}${s.target.chatId}${s.target.threadId ? ' / ' + s.target.threadId : ''}`;
-    const state = s.state !== 'active' ? SCHED_STATE[s.state] || s.state : s.enabled ? '啟用' : '暫停';
-    const tags = [s.silent ? '靜默' : '', s.untilDone ? '直到完成' : '', s.workdays ? '工作日' : '', s.newTopic ? '新話題' : '', s.precondition ? '前置條件' : '', s.onMessage ? '訊息觸發' : '', s.agent || '', s.model || ''].filter(Boolean).join('、');
+    const state = s.state !== 'active' ? SCHED_STATE()[s.state] || s.state : s.enabled ? t('schedules.state.enabled') : t('schedules.state.paused');
+    const tags = [s.silent ? t('schedules.tag.silent') : '', s.untilDone ? t('schedules.tag.untilDone') : '', s.workdays ? t('schedules.tag.workdays') : '', s.newTopic ? t('schedules.tag.newTopic') : '', s.precondition ? t('schedules.tag.precondition') : '', s.onMessage ? t('schedules.tag.onMessage') : '', s.agent || '', s.model || ''].filter(Boolean).join(t('schedules.listSep'));
     const ops = el('td', { class: 'actions' });
     if (s.state === 'active' && can.admin()) {
-      const run = el('button', { class: 'link', text: '立即執行', onclick: () => scheduleAction(s.id, 'run') });
+      const run = el('button', { class: 'link', text: t('schedules.runNow'), onclick: () => scheduleAction(s.id, 'run') });
       run.disabled = !s.enabled;
       ops.append(
         run,
         s.enabled
-          ? el('button', { class: 'link', text: '暫停', onclick: () => scheduleAction(s.id, 'pause') })
-          : el('button', { class: 'link', text: '恢復', onclick: () => scheduleAction(s.id, 'resume') }),
+          ? el('button', { class: 'link', text: t('schedules.pause'), onclick: () => scheduleAction(s.id, 'pause') })
+          : el('button', { class: 'link', text: t('schedules.resume'), onclick: () => scheduleAction(s.id, 'resume') }),
       );
     }
-    if (s.state === 'active' && can.admin()) ops.append(el('button', { class: 'link', text: '編輯', onclick: () => openForm(s) }));
-    ops.append(el('a', { href: `#runs:${s.id}`, text: '紀錄' }));
-    if (can.admin()) ops.append(el('button', { class: 'link danger', text: '刪除', onclick: () => scheduleAction(s.id, 'remove', `刪除定時任務 ${s.id}？`) }));
-    const ledger = `執行 ${s.ledger.runs} · 失敗 ${s.ledger.failures} · 錯過 ${s.ledger.missed}${s.ledger.skipped ? ` · 跳過 ${s.ledger.skipped}` : ''}`;
+    if (s.state === 'active' && can.admin()) ops.append(el('button', { class: 'link', text: t('common.edit'), onclick: () => openForm(s) }));
+    ops.append(el('a', { href: `#runs:${s.id}`, text: t('schedules.history') }));
+    if (can.admin()) ops.append(el('button', { class: 'link danger', text: t('common.delete'), onclick: () => scheduleAction(s.id, 'remove', t('schedules.deleteConfirm', { id: s.id })) }));
+    const lp = { runs: s.ledger.runs, failures: s.ledger.failures, missed: s.ledger.missed, skipped: s.ledger.skipped };
+    const ledger = s.ledger.skipped ? t('schedules.ledgerSkipped', lp) : t('schedules.ledger', lp);
 
     tb.append(el('tr', {},
       el('td', { class: 'mono', text: s.id }),
       el('td', { class: 'mono', text: s.spec || s.rule, title: s.rule }),
-      el('td', { class: 'path', text: (s.name ? `「${s.name}」 ` : '') + s.prompt, title: s.prompt }),
+      el('td', { class: 'path', text: s.name ? t('schedules.namedPrompt', { name: s.name, prompt: s.prompt }) : s.prompt, title: s.prompt }),
       el('td', { class: 'mono', text: where }),
-      el('td', { text: state + (tags ? `（${tags}）` : ''), title: s.lastError || '' }),
+      el('td', { text: tags ? t('schedules.stateWithTags', { state, tags }) : state, title: s.lastError || '' }),
       el('td', { text: s.nextRun ? fmtTime(s.nextRun) : '—' }),
       el('td', { class: 'muted', text: ledger, title: s.lastError || '' }),
       ops,
     ));
   }
   $('schedules-empty').hidden = schedules.length > 0;
-  $('schedules-meta').textContent = `${schedules.length} 個 · 時區 ${tz}（下次執行以瀏覽器時區顯示）`;
+  $('schedules-meta').textContent = t('schedules.meta', { n: schedules.length, tz });
 }
 
 // ---------------------------------------------------------------- schedule form (create / edit)
@@ -74,9 +82,9 @@ function openForm(s) {
   const f = $('sched-form');
   f.hidden = false;
   f.classList.toggle('editing', !!s);
-  $('sched-form-title').textContent = s ? `編輯定時任務 ${s.id}` : '新增定時任務';
+  $('sched-form-title').textContent = s ? t('schedules.form.editTitle', { id: s.id }) : t('schedules.form.newTitle');
   setOptions($('f-bot'), schedMeta.bots.map((b) => [b, b]), s ? s.target.bot || schedMeta.bots[0] : schedMeta.bots[0]);
-  setOptions($('f-agent'), [['', '跟隨聊天室的設定'], ...schedMeta.agents.map((a) => [a, a])], s?.agent || '');
+  setOptions($('f-agent'), [['', t('schedules.form.agentFollowChat')], ...schedMeta.agents.map((a) => [a, a])], s?.agent || '');
   const set = (id, v) => ($(id).value = v == null ? '' : String(v));
   for (const id of ['f-bot', 'f-chat', 'f-thread']) $(id).disabled = !!s;
   set('f-chat', s?.target.chatId);
@@ -100,9 +108,12 @@ function openForm(s) {
   $('f-workdays').checked = !!s?.workdays;
   $('f-untildone').checked = false;
   const c = schedMeta.calendars;
+  const calNames = c.names.length ? c.names.join(t('schedules.listSep')) : t('schedules.calendars.noneUsable');
   $('f-calendars').textContent = c.exists
-    ? `日曆檔 ${c.file}：${c.names.length ? c.names.join('、') : '沒有可用的日曆'}${c.errors.length ? `（問題：${c.errors.join('；')}）` : ''}`
-    : `沒有日曆檔（${c.file}）：「只在工作日」會只按週一到週五判斷，格式見 tgmux schedule calendars。`;
+    ? c.errors.length
+      ? t('schedules.calendars.fileWithErrors', { file: c.file, names: calNames, errors: c.errors.join(t('schedules.clauseSep')) })
+      : t('schedules.calendars.file', { file: c.file, names: calNames })
+    : t('schedules.calendars.missing', { file: c.file });
   formError('');
   for (const e of f.querySelectorAll('.invalid')) e.classList.remove('invalid');
   schedulePreview();
@@ -131,7 +142,7 @@ function readForm() {
     const raw = v(id);
     if (!raw) return undefined;
     const n = Number(raw);
-    if (!Number.isInteger(n) || n < lo || n > hi) throw [`${label}要是 ${lo} 到 ${hi} 的整數`, id];
+    if (!Number.isInteger(n) || n < lo || n > hi) throw [t('schedules.err.intRange', { label, lo, hi }), id];
     return n;
   };
   const body = {
@@ -152,29 +163,29 @@ function readForm() {
   };
   if (!editing) {
     const chat = Number(v('f-chat'));
-    if (!v('f-chat') || !Number.isSafeInteger(chat) || chat === 0) throw ['聊天 ID 要是整數（群組是負數）', 'f-chat'];
+    if (!v('f-chat') || !Number.isSafeInteger(chat) || chat === 0) throw [t('schedules.err.chatId'), 'f-chat'];
     body.bot = $('f-bot').value;
     body.chatId = chat;
-    body.threadId = int('f-thread', '話題 ID ', 1, Number.MAX_SAFE_INTEGER);
+    body.threadId = int('f-thread', t('schedules.label.threadId'), 1, Number.MAX_SAFE_INTEGER);
     body.untilDone = $('f-untildone').checked;
     body.deadline = v('f-deadline');
   }
-  if (!body.prompt) throw ['內容不能是空的', 'f-prompt'];
-  if (!body.spec && !body.onMessage) throw ['要填時間，或設定訊息觸發', 'f-spec'];
+  if (!body.prompt) throw [t('schedules.err.promptEmpty'), 'f-prompt'];
+  if (!body.spec && !body.onMessage) throw [t('schedules.err.specOrTrigger'), 'f-spec'];
   if (body.onMessage) {
     try {
       new RegExp(body.onMessage, 'i');
     } catch (e) {
-      throw [`訊息觸發不是合法的正規表示式：${e.message}`, 'f-onmsg'];
+      throw [t('schedules.err.badRegex', { error: e.message }), 'f-onmsg'];
     }
-    if (!v('f-creator')) throw ['訊息觸發需要建立者的 Telegram user id', 'f-creator'];
+    if (!v('f-creator')) throw [t('schedules.err.triggerNeedsCreator'), 'f-creator'];
   }
-  if (body.ifTimeout && !body.precondition) throw ['逾時要和前置條件一起用', 'f-iftimeout'];
-  const notify = int('f-notify', '通知次數', 0, 100);
+  if (body.ifTimeout && !body.precondition) throw [t('schedules.err.timeoutNeedsPrecondition'), 'f-iftimeout'];
+  const notify = int('f-notify', t('schedules.label.notifyAfter'), 0, 100);
   if (notify !== undefined) body.notifyAfter = notify;
-  const creator = int('f-creator', '建立者 ', 1, Number.MAX_SAFE_INTEGER);
+  const creator = int('f-creator', t('schedules.label.creator'), 1, Number.MAX_SAFE_INTEGER);
   if (creator !== undefined) body.creatorId = creator;
-  const perHour = int('f-perhour', '每小時上限', 1, 60);
+  const perHour = int('f-perhour', t('schedules.label.maxPerHour'), 1, 60);
   if (perHour !== undefined) body.maxPerHour = perHour;
   return body;
 }
@@ -207,15 +218,15 @@ function schedulePreview() {
     const out = $('f-preview');
     const seq = ++previewSeq;
     if (!spec) {
-      out.textContent = $('f-onmsg').value.trim() ? '只由訊息觸發（沒有定時）' : '';
+      out.textContent = $('f-onmsg').value.trim() ? t('schedules.preview.messageOnly') : '';
       return;
     }
     try {
       const r = await api('/api/schedules/preview', { method: 'POST', body: { spec, workdays: $('f-workdays').checked, calendar: $('f-calendar').value.trim() } });
       if (seq !== previewSeq) return;
       $('f-spec').classList.remove('invalid');
-      const times = r.times.map((t) => `  ${new Date(t).toLocaleString()}`).join('\n');
-      out.textContent = `${r.rule}（任務時區 ${r.tz}，以下以瀏覽器時區顯示）接下來 ${r.times.length} 次：\n${times || '  （沒有）'}${r.skipped ? `\n  已略過 ${r.skipped} 個非工作日` : ''}${r.note ? `\n  ${r.note}` : ''}`;
+      const times = r.times.map((x) => `  ${new Date(x).toLocaleString()}`).join('\n');
+      out.textContent = `${t('schedules.preview.head', { rule: r.rule, tz: r.tz, n: r.times.length })}\n${times || `  ${t('schedules.preview.none')}`}${r.skipped ? `\n  ${t('schedules.preview.skipped', { n: r.skipped })}` : ''}${r.note ? `\n  ${r.note}` : ''}`;
     } catch (e) {
       if (seq !== previewSeq) return;
       $('f-spec').classList.add('invalid');
@@ -226,8 +237,19 @@ function schedulePreview() {
 
 // ---------------------------------------------------------------- run history
 
-const RUN_STATUS = { running: '執行中', ok: '完成', error: '失敗', skipped: '跳過', interrupted: '中斷' };
-const RUN_TRIGGER = { schedule: '排程', catchup: '補跑', manual: '手動', message: '訊息觸發' };
+const RUN_STATUS = () => ({
+  running: t('common.running'),
+  ok: t('schedules.run.status.ok'),
+  error: t('common.failed'),
+  skipped: t('schedules.run.status.skipped'),
+  interrupted: t('schedules.run.status.interrupted'),
+});
+const RUN_TRIGGER = () => ({
+  schedule: t('schedules.run.trigger.schedule'),
+  catchup: t('schedules.run.trigger.catchup'),
+  manual: t('schedules.run.trigger.manual'),
+  message: t('schedules.run.trigger.message'),
+});
 let runsId = '';
 
 
@@ -236,19 +258,21 @@ async function loadRuns() {
   const s = schedById.get(runsId);
   const tb = $('runs');
   tb.replaceChildren();
+  const status = RUN_STATUS();
+  const trigger = RUN_TRIGGER();
   for (const r of runs) {
     tb.append(el('tr', {},
       el('td', { text: fmtTime(r.at) }),
-      el('td', { text: RUN_TRIGGER[r.trigger] || r.trigger }),
-      el('td', {}, el('span', { class: `run ${r.status}`, text: RUN_STATUS[r.status] || r.status })),
+      el('td', { text: trigger[r.trigger] || r.trigger }),
+      el('td', {}, el('span', { class: `run ${r.status}`, text: status[r.status] || r.status })),
       el('td', { text: fmtDur(r.durationMs) }),
       el('td', { class: 'mono', text: r.chatId != null ? `${r.chatId}${r.threadId ? ' / ' + r.threadId : ''}` : '' }),
-      el('td', { class: 'path', text: [r.reason, r.precondition ? `前置條件 exit ${r.precondition.code ?? '—'}${r.precondition.output ? `：${r.precondition.output}` : ''}` : ''].filter(Boolean).join('；') }),
-      el('td', {}, r.link ? el('a', { href: r.link, target: '_blank', rel: 'noopener noreferrer', text: '開啟' }) : document.createTextNode(r.messageId ? `#${r.messageId}` : '')),
+      el('td', { class: 'path', text: [r.reason, r.precondition ? (r.precondition.output ? t('schedules.run.preconditionOutput', { code: r.precondition.code ?? '—', output: r.precondition.output }) : t('schedules.run.precondition', { code: r.precondition.code ?? '—' })) : ''].filter(Boolean).join(t('schedules.clauseSep')) }),
+      el('td', {}, r.link ? el('a', { href: r.link, target: '_blank', rel: 'noopener noreferrer', text: t('schedules.run.open') }) : document.createTextNode(r.messageId ? `#${r.messageId}` : '')),
     ));
   }
   $('runs-empty').hidden = runs.length > 0;
-  $('runs-meta').textContent = `${runsId}${s?.name ? `「${s.name}」` : ''} · 最近 ${runs.length} 筆（最多保留 50 筆）· 任務時區 ${tz}，時間以瀏覽器時區顯示`;
+  $('runs-meta').textContent = s?.name ? t('schedules.runs.metaNamed', { id: runsId, name: s.name, n: runs.length, tz }) : t('schedules.runs.meta', { id: runsId, n: runs.length, tz });
 }
 
 
@@ -266,8 +290,10 @@ function wire() {
 
 export default {
   id: 'schedules',
-  title: '定時任務',
-  group: '協作',
+  get title() {
+    return t('nav.schedules');
+  },
+  group: 'collab',
   role: 'viewer',
   interval: 5000,
   mount: wire,
@@ -278,8 +304,10 @@ export default {
 
 export const runs = {
   id: 'runs',
-  title: '執行紀錄',
-  group: '協作',
+  get title() {
+    return t('nav.runs');
+  },
+  group: 'collab',
   role: 'viewer',
   hidden: true,
   navAs: 'schedules',

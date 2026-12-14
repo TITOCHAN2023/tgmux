@@ -2,15 +2,16 @@
 // open in Telegram, terminals, copy repro command, add to monitor room.
 import { api, el, head, can, act, toast, fmtAgo, fmtTime, where, statusDot, copyText, showError } from '../core.js';
 import { addToRoom } from './monitor-room.js';
+import { t } from '../i18n.js';
 
-const COLUMNS = [
-  ['needs_you', '需要你'],
-  ['running', '執行中'],
-  ['idle', '閒置'],
-  ['closed', '最近關閉'],
+const COLUMNS = () => [
+  ['needs_you', t('sessions.col.needsYou')],
+  ['running', t('common.running')],
+  ['idle', t('sessions.col.idle')],
+  ['closed', t('sessions.col.recentlyClosed')],
 ];
-const ATTENTION = { ask: '等你回答' };
-const CLEAN = [[1, '1 小時'], [24, '24 小時'], [72, '72 小時'], [168, '7 天'], [336, '14 天'], [720, '30 天'], [0, '全部']];
+const ATTENTION = () => ({ ask: t('sessions.attention.ask') });
+const CLEAN = () => [[1, t('sessions.clean.1h')], [24, t('sessions.clean.24h')], [72, t('sessions.clean.72h')], [168, t('sessions.clean.7d')], [336, t('sessions.clean.14d')], [720, t('sessions.clean.30d')], [0, t('common.all')]];
 
 let ui;
 let data = { sessions: [], closed: [], bots: [], agents: [] };
@@ -28,7 +29,7 @@ async function openWritable(id) {
     else location.href = r.path;
   } catch (e) {
     if (w) w.close();
-    showError(`無法取得可寫連結：${e.message}`);
+    showError(t('sessions.writableError', { error: e.message }));
   }
 }
 
@@ -41,29 +42,29 @@ async function post(path, body, ok) {
 function actions(s, compact) {
   const out = [];
   if (s.column === 'closed') {
-    if (can.admin()) out.push(el('button', { class: 'link', text: '恢復', onclick: () => confirm(`恢復會話 ${s.id.slice(0, 8)}？`) && post(`/api/sessions/${s.id}/resume`, undefined, '已恢復') }));
-    if (s.link) out.push(el('a', { href: s.link, target: '_blank', rel: 'noopener', text: '開啟聊天' }));
+    if (can.admin()) out.push(el('button', { class: 'link', text: t('sessions.resume'), onclick: () => confirm(t('sessions.resumeConfirm', { id: s.id.slice(0, 8) })) && post(`/api/sessions/${s.id}/resume`, undefined, t('sessions.resumed')) }));
+    if (s.link) out.push(el('a', { href: s.link, target: '_blank', rel: 'noopener', text: t('common.openChat') }));
     return out;
   }
-  if (s.link) out.push(el('a', { href: s.link, target: '_blank', rel: 'noopener', text: '開啟聊天' }));
+  if (s.link) out.push(el('a', { href: s.link, target: '_blank', rel: 'noopener', text: t('common.openChat') }));
   if (can.admin()) {
     if (s.tmux) {
-      out.push(el('a', { href: `#workbench:${s.id}`, text: '駕駛艙' }));
+      out.push(el('a', { href: `#workbench:${s.id}`, text: t('sessions.cockpit') }));
       if (!compact) {
-        out.push(el('a', { href: `/term/${s.id}`, target: '_blank', rel: 'noopener', text: '唯讀終端' }));
-        out.push(el('button', { class: 'link', text: '可寫終端', onclick: () => openWritable(s.id) }));
+        out.push(el('a', { href: `/term/${s.id}`, target: '_blank', rel: 'noopener', text: t('sessions.termRead') }));
+        out.push(el('button', { class: 'link', text: t('sessions.termWrite'), onclick: () => openWritable(s.id) }));
       }
     }
-    if (s.status === 'busy') out.push(el('button', { class: 'link', text: '中斷', onclick: () => post(`/api/sessions/${s.id}/interrupt`) }));
+    if (s.status === 'busy') out.push(el('button', { class: 'link', text: t('sessions.interrupt'), onclick: () => post(`/api/sessions/${s.id}/interrupt`) }));
     if (!compact) {
-      out.push(el('button', { class: 'link', text: '重啟 CLI', title: '保留上下文重新啟動 CLI（同 /restart）', onclick: () => confirm('重新啟動這個會話的 CLI？') && post(`/api/sessions/${s.id}/restart`, undefined, (r) => r.message || '已重啟') }));
-      out.push(el('button', { class: 'link', text: s.locked ? '解鎖' : '鎖定', title: '鎖定的會話不會被「清理閒置」關閉', onclick: () => post(`/api/sessions/${s.id}/lock`, { locked: !s.locked }) }));
-      out.push(el('button', { class: 'link', text: '複製復現指令', onclick: async () => {
+      out.push(el('button', { class: 'link', text: t('sessions.restart'), title: t('sessions.restartTitle'), onclick: () => confirm(t('sessions.restartConfirm')) && post(`/api/sessions/${s.id}/restart`, undefined, (r) => r.message || t('sessions.restarted')) }));
+      out.push(el('button', { class: 'link', text: s.locked ? t('sessions.unlock') : t('sessions.lock'), title: t('sessions.lockTitle'), onclick: () => post(`/api/sessions/${s.id}/lock`, { locked: !s.locked }) }));
+      out.push(el('button', { class: 'link', text: t('sessions.copyRepro'), onclick: async () => {
         const r = await act(() => api(`/api/sessions/${s.id}/repro`));
         if (r) copyText(r.command);
       } }));
     }
-    out.push(el('button', { class: 'link danger', text: '關閉', onclick: () => confirm(`關閉會話 ${s.id.slice(0, 8)}？CLI 行程會結束，聊天室的下一則訊息會開新會話。`) && post(`/api/sessions/${s.id}/close`) }));
+    out.push(el('button', { class: 'link danger', text: t('common.close'), onclick: () => confirm(t('sessions.closeConfirm', { id: s.id.slice(0, 8) })) && post(`/api/sessions/${s.id}/close`) }));
   }
   return out;
 }
@@ -84,12 +85,12 @@ function card(s) {
   return el('div', { class: `card ${s.column}` },
     el('div', { class: 'card-title' },
       el('span', { class: 'mono small muted', text: s.id.slice(0, 8) }),
-      el('span', { text: s.title || s.lastPrompt || '（未命名）' }),
-      s.locked ? el('span', { class: 'tag', text: '已鎖定' }) : null,
+      el('span', { text: s.title || s.lastPrompt || t('sessions.untitled') }),
+      s.locked ? el('span', { class: 'tag', text: t('sessions.locked') }) : null,
     ),
     el('div', { class: 'muted small' }, `${s.agent} · ${where(s.target)}`),
     el('div', { class: 'small' },
-      s.column === 'closed' ? el('span', { class: 'muted', text: `關閉於 ${fmtTime(s.closedAt)}` }) : statusDot(s.status, s.attention ? ATTENTION[s.attention] || s.attention : undefined),
+      s.column === 'closed' ? el('span', { class: 'muted', text: t('sessions.closedAt', { time: fmtTime(s.closedAt) }) }) : statusDot(s.status, s.attention ? ATTENTION()[s.attention] || s.attention : undefined),
       el('span', { class: 'muted', text: ` · ${fmtAgo(s.updatedAt)}` }),
     ),
     el('div', { class: 'card-actions small' }, ...actions(s, true)),
@@ -99,7 +100,7 @@ function card(s) {
 function renderBoard(rows) {
   ui.body.replaceChildren(
     el('div', { class: 'board' },
-      ...COLUMNS.map(([id, title]) => {
+      ...COLUMNS().map(([id, title]) => {
         const items = rows.filter((s) => s.column === id);
         return el('div', { class: 'col' }, el('div', { class: 'col-head' }, el('span', { text: title }), el('span', { class: 'muted', text: String(items.length) })), ...items.map(card));
       }),
@@ -108,7 +109,7 @@ function renderBoard(rows) {
 }
 
 function renderTable(rows) {
-  const all = el('input', { type: 'checkbox', title: '全選', onchange: (e) => {
+  const all = el('input', { type: 'checkbox', title: t('sessions.selectAll'), onchange: (e) => {
     for (const s of rows) if (s.column !== 'closed') e.target.checked ? selected.add(s.id) : selected.delete(s.id);
     render();
   } });
@@ -116,12 +117,12 @@ function renderTable(rows) {
     ...rows.map((s) =>
       el('tr', { class: s.column === 'closed' ? 'dim' : '' },
         el('td', {}, s.column === 'closed' || !can.admin() ? null : el('input', { type: 'checkbox', checked: selected.has(s.id), onchange: (e) => (e.target.checked ? selected.add(s.id) : selected.delete(s.id), updateBatch()) })),
-        el('td', { class: 'mono' }, s.id.slice(0, 8), s.attach ? el('code', { class: 'attach', text: s.attach, title: '在主機上執行以進入 tmux' }) : null),
-        el('td', {}, s.title || '', s.locked ? el('span', { class: 'tag', text: '已鎖定' }) : null),
+        el('td', { class: 'mono' }, s.id.slice(0, 8), s.attach ? el('code', { class: 'attach', text: s.attach, title: t('sessions.attachTitle') }) : null),
+        el('td', {}, s.title || '', s.locked ? el('span', { class: 'tag', text: t('sessions.locked') }) : null),
         el('td', { text: s.agent }),
         el('td', { class: 'mono', text: where(s.target) }),
         el('td', { class: 'mono path', text: s.cwd }),
-        el('td', {}, s.column === 'closed' ? el('span', { class: 'muted', text: '已關閉' }) : statusDot(s.status, s.attention ? ATTENTION[s.attention] || s.attention : undefined)),
+        el('td', {}, s.column === 'closed' ? el('span', { class: 'muted', text: t('sessions.closed') }) : statusDot(s.status, s.attention ? ATTENTION()[s.attention] || s.attention : undefined)),
         el('td', { text: fmtAgo(s.updatedAt) }),
         el('td', { class: 'actions' }, ...actions(s, false)),
       ),
@@ -129,7 +130,7 @@ function renderTable(rows) {
   );
   ui.body.replaceChildren(
     el('div', { class: 'scroll' },
-      el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, can.admin() ? all : null), ...['會話', '名稱', 'Agent', '聊天 / 話題', '工作目錄', '狀態', '更新', '操作'].map((t) => el('th', { text: t })))), tbody),
+      el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, can.admin() ? all : null), ...[t('common.session'), t('common.name'), 'Agent', t('sessions.th.chat'), t('sessions.th.cwd'), t('common.status'), t('common.update'), t('common.actions')].map((h) => el('th', { text: h })))), tbody),
     ),
   );
 }
@@ -137,7 +138,7 @@ function renderTable(rows) {
 function updateBatch() {
   for (const id of [...selected]) if (!data.sessions.some((s) => s.id === id)) selected.delete(id);
   ui.batch.hidden = !selected.size;
-  ui.batchCount.textContent = `已選 ${selected.size} 個`;
+  ui.batchCount.textContent = t('sessions.selected', { n: selected.size });
 }
 
 function render() {
@@ -147,7 +148,7 @@ function render() {
   for (const b of ui.views.children) b.classList.toggle('on', b.dataset.v === view());
   updateBatch();
   const n = data.sessions.length;
-  ui.h.meta.textContent = `${n} 個進行中 · ${data.sessions.filter((s) => s.column === 'needs_you').length} 個需要你 · 每 5 秒更新`;
+  ui.h.meta.textContent = t('sessions.meta', { n, m: data.sessions.filter((s) => s.column === 'needs_you').length });
 }
 
 async function load() {
@@ -157,61 +158,61 @@ async function load() {
     sel.replaceChildren(el('option', { value: '', text: all }), ...items.map((x) => el('option', { value: x, text: x })));
     sel.value = items.includes(cur) ? cur : '';
   };
-  fill(ui.bot, data.bots, '所有 bot');
-  fill(ui.agent, data.agents, '所有 agent');
+  fill(ui.bot, data.bots, t('sessions.allBots'));
+  fill(ui.agent, data.agents, t('sessions.allAgents'));
   render();
 }
 
 async function cleanup(hours) {
   const dry = await act(() => api('/api/sessions/cleanup', { method: 'POST', body: { hours, dryRun: true } }));
   if (!dry) return;
-  if (!dry.matched) return toast('沒有符合條件的閒置會話（執行中、等你回答和鎖定的會話不會被清理）。');
-  if (!confirm(`關閉 ${dry.matched} 個閒置${hours ? `超過 ${CLEAN.find((c) => c[0] === hours)[1]}` : ''}的會話？\n執行中、等你回答和鎖定的會話不會被清理。`)) return;
-  await post('/api/sessions/cleanup', { hours }, (r) => `已關閉 ${r.closed} 個${r.failed ? `，${r.failed} 個失敗` : ''}`);
+  if (!dry.matched) return toast(t('sessions.clean.none'));
+  if (!confirm(hours ? t('sessions.clean.confirmOver', { n: dry.matched, age: CLEAN().find((c) => c[0] === hours)[1] }) : t('sessions.clean.confirmAll', { n: dry.matched }))) return;
+  await post('/api/sessions/cleanup', { hours }, (r) => (r.failed ? t('sessions.clean.doneFailed', { n: r.closed, failed: r.failed }) : t('sessions.clean.done', { n: r.closed })));
 }
 
 export default {
   id: 'sessions',
-  title: '會話',
-  group: '協作',
+  get title() { return t('nav.sessions'); },
+  group: 'collab',
   role: 'viewer',
   interval: 5000,
   mount(root) {
     const sel = (opts) => el('select', { onchange: render }, ...opts);
     const views = el('span', { class: 'seg' },
-      el('button', { 'data-v': 'board', text: '看板', onclick: () => (localStorage.setItem('tgmux-sessions-view', 'board'), render()) }),
-      el('button', { 'data-v': 'table', text: '表格', onclick: () => (localStorage.setItem('tgmux-sessions-view', 'table'), render()) }),
+      el('button', { 'data-v': 'board', text: t('sessions.view.board'), onclick: () => (localStorage.setItem('tgmux-sessions-view', 'board'), render()) }),
+      el('button', { 'data-v': 'table', text: t('sessions.view.table'), onclick: () => (localStorage.setItem('tgmux-sessions-view', 'table'), render()) }),
     );
     const cleanSel = el('select', { onchange: (e) => {
       const v = e.target.value;
       e.target.value = '';
       if (v !== '') cleanup(Number(v));
-    } }, el('option', { value: '', text: '清理閒置…' }), ...CLEAN.map(([h, t]) => el('option', { value: String(h), text: h ? `閒置超過 ${t}` : '所有閒置會話' })));
+    } }, el('option', { value: '', text: t('sessions.clean.menu') }), ...CLEAN().map(([h, age]) => el('option', { value: String(h), text: h ? t('sessions.clean.over', { age }) : t('sessions.clean.allIdle') })));
     ui = {
       views,
-      q: el('input', { type: 'search', placeholder: '搜尋標題、目錄、ID、聊天', oninput: render }),
+      q: el('input', { type: 'search', placeholder: t('sessions.searchPlaceholder'), oninput: render }),
       bot: sel([]),
       agent: sel([]),
-      status: sel([['', '所有狀態'], ['needs_you', '需要你'], ['busy', '執行中'], ['idle', '閒置'], ['stopped', '未啟動'], ['closed', '已關閉']].map(([v, t]) => el('option', { value: v, text: t }))),
-      chat: el('input', { type: 'search', placeholder: '聊天 ID', size: 14, oninput: render }),
+      status: sel([['', t('sessions.allStatuses')], ['needs_you', t('sessions.col.needsYou')], ['busy', t('common.running')], ['idle', t('sessions.col.idle')], ['stopped', t('sessions.status.stopped')], ['closed', t('sessions.closed')]].map(([v, label]) => el('option', { value: v, text: label }))),
+      chat: el('input', { type: 'search', placeholder: t('sessions.chatId'), size: 14, oninput: render }),
       batchCount: el('span', { class: 'muted' }),
       body: el('div'),
     };
     ui.batch = el('div', { class: 'batch', hidden: true },
       ui.batchCount,
-      el('button', { class: 'link danger', text: '關閉選取', onclick: async () => {
-        if (!confirm(`關閉 ${selected.size} 個會話？`)) return;
-        await post('/api/sessions/batch-close', { ids: [...selected] }, (r) => `已關閉 ${r.results.filter((x) => x.ok).length} 個`);
+      el('button', { class: 'link danger', text: t('sessions.batch.close'), onclick: async () => {
+        if (!confirm(t('sessions.batch.closeConfirm', { n: selected.size }))) return;
+        await post('/api/sessions/batch-close', { ids: [...selected] }, (r) => t('sessions.batch.closed', { n: r.results.filter((x) => x.ok).length }));
         selected.clear();
       } }),
-      el('button', { class: 'link', text: '加入監控室', onclick: () => {
+      el('button', { class: 'link', text: t('sessions.batch.addToRoom'), onclick: () => {
         const n = addToRoom([...selected].filter((id) => data.sessions.find((s) => s.id === id)?.tmux));
-        toast(n ? `已加入 ${n} 個到監控室` : '選取的會話沒有終端');
+        toast(n ? t('sessions.batch.added', { n }) : t('sessions.batch.noTerm'));
       } }),
-      el('a', { href: '#monitor-room', text: '開啟監控室' }),
-      el('button', { class: 'link', text: '取消選取', onclick: () => (selected.clear(), render()) }),
+      el('a', { href: '#monitor-room', text: t('sessions.batch.openRoom') }),
+      el('button', { class: 'link', text: t('sessions.batch.clear'), onclick: () => (selected.clear(), render()) }),
     );
-    ui.h = head('會話', views, can.admin() ? cleanSel : null);
+    ui.h = head(t('sessions.heading'), views, can.admin() ? cleanSel : null);
     root.append(ui.h, el('div', { class: 'filters' }, ui.q, ui.bot, ui.agent, ui.status, ui.chat), ui.batch, ui.body);
   },
   load,

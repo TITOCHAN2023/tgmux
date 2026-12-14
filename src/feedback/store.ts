@@ -8,17 +8,39 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { t } from '../i18n/index.js';
 import type { Button } from '../transport.js';
 
 export type Semantic = 'positive' | 'progress' | 'negative';
 
 export const FEEDBACK_BUTTONS: { key: string; label: string; semantic: Semantic }[] = [
-  { key: 'p', label: '👍 結論可用', semantic: 'positive' },
-  { key: 'g', label: '👌 有效推進', semantic: 'progress' },
-  { key: 'n', label: '👎 結論有誤', semantic: 'negative' },
+  {
+    key: 'p',
+    get label() {
+      return t('chat.feedback.positive');
+    },
+    semantic: 'positive',
+  },
+  {
+    key: 'g',
+    get label() {
+      return t('chat.feedback.progress');
+    },
+    semantic: 'progress',
+  },
+  {
+    key: 'n',
+    get label() {
+      return t('chat.feedback.negative');
+    },
+    semantic: 'negative',
+  },
 ];
 
-export const DEFAULT_REASONS = ['結論或結果錯誤', '沒理解需求', '不完整', '太慢或卡住'];
+/** Default reasons for 👎 (in the caller's locale). */
+export function defaultReasons(): string[] {
+  return [t('chat.feedback.reason.wrong'), t('chat.feedback.reason.misunderstood'), t('chat.feedback.reason.incomplete'), t('chat.feedback.reason.slow')];
+}
 
 export interface FeedbackRecord {
   t: 'shown' | 'rate' | 'failure';

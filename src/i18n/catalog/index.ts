@@ -1,0 +1,43 @@
+/**
+ * All message catalogs, merged. Each area file exports `zhTW` (source of truth) and `en`
+ * (typed as Record<keyof zhTW, string>, so a missing English key fails `tsc`). Keys are
+ * namespaced by area (`core.*`, `chat.*` …); test/i18n.test.ts checks there are no
+ * duplicates across areas and that placeholders match between locales.
+ */
+import * as automation from './automation.js';
+import * as chat from './chat.js';
+import * as cli from './cli.js';
+import * as core from './core.js';
+import * as dashboard from './dashboard.js';
+import * as i18n from './i18n.js';
+import * as integrations from './integrations.js';
+import * as prompts from './prompts.js';
+import * as workflow from './workflow.js';
+
+export const AREAS = { automation, chat, cli, core, dashboard, i18n, integrations, prompts, workflow };
+
+export const zhTW = {
+  ...automation.zhTW,
+  ...chat.zhTW,
+  ...cli.zhTW,
+  ...core.zhTW,
+  ...dashboard.zhTW,
+  ...i18n.zhTW,
+  ...integrations.zhTW,
+  ...prompts.zhTW,
+  ...workflow.zhTW,
+};
+
+export type MessageKey = keyof typeof zhTW;
+
+export const en: Record<MessageKey, string> = {
+  ...automation.en,
+  ...chat.en,
+  ...cli.en,
+  ...core.en,
+  ...dashboard.en,
+  ...i18n.en,
+  ...integrations.en,
+  ...prompts.en,
+  ...workflow.en,
+};

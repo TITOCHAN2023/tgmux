@@ -4,23 +4,24 @@ import { audit } from '../audit.js';
 import type { Config } from '../config.js';
 import { ApiError, registerRoutes, type RouteContext } from '../dashboard/routes.js';
 import type { GrantStore } from './grants.js';
+import { t } from '../i18n/index.js';
 
 const byOf = (c: RouteContext) => (c.who.userId ? `tg:${c.who.userId}` : 'dashboard');
 
 export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () => string[]): void {
   const bot = (v: unknown): string => {
-    if (typeof v !== 'string' || !bots().includes(v)) throw new ApiError(400, '沒有這個 bot', { field: 'bot' });
+    if (typeof v !== 'string' || !bots().includes(v)) throw new ApiError(400, t('chat.accessApi.noBot'), { field: 'bot' });
     return v;
   };
   const chat = (v: unknown, optional = false): number | undefined => {
     if (optional && (v === undefined || v === null)) return undefined;
     const n = Number(v);
-    if (!Number.isSafeInteger(n) || n === 0) throw new ApiError(400, 'chatId 要是整數', { field: 'chatId' });
+    if (!Number.isSafeInteger(n) || n === 0) throw new ApiError(400, t('chat.accessApi.chatId'), { field: 'chatId' });
     return n;
   };
   const uid = (v: unknown): number => {
     const n = Number(v);
-    if (!Number.isSafeInteger(n) || n <= 0) throw new ApiError(400, 'userId 要是正整數', { field: 'userId' });
+    if (!Number.isSafeInteger(n) || n <= 0) throw new ApiError(400, t('chat.accessApi.userId'), { field: 'userId' });
     return n;
   };
   registerRoutes('/api/grants', [
@@ -57,9 +58,9 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
         const b = bot(c.body?.bot);
         const chatId = chat(c.body?.chatId)!;
         const quota = c.body?.quota?.messages;
-        if (quota !== undefined && (!Number.isInteger(quota) || quota < 1 || quota > 1000)) throw new ApiError(400, '額度要是 1 到 1000 的整數', { field: 'quota' });
+        if (quota !== undefined && (!Number.isInteger(quota) || quota < 1 || quota > 1000)) throw new ApiError(400, t('chat.accessApi.quota'), { field: 'quota' });
         const expiresAt = c.body?.expiresAt;
-        if (expiresAt !== undefined && (typeof expiresAt !== 'number' || expiresAt <= Date.now())) throw new ApiError(400, '到期時間要在未來', { field: 'expiresAt' });
+        if (expiresAt !== undefined && (typeof expiresAt !== 'number' || expiresAt <= Date.now())) throw new ApiError(400, t('chat.accessApi.expiresAt'), { field: 'expiresAt' });
         const minutes = expiresAt ? Math.max(1, Math.round((expiresAt - Date.now()) / 60_000)) : undefined;
         if (c.body?.all === true) {
           grants.setChatAll(b, chatId, true);
@@ -67,7 +68,7 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
           return { results: [{ userId: 'all', ok: true }] };
         }
         const ids = Array.isArray(c.body?.userIds) ? c.body.userIds : [];
-        if (!ids.length || ids.length > 50) throw new ApiError(400, '一次 1 到 50 人', { field: 'userIds' });
+        if (!ids.length || ids.length > 50) throw new ApiError(400, t('chat.accessApi.batch'), { field: 'userIds' });
         return {
           results: ids.map((raw: unknown) => {
             try {
@@ -109,7 +110,7 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
         const chatId = chat(c.body?.chatId, true);
         const u = uid(c.body?.userId);
         const on = c.body?.blocked !== false;
-        if (on && (allowedFor(cfg, b).includes(u) || adminsFor(cfg, b).includes(u))) throw new ApiError(400, '管理者和 allowedUsers 不能被封鎖', { field: 'userId' });
+        if (on && (allowedFor(cfg, b).includes(u) || adminsFor(cfg, b).includes(u))) throw new ApiError(400, t('chat.accessApi.cannotBlock'), { field: 'userId' });
         grants.setBlocked(b, chatId, u, on, byOf(c));
         audit(on ? 'grant.block' : 'grant.unblock', { bot: b, chatId: chatId ?? 'all', userId: u, by: byOf(c) });
         return { ok: true };

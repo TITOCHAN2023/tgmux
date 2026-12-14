@@ -8,6 +8,7 @@ import type { Target } from '../store.js';
 import type { Transport } from '../transport.js';
 import { asrReady, speakable, summaryPrompt, synthesize, transcribe, ttsReady, type EngineDeps, type VoiceConfig } from './engines.js';
 import { toVoiceFile, type Exec } from './encode.js';
+import { t } from '../i18n/index.js';
 
 export type { VoiceConfig } from './engines.js';
 
@@ -62,15 +63,15 @@ export class VoiceService {
     const asr = this.d.cfg()?.asr;
     if (asrReady(asr)) return {}; // not configured: keep the old behaviour (the file path goes to the CLI)
     const file = m.files.find((f) => /\.(ogg|oga|opus|mp3|m4a|wav|flac|webm)$/i.test(f)) ?? m.files[0];
-    const hold = await this.d.tx.send(m.target, '🎤 正在轉寫語音…', { replyTo: m.messageId }).catch(() => undefined);
+    const hold = await this.d.tx.send(m.target, t('core.voice.transcribing'), { replyTo: m.messageId }).catch(() => undefined);
     try {
       const text = await transcribe(file, asr!, this.d);
-      if (!text) throw new Error('沒有辨識出文字');
+      if (!text) throw new Error(t('core.voice.noText'));
       if (hold) await this.d.tx.edit(m.target, hold, `🎤 <i>${escapeHtml(text.length > 300 ? `${text.slice(0, 300)}…` : text)}</i>`).catch(() => {});
       return { text };
     } catch (e: any) {
-      if (hold) await this.d.tx.edit(m.target, hold, '🎤 語音轉寫失敗').catch(() => {});
-      return { error: `語音轉寫失敗：${e?.message || e}（這則語音沒有交給 CLI）` };
+      if (hold) await this.d.tx.edit(m.target, hold, t('core.voice.transcribeFailedShort')).catch(() => {});
+      return { error: t('core.voice.transcribeFailed', { error: e?.message || e }) };
     }
   };
 
@@ -78,28 +79,28 @@ export class VoiceService {
   async ttsCommand(target: Target): Promise<string> {
     const cfg = this.d.cfg();
     const bad = ttsReady(cfg);
-    if (bad) return escapeHtml(`${bad}。管理者可以在主機上執行 tgmux voice tts --help。`);
+    if (bad) return escapeHtml(t('core.voice.ttsBad', { reason: bad }));
     const s = this.d.session(target);
-    if (!s) return '這裡還沒有會話。';
-    if (s.busy) return '會話當前還在執行中，等這一輪結束再試。';
+    if (!s) return t('core.voice.noSession');
+    if (s.busy) return t('core.voice.busy');
     const last = this.last.get(s.id);
-    if (!last) return '還沒有可以朗讀的回覆（daemon 重啟後要等下一輪回覆）。';
-    if (this.spoken.has(last.turnId)) return '這則回覆已經產生過語音了。';
+    if (!last) return t('core.voice.noReply');
+    if (this.spoken.has(last.turnId)) return t('core.voice.alreadySpoken');
     this.spoken.add(last.turnId);
     const dir = fs.mkdtempSync(path.join(this.d.tmpDir ?? os.tmpdir(), 'tgmux-tts-'));
     try {
       let summary: string | null = null;
       if (this.d.summarize) summary = await this.d.summarize(s.id, summaryPrompt(last.text)).catch((e) => (warn('tts summary', e?.message), null));
       const text = speakable(summary?.trim() || last.text);
-      if (!text) throw new Error('回覆裡沒有適合朗讀的文字');
+      if (!text) throw new Error(t('core.voice.nothingSpeakable'));
       const audio = await synthesize(text, cfg!, dir, this.d);
       const voice = await toVoiceFile(audio, path.join(dir, 'voice'), this.d.exec);
-      if (this.d.sendVoice) await this.d.sendVoice(target, voice.file, '🔊 語音摘要');
-      else await this.d.tx.sendFile(target, voice.file, '🔊 語音摘要');
+      if (this.d.sendVoice) await this.d.sendVoice(target, voice.file, t('core.voice.summaryCaption'));
+      else await this.d.tx.sendFile(target, voice.file, t('core.voice.summaryCaption'));
       return '';
     } catch (e: any) {
       this.spoken.delete(last.turnId);
-      return escapeHtml(`語音摘要失敗：${e?.message || e}`);
+      return escapeHtml(t('core.voice.summaryFailed', { error: e?.message || e }));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -5,6 +5,7 @@
 import { audit } from '../audit.js';
 import type { BotSpec } from '../bots.js';
 import type { Config } from '../config.js';
+import { t } from '../i18n/index.js';
 import { log, warn } from '../log.js';
 import type { InboundMessage } from '../manager.js';
 import { escapeHtml } from '../render.js';
@@ -57,17 +58,17 @@ export class GroupService {
 
   /** Extra slash commands (merge into the daemon's `commands`). */
   commands(): Record<string, Handler> {
-    const g: Handler = (t, a, u, m) => this.cmdGroup(t, a, u, m);
+    const g: Handler = (tg, a, u, m) => this.cmdGroup(tg, a, u, m);
     return {
       g,
       group: g,
-      t: (t, a, u, m) => this.cmdTopic(t, a, u, m, false),
-      tw: (t, a, u, m) => this.cmdTopic(t, a, u, m, true),
-      reply_mode: (t, a) => this.cmdReplyMode(t, a),
-      replymode: (t, a) => this.cmdReplyMode(t, a),
+      t: (tg, a, u, m) => this.cmdTopic(tg, a, u, m, false),
+      tw: (tg, a, u, m) => this.cmdTopic(tg, a, u, m, true),
+      reply_mode: (tg, a) => this.cmdReplyMode(tg, a),
+      replymode: (tg, a) => this.cmdReplyMode(tg, a),
       // `/reply-mode` arrives as command "reply" with arg "-mode …" (Telegram commands cannot contain "-").
-      reply: async (t, a) => (/^-mode\b/.test(a) ? this.cmdReplyMode(t, a.replace(/^-mode\s*/, '')) : '用法：/reply-mode [chat|topic|group|inherit]'),
-      workspace: (t, a, u, m) => this.cmdWorkspace(t, a, u, m),
+      reply: async (tg, a) => (/^-mode\b/.test(a) ? this.cmdReplyMode(tg, a.replace(/^-mode\s*/, '')) : t('automation.group.replyMode.usage')),
+      workspace: (tg, a, u, m) => this.cmdWorkspace(tg, a, u, m),
     };
   }
 
@@ -139,7 +140,7 @@ export class GroupService {
     try {
       args = parseGroupArgs(arg, this.defaults(me));
     } catch (e: any) {
-      return escapeHtml(`/g 參數錯誤：${e?.message || e}\n\n${GROUP_USAGE}`);
+      return escapeHtml(t('automation.group.g.badArgs', { error: e?.message || e, usage: groupUsage() }));
     }
     // Other bots of this daemon @-mentioned in the command join as agents.
     const mentioned = this.ownMentions(meta?.rawText ?? '').filter((n) => n !== me);
@@ -153,7 +154,7 @@ export class GroupService {
       const receipt = await this.create(req);
       await this.d.tx.send(req.origin, receipt, req.meta?.messageId ? { replyTo: req.meta.messageId } : undefined);
     } catch (e: any) {
-      const msg = e instanceof GroupUserError || e instanceof WorktreeError ? e.message : `建立失敗：${e?.message || e}`;
+      const msg = e instanceof GroupUserError || e instanceof WorktreeError ? e.message : t('automation.group.g.createFailed', { error: e?.message || e });
       await this.d.tx.send(req.origin, escapeHtml(msg)).catch(() => {});
     }
   }
@@ -163,13 +164,13 @@ export class GroupService {
     const { bot: me, origin, args, meta } = req;
     const quoted = meta?.replyTo;
     const task = args.autoStart ? args.body || quoted?.text?.trim() || '' : '';
-    if (args.autoStart && !task && !quoted) throw new GroupUserError('--start 需要任務內容：寫在 /g 後面，或引用一則訊息再傳 /g --start。');
+    if (args.autoStart && !task && !quoted) throw new GroupUserError(t('automation.group.g.startNeedsTask'));
 
     // Agents: other bots of this daemon (unknown names fail before anything is created).
     const agents: string[] = [];
     for (const ref of args.agents) {
       const name = this.findBot(ref);
-      if (!name) throw new GroupUserError(`找不到 bot「${ref}」：--agents 要用這個 daemon 的 bot 名稱、@username 或 id（tgmux bots 可查）。`);
+      if (!name) throw new GroupUserError(t('automation.group.g.unknownBot', { ref }));
       if (name !== me && !agents.includes(name)) agents.push(name);
     }
 
@@ -194,20 +195,20 @@ export class GroupService {
 
     if (backend === 'mtproto') {
       const client = this.d.userClient?.();
-      if (!client) throw new GroupUserError('真群組模式需要先在主機上執行 tgmux group login（用你自己的 Telegram 帳號建群）。或用 --topic 改開話題。');
+      if (!client) throw new GroupUserError(t('automation.group.g.needLogin'));
       const usernames: string[] = [];
       for (const n of [me, ...agents]) {
         const u = this.d.bot(n)?.username;
         if (u) usernames.push(u);
-        else notes.push(`bot「${n}」沒有連上 Telegram，沒有加進群組`);
+        else notes.push(t('automation.group.g.botOffline', { bot: n }));
       }
-      const r = await createRealGroup(client, title, this.d.cfg.group?.mtproto?.about ?? '由 tgmux /g 建立：整個群組是一個 AI CLI 會話', usernames);
-      for (const f of r.failures) notes.push(`${f.bot}：${f.error}`);
+      const r = await createRealGroup(client, title, this.d.cfg.group?.mtproto?.about ?? t('automation.group.g.about'), usernames);
+      for (const f of r.failures) notes.push(t('automation.group.g.botFailure', { bot: f.bot, error: f.error }));
       dest = { chatId: r.chatId, bot: me };
       link = r.inviteLink;
       kind = 'chat';
     } else {
-      if (!api) throw new GroupUserError('這個 bot 沒有連上 Telegram（console 模式不能開話題）。');
+      if (!api) throw new GroupUserError(t('automation.group.consoleMode'));
       const place = await pickTopicPlace(api, { chatId: origin.chatId, chatType: meta?.chatType ?? (origin.chatId > 0 ? 'private' : 'group'), isForum: meta?.isForum }, this.d.cfg.group);
       const color = topicColor(args.color ?? this.d.cfg.group?.iconColor, this.now() / 60_000);
       let threadId: number;
@@ -220,9 +221,9 @@ export class GroupService {
       link = topicLink(place.chatId, threadId, { chatUsername: place.chatUsername, botUsername: this.d.bot(me)?.username });
       kind = 'topic';
       if (place.where === 'workspace') {
-        for (const a of agents) if ((await this.d.canPost?.(a, place.chatId)) === false) notes.push(`bot「${a}」不在工作區群組裡：先把它加進去，才能在話題裡 @ 它`);
+        for (const a of agents) if ((await this.d.canPost?.(a, place.chatId)) === false) notes.push(t('automation.group.g.agentNotInWorkspace', { bot: a }));
       }
-      if (place.where === 'private' && agents.length) notes.push('私聊話題裡只有這個 bot，--agents 的其他 bot 無法加入（設定 /g 工作區或用真群組模式）');
+      if (place.where === 'private' && agents.length) notes.push(t('automation.group.g.privateNoAgents'));
     }
 
     const rec: GroupRec = {
@@ -252,26 +253,30 @@ export class GroupService {
 
     // Welcome message in the new place.
     const botLabel = (n: string) => (this.d.bot(n)?.username ? `@${this.d.bot(n)!.username}` : n);
-    const where = kind === 'chat' ? '群組' : '話題';
-    const lines = [`🧵 <b>${escapeHtml(title)}</b>`, `整個${where}是一個獨立的 CLI 會話${meta?.fromName ? `（由 ${escapeHtml(meta.fromName)} 建立）` : ''}。`];
-    if (cwd) lines.push(`📁 目錄：<code>${escapeHtml(cwd)}</code>`);
-    if (wt) lines.push(`🌿 worktree：<code>${escapeHtml(wt.branch)}</code>${wt.newBranch ? '（新分支）' : ''}`);
-    if (agents.length) lines.push(`🤖 機器人：${[me, ...agents].map(botLabel).map(escapeHtml).join('、')}（沒 @ 誰時由 ${escapeHtml(botLabel(me))} 回答）`);
-    if (!task && !quoted) lines.push('直接在這裡說需求就開始。');
-    await this.d.tx.send(dest, lines.join('\n')).catch((e) => notes.push(`歡迎訊息發送失敗：${e?.message || e}`));
+    const where = kind === 'chat' ? t('automation.group.where.chat') : t('automation.group.where.topic');
+    const botList = [me, ...agents].map(botLabel).map(escapeHtml).join(t('automation.group.listSep'));
+    const lines = [
+      `🧵 <b>${escapeHtml(title)}</b>`,
+      meta?.fromName ? t('automation.group.welcome.oneSessionBy', { where, name: escapeHtml(meta.fromName) }) : t('automation.group.welcome.oneSession', { where }),
+    ];
+    if (cwd) lines.push(t('automation.group.welcome.dir', { cwd: escapeHtml(cwd) }));
+    if (wt) lines.push(t('automation.group.welcome.worktree', { branch: escapeHtml(wt.branch), isNew: wt.newBranch ? t('automation.group.welcome.newBranch') : '' }));
+    if (agents.length) lines.push(t('automation.group.welcome.bots', { bots: botList, me: escapeHtml(botLabel(me)) }));
+    if (!task && !quoted) lines.push(t('automation.group.welcome.start'));
+    await this.d.tx.send(dest, lines.join('\n')).catch((e) => notes.push(t('automation.group.welcome.failed', { error: e?.message || e })));
 
     // The quoted message, and the command itself when it carried files, follow into the new place.
     if (api) {
       for (const id of [quoted?.messageId, meta?.hasMedia ? meta.messageId : undefined]) {
         if (!id) continue;
-        await api.forwardMessage(dest.chatId, origin.chatId, id, dest.threadId ? { message_thread_id: dest.threadId } : {}).catch((e: any) => notes.push(`轉發訊息失敗：${e?.description || e?.message || e}`));
+        await api.forwardMessage(dest.chatId, origin.chatId, id, dest.threadId ? { message_thread_id: dest.threadId } : {}).catch((e: any) => notes.push(t('automation.group.g.forwardFailed', { error: e?.description || e?.message || e })));
       }
     }
 
-    const receipt = [`✅ 已建立${kind === 'chat' ? '群組' : '話題'}「${escapeHtml(title)}」`];
+    const receipt = [t('automation.group.receipt.created', { where, title: escapeHtml(title) })];
     if (link) receipt.push(`👉 <a href="${escapeHtml(link)}">${escapeHtml(link)}</a>`);
-    receipt.push(task || (quoted && args.autoStart) ? `已開工：任務交給新${where}的會話。` : `直接在新${where}裡開聊就行，整個${where}是一個獨立的 CLI 會話。`);
-    if (agents.length) receipt.push(`🤖 機器人：${[me, ...agents].map(botLabel).map(escapeHtml).join('、')}`);
+    receipt.push(task || (quoted && args.autoStart) ? t('automation.group.receipt.started', { where }) : t('automation.group.receipt.chatThere', { where }));
+    if (agents.length) receipt.push(t('automation.group.receipt.bots', { bots: botList }));
     if (cwd) receipt.push(`📁 <code>${escapeHtml(cwd)}</code>`);
     for (const n of notes) receipt.push(`⚠️ ${escapeHtml(n)}`);
 
@@ -304,14 +309,14 @@ export class GroupService {
     try {
       args = parseGroupArgs(arg, {});
     } catch (e: any) {
-      return escapeHtml(`${cmd} 參數錯誤：${e?.message || e}\n\n${TOPIC_USAGE}`);
+      return escapeHtml(t('automation.group.t.badArgs', { cmd, error: e?.message || e, usage: topicUsage() }));
     }
     const chatType = meta?.chatType ?? (target.chatId > 0 ? 'private' : 'group');
     if (!(chatType === 'private' || (chatType === 'supergroup' && meta?.isForum))) {
-      return escapeHtml(`${cmd} 只能在開啟話題的群組（Forum）或私聊裡用。想開獨立空間用 /g。`);
+      return escapeHtml(t('automation.group.t.wrongChat', { cmd }));
     }
     const api = this.api(me);
-    if (!api) return escapeHtml('這個 bot 沒有連上 Telegram（console 模式不能開話題）。');
+    if (!api) return escapeHtml(t('automation.group.consoleMode'));
     const [first, ...rest] = args.body.split(/\r?\n/);
     const name = (first ?? '').trim();
     const task = rest.join('\n').trim();
@@ -357,18 +362,18 @@ export class GroupService {
           this.d.groups.put(rec);
           this.d.store.setPrefs(rec.key, { cwd, agent: this.d.agentFor(target) });
           audit('group.topic', { bot: me, chatId: target.chatId, threadId, userId, worktree: wt?.branch });
-          const intro = [`🧵 <b>${escapeHtml(title)}</b>（新會話）`, `📁 目錄：<code>${escapeHtml(cwd)}</code>`];
-          if (wt) intro.push(`🌿 worktree：<code>${escapeHtml(wt.branch)}</code>${wt.newBranch ? '（新分支）' : ''}`);
-          if (!task) intro.push('在這個話題裡說需求就開始。');
+          const intro = [t('automation.group.t.intro', { title: escapeHtml(title) }), t('automation.group.welcome.dir', { cwd: escapeHtml(cwd) })];
+          if (wt) intro.push(t('automation.group.welcome.worktree', { branch: escapeHtml(wt.branch), isNew: wt.newBranch ? t('automation.group.welcome.newBranch') : '' }));
+          if (!task) intro.push(t('automation.group.t.start'));
           await this.d.tx.send(dest, intro.join('\n')).catch(() => {});
-          await this.d.tx.send(target, `✅ 已開話題「${escapeHtml(title)}」${link ? `\n👉 <a href="${escapeHtml(link)}">${escapeHtml(link)}</a>` : ''}`).catch(() => {});
+          await this.d.tx.send(target, t('automation.group.t.opened', { title: escapeHtml(title) }) + (link ? `\n👉 <a href="${escapeHtml(link)}">${escapeHtml(link)}</a>` : '')).catch(() => {});
           if (task) {
             await this.d.onMessage({ target: dest, text: task, fromId: userId });
             this.syncSessionTitle(rec);
             if (rec.titleState === 'auto') await this.titleJob(rec);
           }
         } catch (e: any) {
-          await this.d.tx.send(target, escapeHtml(e instanceof GroupUserError || e instanceof WorktreeError ? e.message : `${cmd} 失敗：${e?.message || e}`)).catch(() => {});
+          await this.d.tx.send(target, escapeHtml(e instanceof GroupUserError || e instanceof WorktreeError ? e.message : t('automation.group.t.failed', { cmd, error: e?.message || e }))).catch(() => {});
         }
       })(),
     );
@@ -383,23 +388,23 @@ export class GroupService {
 
   private async cmdReplyMode(target: Target, arg: string): Promise<string> {
     const me = botOf(target);
-    if (target.chatId <= 0) return '/reply-mode 只用在私聊：設定私聊裡每則新訊息怎麼開會話。群組裡想開獨立空間用 /g 或 /t。';
+    if (target.chatId <= 0) return t('automation.group.replyMode.privateOnly');
     const want = arg.trim().toLowerCase();
     if (!want) {
       const cur = this.replyMode(me, target.chatId);
-      return `目前私聊模式：<b>${cur}</b>\n\n${REPLY_MODE_HELP}`;
+      return t('automation.group.replyMode.current', { mode: cur, help: replyModeHelp() });
     }
     if (want === 'inherit' || want === 'default') {
       this.d.groups.setReplyMode(me, target.chatId, undefined);
-      return `已恢復預設：<b>${this.replyMode(me, target.chatId)}</b>`;
+      return t('automation.group.replyMode.reset', { mode: this.replyMode(me, target.chatId) });
     }
-    if (!isReplyMode(want)) return `看不懂的模式：${escapeHtml(want)}\n\n${REPLY_MODE_HELP}`;
+    if (!isReplyMode(want)) return t('automation.group.replyMode.unknown', { mode: escapeHtml(want), help: replyModeHelp() });
     this.d.groups.setReplyMode(me, target.chatId, want);
     const note =
-      want === 'topic' ? '之後每則頂層私聊訊息都會開一個私聊話題（需要在 @BotFather 開啟 Threaded Mode）；在話題裡回覆就接著那個會話。'
-      : want === 'group' ? '之後每則頂層私聊訊息都會像 /g --start 一樣開一個專屬空間並直接開工。'
-      : '整個私聊是一個連續會話。';
-    return `已切換為 <b>${want}</b>：${note}`;
+      want === 'topic' ? t('automation.group.replyMode.noteTopic')
+      : want === 'group' ? t('automation.group.replyMode.noteGroup')
+      : t('automation.group.replyMode.noteChat');
+    return t('automation.group.replyMode.switched', { mode: want, note });
   }
 
   private async dmTopic(m: RouteMessage): Promise<void> {
@@ -412,7 +417,7 @@ export class GroupService {
       if (!api) throw new Error('no Bot API');
       threadId = (await api.createForumTopic(m.target.chatId, title, { icon_color: topicColor(this.d.cfg.group?.iconColor, this.now() / 60_000) as any })).message_thread_id;
     } catch (e: any) {
-      await this.d.tx.send(m.target, escapeHtml(`${topicCreateError(e, { chatId: m.target.chatId, where: 'private' }).message}\n\n這則訊息改用一般私聊會話處理。`)).catch(() => {});
+      await this.d.tx.send(m.target, escapeHtml(t('automation.group.dm.fallback', { error: topicCreateError(e, { chatId: m.target.chatId, where: 'private' }).message }))).catch(() => {});
       await this.d.onMessage({ target: m.target, text: m.text, messageId: m.messageId, fromId: m.fromId, ...(m.attachments?.length ? { attachments: m.attachments } : {}) });
       return;
     }
@@ -461,26 +466,26 @@ export class GroupService {
     const me = botOf(target);
     const cur = this.d.cfg.group?.workspaceChatId;
     const a = arg.trim().toLowerCase();
-    if (!this.d.cfg.admins.includes(userId)) return '只有 tgmux 管理者可以設定 /g 工作區。';
+    if (!this.d.cfg.admins.includes(userId)) return t('automation.group.ws.adminOnly');
     if (a === 'off' || a === 'clear') {
       this.d.saveWorkspace?.(undefined);
       this.d.cfg.group = { ...this.d.cfg.group, workspaceChatId: undefined };
-      return '已取消 /g 工作區。之後 /g 只能在 Forum 群組或私聊話題裡用（或用真群組模式）。';
+      return t('automation.group.ws.cleared');
     }
     if (!(meta?.chatType === 'supergroup' && meta.isForum)) {
-      return `目前 /g 工作區：${cur ? `<code>${cur}</code>` : '未設定'}\n在一個開啟話題的群組裡傳 /workspace，就把那個群組設為 /g 工作區。`;
+      return t('automation.group.ws.current', { cur: cur ? `<code>${cur}</code>` : t('automation.group.ws.unset') });
     }
     const api = this.api(me);
     const id = this.d.bot(me)?.id;
-    if (!api || id === undefined) return '這個 bot 沒有連上 Telegram。';
+    if (!api || id === undefined) return t('automation.group.ws.botOffline');
     const member = await api.getChatMember(target.chatId, id).catch(() => undefined);
     if (!member || !(member.status === 'creator' || (member.status === 'administrator' && member.can_manage_topics))) {
-      return '我在這個群組還不是有「管理話題」權限的管理員：到群組設定把 bot 設為管理員並勾選「管理話題」後再傳一次 /workspace。';
+      return t('automation.group.ws.noRights');
     }
     this.d.saveWorkspace?.(target.chatId);
     this.d.cfg.group = { ...this.d.cfg.group, workspaceChatId: target.chatId };
     audit('group.workspace', { bot: me, chatId: target.chatId, userId });
-    return `✅ 已把這個群組設為 /g 工作區（<code>${target.chatId}</code>）。之後在任何地方傳 /g 都會在這裡開新話題。`;
+    return t('automation.group.ws.set', { id: target.chatId });
   }
 
   // ---------------------------------------------------------------- titles
@@ -600,33 +605,28 @@ interface CreateReq {
 
 /** First turn of `/g --start`: the user's words plus where they came from (botmux's source attribution). */
 export function startPrompt(task: string, quoted: CommandMeta['replyTo'], origin: Target, meta?: CommandMeta): string {
-  const lines = [task || '（任務見下方引用的訊息）'];
-  if (quoted?.text && quoted.text.trim() !== task) lines.push('', '[引用的訊息]', quoted.text.trim().slice(0, 4000));
-  const src = meta?.chatType === 'private' ? '私聊' : meta?.chatTitle ? `群組「${meta.chatTitle.replace(/\s+/g, ' ').slice(0, 120)}」` : '群組';
-  lines.push('', '[來源] 這是用 /g 開出的新會話，不帶原會話的上下文；需要更多背景請問使用者。');
-  lines.push(`來源：${src}（chat ${origin.chatId}）`);
-  if (meta?.messageId) lines.push(`訊息：${meta.messageId}`);
-  if (origin.threadId) lines.push(`話題：${origin.threadId}`);
-  if (quoted?.messageId) lines.push(`引用：${quoted.messageId}（已轉發到這裡）`);
+  const lines = [task || t('automation.group.start.seeQuoted')];
+  if (quoted?.text && quoted.text.trim() !== task) lines.push('', t('automation.group.start.quotedHeader'), quoted.text.trim().slice(0, 4000));
+  const src =
+    meta?.chatType === 'private' ? t('automation.group.start.srcPrivate')
+    : meta?.chatTitle ? t('automation.group.start.srcNamedGroup', { title: meta.chatTitle.replace(/\s+/g, ' ').slice(0, 120) })
+    : t('automation.group.start.srcGroup');
+  lines.push('', t('automation.group.start.sourceNote'));
+  lines.push(t('automation.group.start.source', { src, chatId: origin.chatId }));
+  if (meta?.messageId) lines.push(t('automation.group.start.message', { id: meta.messageId }));
+  if (origin.threadId) lines.push(t('automation.group.start.topic', { id: origin.threadId }));
+  if (quoted?.messageId) lines.push(t('automation.group.start.quoted', { id: quoted.messageId }));
   return lines.join('\n');
 }
 
-export const GROUP_USAGE = `用法：/g [名稱] [選項]
-  --start           把正文當任務，建好後直接開工（可引用一則訊息當任務）
-  --no-start        只建不開工（覆蓋 autoStart）
-  --agents a,b      一起帶上這個 daemon 的其他 bot（也可以直接 @ 它們）
-  --no-agents       不帶預設的 bot
-  --dir <路徑>      綁定工作目錄
-  --branch <分支>   從 --dir（或目前目錄）的倉庫建 git worktree 並綁定
-  --topic / --real  這次用話題／真群組（需 tgmux group login）
-  --color <顏色>    話題圖示顏色：blue yellow purple green pink red
-  --                之後的內容都算名稱／任務`;
+export function groupUsage(): string {
+  return t('automation.group.usage.g');
+}
 
-export const TOPIC_USAGE = `用法：/t [標題]（換行後寫任務就直接開工）
-  /tw [標題] 同上，但先從目前目錄的倉庫建一個 git worktree（--branch 指定分支）
-  選項：--dir <路徑>、--branch <分支>、--color <顏色>`;
+export function topicUsage(): string {
+  return t('automation.group.usage.t');
+}
 
-export const REPLY_MODE_HELP = `/reply-mode chat  整個私聊一個連續會話（預設）
-/reply-mode topic 每則頂層私聊訊息開一個私聊話題
-/reply-mode group 每則頂層私聊訊息開一個 /g 專屬空間並直接開工
-/reply-mode inherit 回到 bot 的預設`;
+export function replyModeHelp(): string {
+  return t('automation.group.usage.replyMode');
+}

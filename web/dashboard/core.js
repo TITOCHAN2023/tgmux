@@ -1,5 +1,6 @@
 // Shared helpers for the dashboard shell (app.js) and the per-tab modules (tabs/*.js).
 // Plain ES modules, no framework, no CDN; CSP allows only same-origin scripts.
+import { t, locale } from './i18n.js';
 
 export const state = {
   csrf: '',
@@ -19,6 +20,7 @@ export async function api(path, opts = {}) {
   const headers = {};
   if (method === 'POST') headers['X-Tgmux-Csrf'] = state.csrf;
   if (state.session) headers['X-Tgmux-Session'] = state.session;
+  headers['X-Tgmux-Lang'] = locale;
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(path, { method, credentials: 'same-origin', headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
   const body = await res.json().catch(() => ({}));
@@ -72,18 +74,18 @@ export function fmtTime(ms) {
 export function fmtAgo(ms) {
   if (!ms) return '—';
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  if (s < 60) return `${s} 秒前`;
-  if (s < 3600) return `${Math.floor(s / 60)} 分鐘前`;
-  if (s < 86400) return `${Math.floor(s / 3600)} 小時前`;
-  return `${Math.floor(s / 86400)} 天前`;
+  if (s < 60) return t('core.ago.s', { n: s });
+  if (s < 3600) return t('core.ago.m', { n: Math.floor(s / 60) });
+  if (s < 86400) return t('core.ago.h', { n: Math.floor(s / 3600) });
+  return t('core.ago.d', { n: Math.floor(s / 86400) });
 }
 
 export function fmtDur(ms) {
   if (ms == null) return '';
   if (ms < 1000) return `${ms} ms`;
-  if (ms < 60000) return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} 秒`;
-  if (ms < 3600000) return `${Math.floor(ms / 60000)} 分 ${Math.round((ms % 60000) / 1000)} 秒`;
-  return `${Math.floor(ms / 3600000)} 小時 ${Math.round((ms % 3600000) / 60000)} 分`;
+  if (ms < 60000) return t('core.dur.s', { s: (ms / 1000).toFixed(ms < 10000 ? 1 : 0) });
+  if (ms < 3600000) return t('core.dur.ms', { m: Math.floor(ms / 60000), s: Math.round((ms % 60000) / 1000) });
+  return t('core.dur.hm', { h: Math.floor(ms / 3600000), m: Math.round((ms % 3600000) / 60000) });
 }
 
 export function fmtBytes(n) {
@@ -109,7 +111,18 @@ export function where(t) {
   return (t.bot ? `${t.bot} · ` : '') + (t.threadId ? `${t.chatId} / ${t.threadId}` : String(t.chatId));
 }
 
-export const STATUS = { busy: '執行中', idle: '閒置', stopped: '未啟動' };
+/** Session status labels (looked up at call time, in the current locale). */
+export const STATUS = {
+  get busy() {
+    return t('core.status.busy');
+  },
+  get idle() {
+    return t('core.status.idle');
+  },
+  get stopped() {
+    return t('core.status.stopped');
+  },
+};
 
 export function statusDot(status, label) {
   return el('span', { class: `status ${status}`, text: label || STATUS[status] || status });
@@ -149,8 +162,8 @@ export function table(headers) {
 /** Placeholder for an optional API that is not there (another package has not landed, or disabled). */
 export function unavailable(what, apiPath) {
   return el('div', { class: 'empty' },
-    el('p', { text: `${what}目前不可用。` }),
-    el('p', { class: 'muted small' }, '這個頁面使用 ', el('code', { text: apiPath }), '，daemon 還沒有提供（功能未啟用，或對應的後端尚未安裝）。介面格式見 docs/dashboard-api.md。'),
+    el('p', { text: t('core.unavailable.title', { what }) }),
+    el('p', { class: 'muted small' }, t('core.unavailable.before'), el('code', { text: apiPath }), t('core.unavailable.after')),
   );
 }
 
@@ -165,7 +178,7 @@ export async function act(fn, okMsg) {
     if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg);
     return r;
   } catch (e) {
-    if (e.message !== 'unauthorized') showError(`操作失敗：${e.message}`);
+    if (e.message !== 'unauthorized') showError(t('core.actFailed', { error: e.message }));
     return undefined;
   }
 }
@@ -176,8 +189,8 @@ export function field(label, input, help) {
 }
 
 export function copyText(text) {
-  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).then(() => toast('已複製'), () => window.prompt('複製：', text));
-  window.prompt('複製：', text);
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).then(() => toast(t('common.copied')), () => window.prompt(t('core.copyPrompt'), text));
+  window.prompt(t('core.copyPrompt'), text);
 }
 
 export function telegramLink(t, botUsername) {

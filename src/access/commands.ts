@@ -18,6 +18,7 @@ import { adminsFor, isAdmin } from '../admin.js';
 import { audit } from '../audit.js';
 import { events } from '../events.js';
 import type { Config } from '../config.js';
+import { t as tr } from '../i18n/index.js';
 import { escapeHtml } from '../render.js';
 import type { Target } from '../store.js';
 import type { Button, Transport } from '../transport.js';
@@ -55,14 +56,14 @@ interface GrantCard {
 
 const ACTIONS_ROW = (tok: string, prefix: string, global: boolean, chatLabel: string): Button[] => [
   { text: `✅ ${chatLabel}`, data: `${prefix}:${tok}:ok` },
-  ...(global ? [{ text: '🌐 全局授權對話', data: `${prefix}:${tok}:g` }] : []),
-  { text: prefix === 'gr' ? '❌ 拒絕' : '取消', data: `${prefix}:${tok}:no` },
+  ...(global ? [{ text: tr('chat.access.btn.global'), data: `${prefix}:${tok}:g` }] : []),
+  { text: prefix === 'gr' ? tr('chat.access.btn.deny') : tr('chat.access.btn.cancel'), data: `${prefix}:${tok}:no` },
 ];
 
 function choiceRows(tok: string, prefix: string, minutes: number, quota: number): Button[][] {
   return [
     GRANT_MINUTES.map((m) => ({ text: `${m.minutes === minutes ? '✓ ' : ''}${m.label}`, data: `${prefix}:${tok}:m${m.minutes}` })),
-    GRANT_QUOTAS.map((q) => ({ text: `${q === quota ? '✓ ' : ''}${q ? `${q} 則` : '不限'}`, data: `${prefix}:${tok}:q${q}` })),
+    GRANT_QUOTAS.map((q) => ({ text: `${q === quota ? '✓ ' : ''}${q ? tr('chat.access.btn.quota', { n: q }) : tr('chat.access.btn.unlimited')}`, data: `${prefix}:${tok}:q${q}` })),
   ];
 }
 
@@ -118,15 +119,15 @@ export class AccessCommands {
     const a = arg.trim();
     const group = t.chatId < 0;
     if (!a || a.toLowerCase() === 'all') {
-      if (!group) return '私聊裡請指定對象：/grant &lt;user id&gt;（會變成全局授權）。';
+      if (!group) return tr('chat.access.grant.privateNeedsUser');
       if (replyUser?.id) return this.grant(t, String(replyUser.id), by, mentions, replyUser);
       this.d.grants.setChatAll(t.bot, t.chatId, true, by);
       audit('grant.chat_all', { bot: t.bot, chatId: t.chatId, by });
-      return '✅ 已放開整個群組：群裡每個人都能直接和我對話（不限則數、不過期）。收回請傳 /revoke。\n<i>只給對話權；/cd、/restart 等指令仍只限 allowedUsers。</i>';
+      return tr('chat.access.grant.chatAll');
     }
     const { users, unknown, number } = this.parseUsers(a, mentions, replyUser);
     if (!users.length) {
-      return `找不到要授權的人${unknown.length ? `（不認得 ${escapeHtml(unknown.join(' '))}：Telegram 不提供用 @username 查 id，請回覆對方的訊息再傳 /grant，或用數字 user id）` : ''}。\n用法：/grant（整群）、回覆某人的訊息傳 /grant [則數]、/grant &lt;user id&gt; [則數]`;
+      return tr('chat.access.grant.noUsers', { unknown: unknown.length ? tr('chat.access.grant.unknown', { names: escapeHtml(unknown.join(' ')) }) : '' });
     }
     const def = this.defaults(t.bot);
     const quota = number !== undefined && number >= 1 && number <= 1000 ? number : def.quota;
@@ -138,36 +139,43 @@ export class AccessCommands {
   }
 
   private grantCardText(c: GrantCard, unknown: string[] = []): string {
-    const lines = [`🔑 <b>授權對話</b>：${c.users.map(mentionHtml).join('、')}`, `有效期：${GRANT_MINUTES.find((m) => m.minutes === c.minutes)?.label}　額度：${c.quota ? `每人 ${c.quota} 則` : '不限'}`];
-    if (unknown.length) lines.push(`<i>不認得 ${escapeHtml(unknown.join(' '))}，已略過。</i>`);
-    lines.push('<i>只給對話權；哪個先到就先收回。</i>');
+    const lines = [
+      tr('chat.access.card.title', { users: c.users.map(mentionHtml).join(tr('chat.access.list')) }),
+      tr('chat.access.card.terms', { len: GRANT_MINUTES.find((m) => m.minutes === c.minutes)?.label, quota: c.quota ? tr('chat.access.card.perUser', { n: c.quota }) : tr('chat.access.btn.unlimited') }),
+    ];
+    if (unknown.length) lines.push(tr('chat.access.card.skipped', { names: escapeHtml(unknown.join(' ')) }));
+    lines.push(tr('chat.access.card.note'));
     return lines.join('\n');
   }
 
   private grantCardButtons(tok: string, c: GrantCard): Button[][] {
     const global = isAdmin(this.d.cfg, c.by, c.bot);
-    return [...choiceRows(tok, 'gc', c.minutes, c.quota), ACTIONS_ROW(tok, 'gc', global, c.chatId < 0 ? '授權本群對話' : '授權')];
+    return [...choiceRows(tok, 'gc', c.minutes, c.quota), ACTIONS_ROW(tok, 'gc', global, c.chatId < 0 ? tr('chat.access.btn.grantChat') : tr('chat.access.btn.grant'))];
   }
 
   /** `/revoke`. */
   revoke(t: Target & { bot: string }, arg: string, by: number, mentions: UserRef[], replyUser?: UserRef): string {
     const a = arg.trim();
     if (!a && !replyUser?.id) {
-      if (t.chatId > 0) return '用法：/revoke &lt;user id&gt;';
+      if (t.chatId > 0) return tr('chat.access.revoke.usage');
       const had = this.d.grants.chatAll(t.bot, t.chatId);
       this.d.grants.setChatAll(t.bot, t.chatId, false);
       audit('grant.chat_all_off', { bot: t.bot, chatId: t.chatId, by });
-      return had ? '已收回整群授權：之後只有 allowedUsers 和個別被授權的人能和我對話。' : '這個群組沒有整群授權。要收回個人授權：/revoke &lt;user id&gt; 或回覆對方訊息傳 /revoke。';
+      return had ? tr('chat.access.revoke.chatAll') : tr('chat.access.revoke.noChatAll');
     }
     const { users, unknown } = this.parseUsers(a, mentions, replyUser);
-    if (!users.length) return `找不到要收回的人${unknown.length ? `（不認得 ${escapeHtml(unknown.join(' '))}）` : ''}。`;
+    if (!users.length) return tr('chat.access.revoke.noUsers', { unknown: unknown.length ? tr('chat.access.revoke.unknown', { names: escapeHtml(unknown.join(' ')) }) : '' });
     const lines: string[] = [];
     for (const u of users) {
       const scopes = this.d.grants.revoke(t.bot, t.chatId, u.id!);
       audit('grant.revoke', { bot: t.bot, chatId: t.chatId, userId: u.id, by, scopes: scopes.join(',') });
       const allowed = (this.d.cfg.allowedUsers ?? []).includes(u.id!);
       lines.push(
-        `• ${mentionHtml(u)}：${scopes.length ? `已收回${scopes.map((s) => (s === 'chat' ? '本群授權' : '全局授權')).join('、')}` : '沒有訪客授權'}${allowed ? '（對方在 allowedUsers，要移除請用 /admin revoke）' : ''}`,
+        tr('chat.access.revoke.line', {
+          user: mentionHtml(u),
+          what: scopes.length ? tr('chat.access.revoke.revoked', { scopes: scopes.map((s) => (s === 'chat' ? tr('chat.access.revoke.scopeChat') : tr('chat.access.revoke.scopeGlobal'))).join(tr('chat.access.list')) }) : tr('chat.access.revoke.none'),
+          allowed: allowed ? tr('chat.access.revoke.allowed') : '',
+        }),
       );
     }
     return lines.join('\n');
@@ -188,8 +196,8 @@ export class AccessCommands {
     if (prev) {
       if (prev.nagged) return '';
       g.updateRequest(prev, { nagged: true });
-      if (prev.state === 'denied') return '你的對話申請沒有通過（10 分鐘後可以再申請）。';
-      return toDm ? '還在等管理員確認，請稍候；通過後我會通知你。' : '';
+      if (prev.state === 'denied') return tr('chat.access.req.denied');
+      return toDm ? tr('chat.access.req.waiting') : '';
     }
     if (m.target.chatId > 0 && !opt(this.d.cfg, bot, 'grantRequestToOwnerDm')) return ''; // private: the caller shows the pairing text
     const def = this.defaults(bot);
@@ -206,7 +214,7 @@ export class AccessCommands {
     });
     audit('grant.request', { bot, chatId: m.target.chatId, userId: m.userId });
     // ---- events: someone is waiting for an admin's decision
-    events.emit('session.requires_attention', { bot, chatId: m.target.chatId, ...(m.target.threadId ? { threadId: m.target.threadId } : {}), reason: 'grant_request', kind: 'access', message: `${m.name || m.username || m.userId} 申請對話：${m.text.replace(/\s+/g, ' ').slice(0, 200)}` });
+    events.emit('session.requires_attention', { bot, chatId: m.target.chatId, ...(m.target.threadId ? { threadId: m.target.threadId } : {}), reason: 'grant_request', kind: 'access', message: tr('chat.access.req.event', { who: m.name || m.username || m.userId, text: m.text.replace(/\s+/g, ' ').slice(0, 200) }) });
     const html = this.requestText(req);
     const buttons = this.requestButtons(req);
     const card: { chatId: number; messageId: number }[] = [];
@@ -220,8 +228,8 @@ export class AccessCommands {
         }
       }
       g.updateRequest(req, { card });
-      if (!card.length) return '目前沒有管理員能收到申請（管理員要先私訊我一次）。';
-      return '已把你的對話申請轉給管理員，通過後我會通知你。';
+      if (!card.length) return tr('chat.access.req.noAdmins');
+      return tr('chat.access.req.forwarded');
     }
     const id = await this.d.tx.send(m.target, html, { buttons, ...(m.messageId ? { replyTo: m.messageId } : {}) });
     g.updateRequest(req, { card: [{ chatId: m.target.chatId, messageId: id }] });
@@ -230,13 +238,20 @@ export class AccessCommands {
 
   private requestText(r: AccessRequest): string {
     const u = { id: r.userId, name: r.name };
-    const where = r.chatId < 0 ? `群組 <code>${r.chatId}</code>` : '私聊';
-    const excerpt = r.text ? `\n「${escapeHtml(r.text.replace(/\s+/g, ' ').slice(0, 200))}」` : '';
-    return `🔐 <b>對話申請</b>：${mentionHtml(u)}（<code>${r.userId}</code>）想在${where}和我對話。${excerpt}\n有效期：${GRANT_MINUTES.find((m) => m.minutes === r.minutes)?.label}　額度：${r.quota ? `${r.quota} 則` : '不限'}\n<i>只有 allowedUsers 能處理；通過後會自動重送這則訊息。</i>`;
+    const where = r.chatId < 0 ? tr('chat.access.req.whereGroup', { id: r.chatId }) : tr('chat.access.req.wherePrivate');
+    const excerpt = r.text ? tr('chat.access.req.excerpt', { text: escapeHtml(r.text.replace(/\s+/g, ' ').slice(0, 200)) }) : '';
+    return tr('chat.access.req.text', {
+      user: mentionHtml(u),
+      id: r.userId,
+      where,
+      excerpt,
+      len: GRANT_MINUTES.find((m) => m.minutes === r.minutes)?.label,
+      quota: r.quota ? tr('chat.access.btn.quota', { n: r.quota }) : tr('chat.access.btn.unlimited'),
+    });
   }
 
   private requestButtons(r: AccessRequest): Button[][] {
-    return [...choiceRows(r.tok, 'gr', r.minutes, r.quota), ACTIONS_ROW(r.tok, 'gr', false, r.chatId < 0 ? '授權本群對話' : '授權對話')];
+    return [...choiceRows(r.tok, 'gr', r.minutes, r.quota), ACTIONS_ROW(r.tok, 'gr', false, r.chatId < 0 ? tr('chat.access.btn.grantChat') : tr('chat.access.btn.grantTalk'))];
   }
 
   // ---------------------------------------------------------------- buttons
@@ -244,7 +259,7 @@ export class AccessCommands {
   /** `gc:` (grant card) and `gr:` (request card) presses. `operator`: the presser is in allowedUsers. */
   async onButton(data: string, userId: number, operator: boolean): Promise<string> {
     const [kind, tok, act = ''] = data.split(':');
-    if (!operator) return '只有 allowedUsers 能處理授權';
+    if (!operator) return tr('chat.access.btn.onlyOperators');
     if (kind === 'gc') return this.onGrantCard(tok, act, userId);
     if (kind === 'gr') return this.onRequestCard(tok, act, userId);
     return '';
@@ -252,7 +267,7 @@ export class AccessCommands {
 
   private async onGrantCard(tok: string, act: string, userId: number): Promise<string> {
     const c = this.cards.get(tok);
-    if (!c) return '這張授權卡已失效（daemon 重啟過），請重新 /grant';
+    if (!c) return tr('chat.access.card.expired');
     const t: Target = { chatId: c.chatId, threadId: c.threadId, bot: c.bot };
     if (act.startsWith('m') || act.startsWith('q')) {
       const n = Number(act.slice(1));
@@ -263,13 +278,13 @@ export class AccessCommands {
     }
     this.cards.delete(tok);
     if (act === 'no') {
-      if (c.messageId) await this.d.tx.edit(t, c.messageId, `${this.grantCardText(c)}\n<i>已取消。</i>`).catch(() => {});
-      return '已取消';
+      if (c.messageId) await this.d.tx.edit(t, c.messageId, `${this.grantCardText(c)}\n${tr('chat.access.card.cancelledLine')}`).catch(() => {});
+      return tr('chat.access.cancelled');
     }
     const global = act === 'g';
     if (global && !isAdmin(this.d.cfg, userId, c.bot)) {
       this.cards.set(tok, c);
-      return '全局授權只限管理者';
+      return tr('chat.access.globalAdminOnly');
     }
     const scope = global || c.chatId > 0 ? 'global' : c.chatId;
     for (const u of c.users) {
@@ -277,16 +292,16 @@ export class AccessCommands {
       audit('grant.add', { bot: c.bot, chatId: scope, userId: u.id, by: userId, minutes: c.minutes, quota: c.quota, expiresAt: g.expiresAt });
     }
     const g0 = { used: 0, at: this.now(), ...(c.quota ? { quota: c.quota } : {}), ...(c.minutes ? { expiresAt: this.now() + c.minutes * 60_000 } : {}) };
-    const html = `✅ 已${scope === 'global' ? '全局' : '在本群'}授權 ${c.users.map(mentionHtml).join('、')} 對話（${escapeHtml(fmtGrant(g0, this.now()))}）。`;
+    const html = tr(scope === 'global' ? 'chat.access.granted.global' : 'chat.access.granted.chat', { users: c.users.map(mentionHtml).join(tr('chat.access.list')), terms: escapeHtml(fmtGrant(g0, this.now())) });
     if (c.messageId) await this.d.tx.edit(t, c.messageId, html).catch(() => {});
-    return '已授權';
+    return tr('chat.access.granted');
   }
 
   private async onRequestCard(tok: string, act: string, userId: number): Promise<string> {
     const g = this.d.grants;
     const r = g.request(tok);
-    if (!r) return '這個申請已失效';
-    if (r.state !== 'pending') return r.state === 'approved' ? '已經授權過了' : '已經拒絕了';
+    if (!r) return tr('chat.access.req.expired');
+    if (r.state !== 'pending') return r.state === 'approved' ? tr('chat.access.req.alreadyApproved') : tr('chat.access.req.alreadyDenied');
     if (act.startsWith('m') || act.startsWith('q')) {
       const n = Number(act.slice(1));
       if (act[0] === 'm' && GRANT_MINUTES.some((x) => x.minutes === n)) g.updateRequest(r, { minutes: n });
@@ -298,16 +313,16 @@ export class AccessCommands {
     if (act === 'no') {
       g.updateRequest(r, { state: 'denied', decidedAt: this.now(), decidedBy: userId, nagged: false });
       audit('grant.deny', { bot: r.bot, chatId: r.chatId, userId: r.userId, by: userId });
-      for (const c of r.card ?? []) await this.d.tx.edit({ chatId: c.chatId, bot: r.bot }, c.messageId, `${this.requestText(r)}\n<i>❌ 已拒絕</i>`).catch(() => {});
-      if (r.card?.some((c) => c.chatId !== r.chatId)) await this.d.tx.send(target, `${mentionHtml({ id: r.userId, name: r.name })} 你的對話申請沒有通過。`).catch(() => {});
-      return '已拒絕';
+      for (const c of r.card ?? []) await this.d.tx.edit({ chatId: c.chatId, bot: r.bot }, c.messageId, `${this.requestText(r)}\n${tr('chat.access.req.deniedLine')}`).catch(() => {});
+      if (r.card?.some((c) => c.chatId !== r.chatId)) await this.d.tx.send(target, tr('chat.access.req.deniedNotice', { user: mentionHtml({ id: r.userId, name: r.name }) })).catch(() => {});
+      return tr('chat.access.denied');
     }
     if (act !== 'ok') return '';
     const scope = r.chatId > 0 ? 'global' : r.chatId;
     const grant = g.grant(r.bot, scope, r.userId, { minutes: r.minutes, quota: r.quota || undefined, by: userId, name: r.name });
     g.updateRequest(r, { state: 'approved', decidedAt: this.now(), decidedBy: userId });
     audit('grant.approve', { bot: r.bot, chatId: r.chatId, userId: r.userId, by: userId });
-    const done = `✅ 已授權 ${mentionHtml({ id: r.userId, name: r.name })} 對話（${escapeHtml(fmtGrant(grant, this.now()))}）。`;
+    const done = tr('chat.access.req.approved', { user: mentionHtml({ id: r.userId, name: r.name }), terms: escapeHtml(fmtGrant(grant, this.now())) });
     for (const c of r.card ?? []) await this.d.tx.edit({ chatId: c.chatId, bot: r.bot }, c.messageId, done).catch(() => {});
     if (r.card?.some((c) => c.chatId !== r.chatId)) await this.d.tx.send(target, done).catch(() => {});
     // The message that asked goes to the session now (it counts against the quota).
@@ -315,6 +330,6 @@ export class AccessCommands {
       g.consume(r.bot, r.chatId, r.userId, scope === 'global' ? 'global' : 'chat');
       void this.d.deliver({ target, text: r.text, messageId: r.messageId, fromId: r.userId, from: { id: r.userId, name: r.name } }).catch(() => {});
     }
-    return '已授權';
+    return tr('chat.access.granted');
   }
 }

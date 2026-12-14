@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { log, warn } from '../log.js';
 import type { PluginManifest } from './manifest.js';
+import { t as tr } from '../i18n/index.js';
 
 export type ServiceState = 'stopped' | 'starting' | 'running' | 'backoff' | 'failed' | 'exited';
 
@@ -131,7 +132,7 @@ export class ServiceSupervisor {
   }
 
   start(m: PluginManifest): ServiceStatus {
-    if (!m.service) throw new Error(`插件 ${m.id} 沒有 host service`);
+    if (!m.service) throw new Error(tr('integrations.plugin.noService', { id: m.id }));
     const cur = this.slots.get(m.id);
     if (cur && this.running(m.id)) return this.statusOf(m.id);
     const slot: Slot = { m, state: 'starting', restarts: cur?.restarts ?? 0, quickCrashes: 0, wanted: true };

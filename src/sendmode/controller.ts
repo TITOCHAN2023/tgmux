@@ -21,12 +21,14 @@ import { log, warn } from '../log.js';
 import type { Runner } from '../runners/types.js';
 import type { SessionRec, Target } from '../store.js';
 import type { Button, Transport } from '../transport.js';
+import { t as tr } from '../i18n/index.js';
 import {
-  AFTER_SEND_HINT,
+  afterSendHint,
+  type AfterSendHintKey,
   countSentinelLines,
   envelope,
-  NO_FINAL_REMINDER,
   noFinalNotice,
+  noFinalReminder,
   routingBlock,
   type ChatInfo,
   type ResponseKind,
@@ -115,10 +117,10 @@ export class StatusCard extends ReplyStream {
   /** Body under the header once finished (replaces "no text output"). */
   bodyHint = '';
   pages(): string[] {
-    return super.pages().map((p) => p.replace('<i>（沒有文字輸出）</i>', this.bodyHint ? `<i>${escapeHtml(this.bodyHint)}</i>` : ''));
+    return super.pages().map((p) => p.replace(tr('core.reply.noTextHtml'), this.bodyHint ? `<i>${escapeHtml(this.bodyHint)}</i>` : ''));
   }
   richPages(): string[] {
-    return super.richPages().map((p) => p.replace('*（沒有文字輸出）*', this.bodyHint ? `*${this.bodyHint}*` : ''));
+    return super.richPages().map((p) => p.replace(tr('core.reply.noTextMd'), this.bodyHint ? `*${this.bodyHint}*` : ''));
   }
 }
 
@@ -253,7 +255,7 @@ export class SendModeController {
       case 'silent': {
         // botmux: deliberate silence posts nothing. The card is closed and removed where Telegram allows.
         t.close();
-        if (card) card.bodyHint = '沒有需要回覆的內容';
+        if (card) card.bodyHint = tr('integrations.sendmode.card.nothingToReply');
         await this.host.endTurn(live, 'done');
         const del = this.host.tx.deleteMessage?.bind(this.host.tx);
         if (card && del) for (const id of card.snapshot().msgIds) await del(live.rec.target, id).catch(() => {});
@@ -273,7 +275,7 @@ export class SendModeController {
         try {
           if (!live.runner) throw new Error('no runner');
           if (this.host.isTmux(live.rec)) this.sentinelBase.set(live.rec.id, this.sentinelCount(live.rec));
-          await live.runner.send(NO_FINAL_REMINDER);
+          await live.runner.send(noFinalReminder());
           return true;
         } catch (e: any) {
           warn('sendmode reminder', e?.message);
@@ -285,8 +287,8 @@ export class SendModeController {
         const tmuxed = this.host.isTmux(live.rec);
         await this.host.tx.send(live.rec.target, escapeHtml(noFinalNotice(live.rec.agent, tmuxed))).catch(() => {});
         if (tmuxed) await this.host.screenshot(live.rec).catch(() => '');
-        if (card) card.bodyHint = '沒有收到最終答覆';
-        await this.host.endTurn(live, 'done', '沒有交付最終答覆');
+        if (card) card.bodyHint = tr('integrations.sendmode.card.noFinal');
+        await this.host.endTurn(live, 'done', tr('integrations.sendmode.card.noFinalNote'));
         return true;
       }
     }
@@ -347,7 +349,7 @@ export class SendModeController {
   private async deliver(live: SendLive, req: SendRequest, source: 'agent' | 'fallback'): Promise<SendResult> {
     const rec = live.rec;
     const kind: ResponseKind = req.kind ?? 'progress';
-    if (!['progress', 'final', 'auxiliary'].includes(kind)) throw new Error('--response-kind 只支援 progress|final|auxiliary');
+    if (!['progress', 'final', 'auxiliary'].includes(kind)) throw new Error(tr('prompts.sendmode.send.badKind'));
     const t = this.turn(rec.id);
     const tracked = this.send && t.open;
     if (tracked) {
@@ -356,17 +358,17 @@ export class SendModeController {
     }
     const text = (req.text ?? '').replace(/\s+$/, '');
     const files = req.files ?? [];
-    if (!text.trim() && !files.length) throw new Error('沒有內容可傳送（正文或附件至少一個）');
+    if (!text.trim() && !files.length) throw new Error(tr('prompts.sendmode.send.empty'));
     for (const f of files) {
       const st = fs.statSync(f);
-      if (!st.isFile()) throw new Error(`不是檔案：${f}`);
-      if (st.size > this.host.maxUpload) throw new Error(`檔案超過 Telegram 上限 50MB：${f}`);
+      if (!st.isFile()) throw new Error(tr('prompts.sendmode.send.notFile', { file: f }));
+      if (st.size > this.host.maxUpload) throw new Error(tr('prompts.sendmode.send.tooLarge', { file: f }));
     }
     const target = req.dm !== undefined ? this.host.dmTarget(rec, req.dm) : rec.target;
     const mentions = this.mentions(rec, t, req, target);
     const labels = (req.buttons ?? []).map((b) => b.trim()).filter(Boolean);
-    if (labels.length > MAX_BUTTONS) throw new Error(`--buttons 最多 ${MAX_BUTTONS} 個`);
-    if (labels.some((l) => l.length > 32)) throw new Error('--buttons 每個選項最多 32 字');
+    if (labels.length > MAX_BUTTONS) throw new Error(tr('prompts.sendmode.send.tooManyButtons', { max: MAX_BUTTONS }));
+    if (labels.some((l) => l.length > 32)) throw new Error(tr('prompts.sendmode.send.buttonTooLong'));
     let tok: string | undefined;
     const userRows: Button[][] = [];
     if (labels.length) {
@@ -381,9 +383,9 @@ export class SendModeController {
     // and 🔁 / 📸. Everything else (auxiliary, DMs, finals of queued follow-ups) is its own message.
     const card = tracked && req.dm === undefined && live.reply?.running && !live.reply.isNull ? live.reply : undefined;
     const ids: number[] = [];
-    let hintKey: keyof typeof AFTER_SEND_HINT;
+    let hintKey: AfterSendHintKey;
     if (card && kind === 'final' && !t.pendingFollowups) {
-      const body = [mentions.map((m) => m.md).join(' '), text.trim() ? text : files.length ? '📎 附件如下' : ''].filter(Boolean).join('\n');
+      const body = [mentions.map((m) => m.md).join(' '), text.trim() ? text : files.length ? tr('integrations.sendmode.card.attachmentsBelow') : ''].filter(Boolean).join('\n');
       card.replaceText(body);
       const extras = this.host.finalExtras?.(rec);
       if (userRows.length || extras?.rows.length) card.extraButtons = [...userRows, ...(extras?.rows ?? [])];
@@ -404,14 +406,15 @@ export class SendModeController {
       ids.push(...card.snapshot().msgIds.slice(-1));
     } else {
       ids.push(...(await this.standalone(live, t, { kind, text, files, target, mentions, userRows, tracked, dm: req.dm !== undefined, source })));
-      const r = tracked ? t.record(kind, text) : { hint: (this.send ? 'standalone' : kind) as keyof typeof AFTER_SEND_HINT, advanced: false };
+      const r = tracked ? t.record(kind, text) : { hint: (this.send ? 'standalone' : kind) as AfterSendHintKey, advanced: false };
       hintKey = r.hint;
       if (tracked) this.persist(live);
       const open = live.reply?.running ? live.reply : undefined;
       if (open) {
         const id = `send-${++this.progressN}`;
-        const what = kind === 'final' ? '最終答覆' : kind === 'auxiliary' ? '補充' : '訊息';
-        open.tool(`💬 ${what}：${(text || files.map((f) => f.split('/').pop()).join(', ')).replace(/\s+/g, ' ').slice(0, 100)}`, id);
+        const what = tr(kind === 'final' ? 'integrations.sendmode.card.kindFinal' : kind === 'auxiliary' ? 'integrations.sendmode.card.kindAuxiliary' : 'integrations.sendmode.card.kindMessage');
+        const preview = (text || files.map((f) => f.split('/').pop()).join(', ')).replace(/\s+/g, ' ').slice(0, 100);
+        open.tool(tr('integrations.sendmode.card.sent', { what, preview }), id);
         open.toolResult(id, true);
       }
     }
@@ -421,7 +424,7 @@ export class SendModeController {
       ...(ids[0] !== undefined ? { messageId: ids[0] } : {}),
       messageIds: ids,
       responseKind: kind,
-      hint: AFTER_SEND_HINT[hintKey] ?? '',
+      hint: afterSendHint(hintKey),
       ...(req.dm !== undefined ? { dm: target.chatId } : {}),
     };
   }
@@ -442,11 +445,11 @@ export class SendModeController {
       const parts = [`✅ ${rec.agent}`, fmtElapsed(this.now() - t.startedAt)];
       const u = this.host.showUsage() ? footerText(live.turnUsage, live.turnCtx) : '';
       if (u) parts.push(u);
-      if (o.source === 'fallback') parts.push('協定最終輸出');
+      if (o.source === 'fallback') parts.push(tr('integrations.sendmode.footer.protocolFinal'));
       if (extras?.footer) parts.push(extras.footer);
       footer = `<i>${escapeHtml(parts.join(' · '))}</i>`;
-      finalButtons = [{ text: '🔁 重試', data: `retry:${rec.id}` }];
-      if (this.host.isTmux(rec)) finalButtons.push({ text: '📸 截圖', data: `shot:${rec.id}` });
+      finalButtons = [{ text: tr('integrations.sendmode.btn.retry'), data: `retry:${rec.id}` }];
+      if (this.host.isTmux(rec)) finalButtons.push({ text: tr('integrations.sendmode.btn.shot'), data: `shot:${rec.id}` });
     }
     const mentionHtml = o.mentions.map((m) => m.html).join(' ');
     const replyTo = o.kind === 'final' && !o.dm ? t.info.replyTo : undefined;
@@ -490,26 +493,26 @@ export class SendModeController {
   private mentions(rec: SessionRec, t: SendTurn, req: SendRequest, target: Target): Mention[] {
     const list = req.mention ?? [];
     const chosen = (list.length ? 1 : 0) + (req.mentionBack ? 1 : 0) + (req.noMention ? 1 : 0);
-    if (req.noMention && (list.length || req.mentionBack)) throw new Error('--no-mention 不能和 --mention / --mention-back 一起用');
+    if (req.noMention && (list.length || req.mentionBack)) throw new Error(tr('prompts.sendmode.send.mentionConflict'));
     if (!chosen && target.chatId < 0) {
-      throw new Error('群組裡每條 tgmux send 必須三選一：--mention <user id|@username> / --mention-back / --no-mention');
+      throw new Error(tr('prompts.sendmode.send.mentionRequired'));
     }
     const out: Mention[] = [];
     if (req.mentionBack) {
       const s = t.open ? t.info.sender : undefined;
       const id = s?.id ?? (t.open && !t.info.automated ? this.host.live(rec.id)?.callerId : undefined);
-      if (!id || t.info.automated) throw new Error('本輪沒有發訊者（例如定時任務），不能用 --mention-back；改用 --mention 指定收件人或 --no-mention');
-      out.push(userMention(id, s?.name || (s?.username ? `@${s.username}` : '使用者')));
+      if (!id || t.info.automated) throw new Error(tr('prompts.sendmode.send.noSender'));
+      out.push(userMention(id, s?.name || (s?.username ? `@${s.username}` : tr('integrations.sendmode.user'))));
     }
     for (const m of list) {
       const v = m.trim();
       if (/^@\w{3,}$/.test(v)) out.push({ html: escapeHtml(v), md: v });
       else {
         const mm = v.match(/^(\d{1,15})(?::(.+))?$/);
-        if (!mm) throw new Error(`--mention 格式錯誤：${v}（用 Telegram user id、id:名字 或 @username）`);
+        if (!mm) throw new Error(tr('prompts.sendmode.send.badMention', { value: v }));
         const id = Number(mm[1]);
         const known = t.info.sender?.id === id ? t.info.sender.name : undefined;
-        out.push(userMention(id, mm[2] || known || '使用者'));
+        out.push(userMention(id, mm[2] || known || tr('integrations.sendmode.user')));
       }
     }
     return out;
@@ -520,14 +523,14 @@ export class SendModeController {
   /** `sb:<tok>:<i>` pressed. */
   async onButton(tok: string, idx: string | undefined, userId?: number): Promise<string> {
     const set = this.buttonSets.get(tok);
-    if (!set) return '這個選項已失效';
+    if (!set) return tr('integrations.sendmode.button.expired');
     const label = set.labels[Number(idx)];
     if (label === undefined) return '';
     this.buttonSets.delete(tok);
     const rec = this.host.live(set.sessionId)?.rec;
     const target = rec?.target ?? set.target;
-    void this.host.deliver({ target, text: `（點了按鈕「${label}」）`, ...(userId ? { fromId: userId } : {}) }).catch((e) => warn('sendmode button', e?.message));
-    return `已選：${label}`;
+    void this.host.deliver({ target, text: tr('prompts.sendmode.send.buttonClicked', { label }), ...(userId ? { fromId: userId } : {}) }).catch((e) => warn('sendmode button', e?.message));
+    return tr('integrations.sendmode.button.chosen', { label });
   }
 }
 
@@ -538,5 +541,5 @@ interface Mention {
 
 function userMention(id: number, name: string): Mention {
   const md = name.replace(/[[\]()]/g, '');
-  return { html: `<a href="tg://user?id=${id}">${escapeHtml(name)}</a>`, md: `[${md || '使用者'}](tg://user?id=${id})` };
+  return { html: `<a href="tg://user?id=${id}">${escapeHtml(name)}</a>`, md: `[${md || tr('integrations.sendmode.user')}](tg://user?id=${id})` };
 }

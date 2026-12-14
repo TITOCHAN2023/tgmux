@@ -13,6 +13,8 @@ import type { Manager } from '../manager.js';
 import { OverloadWatcher, type MonitorConfig } from '../monitor.js';
 import { checkBotToken, looksLikeToken } from '../probe.js';
 import { escapeHtml } from '../render.js';
+import { t } from '../i18n/index.js';
+import { localeForTarget } from '../i18n/resolve.js';
 import { saveExtraBot } from '../setup.js';
 import { configEvents, type ConfigChangeEvent } from '../config-writer.js';
 import { expandHome } from '../config.js';
@@ -75,42 +77,58 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
   if (!registeredChatSettings().some((p) => p.key === 'agent')) {
     registerChatSetting({
       key: 'agent',
-      label: '新會話預設 Agent',
+      get label() {
+        return t('dashboard.chatSetting.agent.label');
+      },
       type: 'enum',
       values: Object.keys(d.cfg.agents),
-      help: '同 /agent；只影響之後新開的會話。',
+      get help() {
+        return t('dashboard.chatSetting.agent.help');
+      },
       get: (bot, chatId) => d.store.prefs(keyOf({ chatId, bot })).agent,
       set: (bot, chatId, v) => {
-        if (v !== undefined && !d.cfg.agents[String(v)]) throw new Error(`沒有這個 agent：${v}`);
+        if (v !== undefined && !d.cfg.agents[String(v)]) throw new Error(t('dashboard.api.noAgent', { agent: String(v) }));
         d.store.setPrefs(keyOf({ chatId, bot }), { agent: v as string | undefined });
       },
     });
     registerChatSetting({
       key: 'cwd',
-      label: '新會話工作目錄',
+      get label() {
+        return t('dashboard.chatSetting.cwd.label');
+      },
       type: 'string',
-      help: '同 /cd；絕對路徑。',
+      get help() {
+        return t('dashboard.chatSetting.cwd.help');
+      },
       get: (bot, chatId) => d.store.prefs(keyOf({ chatId, bot })).cwd,
       set: (bot, chatId, v) => {
-        if (v !== undefined && !path.isAbsolute(String(v))) throw new Error('要是絕對路徑');
-        if (v !== undefined && !fs.existsSync(String(v))) throw new Error('目錄不存在');
+        if (v !== undefined && !path.isAbsolute(String(v))) throw new Error(t('dashboard.config.err.path'));
+        if (v !== undefined && !fs.existsSync(String(v))) throw new Error(t('dashboard.chatSetting.dirMissing'));
         d.store.setPrefs(keyOf({ chatId, bot }), { cwd: v as string | undefined });
       },
     });
     registerChatSetting({
       key: 'cot',
-      label: '回覆顯示工具呼叫',
+      get label() {
+        return t('dashboard.chatSetting.cot.label');
+      },
       type: 'bool',
-      help: '同 /cot。',
+      get help() {
+        return t('dashboard.chatSetting.cot.help');
+      },
       get: (bot, chatId) => d.store.chatSettings(chatId, bot).cot ?? true,
       set: (bot, chatId, v) => d.store.setChatSettings(chatId, { cot: v as boolean | undefined }, bot),
     });
     registerChatSetting({
       key: 'contextSharing',
-      label: '群組近況共享',
+      get label() {
+        return t('dashboard.chatSetting.contextSharing.label');
+      },
       type: 'bool',
       chats: 'group',
-      help: '同 /context_sharing；整個群組共用（存在主 bot 下）。',
+      get help() {
+        return t('dashboard.chatSetting.contextSharing.help');
+      },
       get: (_bot, chatId) => d.store.chatSettings(chatId, primary).contextSharing ?? d.cfg.groupContext?.enabled !== false,
       set: (_bot, chatId, v) => d.store.setChatSettings(chatId, { contextSharing: v as boolean | undefined }, primary),
     });
@@ -118,11 +136,15 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
       const cmd = d.groupCommands.reply_mode;
       registerChatSetting({
         key: 'replyMode',
-        label: '私聊回覆模式',
+        get label() {
+        return t('dashboard.chatSetting.replyMode.label');
+      },
         type: 'enum',
         values: ['chat', 'topic', 'group'],
         chats: 'private',
-        help: '同 /reply-mode。',
+        get help() {
+        return t('dashboard.chatSetting.replyMode.help');
+      },
         get: () => undefined,
         set: async (bot, chatId, v) => void (await cmd({ chatId, bot }, v === undefined ? 'inherit' : String(v), 0)),
       });
@@ -181,14 +203,14 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     botTokens: () => [...d.tokens].map(([name, token]) => ({ name, token })),
     restartById: async (id) => {
       const s = sessionById(id);
-      if (!s) throw new Error('找不到這個會話');
-      return (await d.manager.command(s.target, 'restart', '')) ?? '已重新啟動';
+      if (!s) throw new Error(t('dashboard.wiring.noSession'));
+      return (await d.manager.command(s.target, 'restart', '')) ?? t('dashboard.wiring.restarted');
     },
     sendToSession: async (id, text, by) => {
       const s = sessionById(id);
-      if (!s) throw new Error('找不到這個會話');
+      if (!s) throw new Error(t('dashboard.wiring.noSession'));
       // Same path as a Telegram message; the chat sees who sent it from the dashboard.
-      const r = await d.manager.onMessage({ target: s.target, text, auto: { notice: `<i>🖥 管理後台（${escapeHtml(by)}）傳送：</i>\n${escapeHtml(text.length > 600 ? text.slice(0, 600) + '…' : text)}` } });
+      const r = await d.manager.onMessage({ target: s.target, text, auto: { notice: t('dashboard.wiring.sentNotice', { by: escapeHtml(by), text: escapeHtml(text.length > 600 ? text.slice(0, 600) + '…' : text) }, localeForTarget(s.target)) } });
       return { sessionId: r?.sessionId ?? id };
     },
     // attentionOf comes from the Manager itself (the backend object is merged into it).
@@ -196,10 +218,10 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     bots,
     botApi: (name) => apis.get(name),
     addBot: async (name, token, agent) => {
-      if (!looksLikeToken(token)) throw new Error('token 格式不對（應該像 123456789:AAH...）');
-      if ([...d.tokens.values()].includes(token)) throw new Error('這個 token 已經被這個 daemon 的 bot 使用');
+      if (!looksLikeToken(token)) throw new Error(t('cli.setup.badTokenFormat'));
+      if ([...d.tokens.values()].includes(token)) throw new Error(t('dashboard.wiring.tokenInUse'));
       const r = await checkBotToken(token, 15);
-      if (!r.ok) throw new Error(`Telegram 驗證失敗：${(r as any).error ?? (r as any).message ?? 'token 無效'}`);
+      if (!r.ok) throw new Error(t('dashboard.wiring.verifyFailed', { error: (r as any).error ?? (r as any).message ?? t('dashboard.wiring.tokenInvalid') }));
       const { secret } = saveExtraBot(d.cfg, name, token, agent);
       return { name, username: r.username, secret };
     },
@@ -241,7 +263,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     const want = ((d.cfg.dashboard ?? {}) as any).miniApp?.menuButton !== false;
     if (!api || !url || !want) return;
     for (const uid of adminsFor(d.cfg, name)) {
-      await api.setChatMenuButton({ chat_id: uid, menu_button: { type: 'web_app', text: '管理後台', web_app: { url } } }).catch((e: any) => warn(`setChatMenuButton ${name}/${uid}`, e?.message));
+      await api.setChatMenuButton({ chat_id: uid, menu_button: { type: 'web_app', text: t('dashboard.wiring.menuButton', undefined, localeForTarget({ chatId: uid, bot: name })), web_app: { url } } }).catch((e: any) => warn(`setChatMenuButton ${name}/${uid}`, e?.message));
     }
   };
   /** Bot specs are copies of config.bots: keep the live-editable fields in step after a dashboard edit. */
@@ -267,19 +289,19 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     const bot = botOf(target);
     const admin = adminsFor(d.cfg, bot).includes(userId) || d.cfg.admins.includes(userId);
     const viewer = miniAppSettings(d.cfg).viewers && (allowedFor(d.cfg, bot).includes(userId) || d.cfg.allowedUsers.includes(userId));
-    if (!admin && !viewer) return '只有管理者可以開啟管理後台。';
+    if (!admin && !viewer) return t('dashboard.dash.adminsOnly');
     const url = miniAppUrl(d.cfg);
     if (!url) {
       return admin
-        ? '管理後台目前只能在主機上用 <code>tgmux dashboard</code> 印出的連結登入。\n要在 Telegram 裡直接開（Mini App），請把 <code>dashboard.publicUrl</code> 設成 https 的對外網址（反向代理），再傳 /dash。'
-        : '管理後台還沒有設定 https 對外網址，無法在 Telegram 裡開啟。';
+        ? t('dashboard.dash.noPublicUrlAdmin')
+        : t('dashboard.dash.noPublicUrl');
     }
-    if (target.chatId < 0) return 'Telegram 只允許在私聊裡開 Mini App：請私訊我 /dash。';
+    if (target.chatId < 0) return t('dashboard.dash.privateOnly');
     const api = apis.get(bot);
-    if (!api) return `管理後台：${escapeHtml(url)}（console 模式沒有 Mini App 按鈕）`;
-    await api.sendMessage(target.chatId, `${admin ? '管理後台' : '管理後台（唯讀）'}：用 Telegram 身分直接登入，不需要 token。`, {
+    if (!api) return t('dashboard.dash.consoleUrl', { url: escapeHtml(url) });
+    await api.sendMessage(target.chatId, admin ? t('dashboard.dash.openAdmin') : t('dashboard.dash.openViewer'), {
       ...(target.threadId ? { message_thread_id: target.threadId } : {}),
-      reply_markup: { inline_keyboard: [[{ text: '開啟管理後台', web_app: { url } }]] },
+      reply_markup: { inline_keyboard: [[{ text: t('dashboard.dash.openButton'), web_app: { url } }]] },
     });
     return '';
   };

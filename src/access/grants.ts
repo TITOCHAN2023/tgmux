@@ -13,6 +13,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { t } from '../i18n/index.js';
 
 export interface Grant {
   /** Messages allowed in total (undefined = unlimited). */
@@ -253,21 +254,21 @@ export class GrantStore {
 
 /** Card choices for the grant length. */
 export const GRANT_MINUTES: { minutes: number; label: string }[] = [
-  { minutes: 60, label: '1 小時' },
-  { minutes: 480, label: '8 小時' },
-  { minutes: 1440, label: '1 天' },
-  { minutes: 10080, label: '7 天' },
-  { minutes: 0, label: '永久' },
+  { minutes: 60, get label() { return t('chat.grants.len.1h'); } },
+  { minutes: 480, get label() { return t('chat.grants.len.8h'); } },
+  { minutes: 1440, get label() { return t('chat.grants.len.1d'); } },
+  { minutes: 10080, get label() { return t('chat.grants.len.7d'); } },
+  { minutes: 0, get label() { return t('chat.grants.len.forever'); } },
 ];
 
 export const GRANT_QUOTAS = [3, 10, 50, 0];
 
 export function fmtGrant(g: Grant, now = Date.now()): string {
   const parts: string[] = [];
-  parts.push(g.quota !== undefined ? `剩 ${Math.max(0, g.quota - g.used)}/${g.quota} 則` : '不限則數');
+  parts.push(g.quota !== undefined ? t('chat.grants.left', { left: Math.max(0, g.quota - g.used), quota: g.quota }) : t('chat.grants.unlimited'));
   if (g.expiresAt) {
     const m = Math.max(0, Math.round((g.expiresAt - now) / 60_000));
-    parts.push(m >= 1440 ? `${Math.round(m / 1440)} 天後到期` : m >= 60 ? `${Math.round(m / 60)} 小時後到期` : `${m} 分鐘後到期`);
-  } else parts.push('不過期');
-  return parts.join('，');
+    parts.push(m >= 1440 ? t('chat.grants.expDays', { n: Math.round(m / 1440) }) : m >= 60 ? t('chat.grants.expHours', { n: Math.round(m / 60) }) : t('chat.grants.expMinutes', { n: m }));
+  } else parts.push(t('chat.grants.noExpiry'));
+  return parts.join(t('chat.grants.join'));
 }

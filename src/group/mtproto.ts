@@ -7,6 +7,7 @@
  * gramjs is an optional dependency and is loaded lazily, so the daemon runs without it.
  */
 import type { SecretStore } from '../secrets.js';
+import { t } from '../i18n/index.js';
 import type { GroupConfig } from './types.js';
 
 export const USER_SESSION_SECRET = 'tg-user-session';
@@ -78,7 +79,7 @@ export function loadGram(): Promise<GramModule> {
       }
     }
     gramCache = undefined;
-    throw new MtprotoUnavailable(`找不到 gramjs（npm 套件 telegram）：在 tgmux 目錄執行 npm install telegram（${(lastErr as Error)?.message ?? lastErr}）`);
+    throw new MtprotoUnavailable(t('automation.group.mt.noGramjs', { error: String((lastErr as Error)?.message ?? lastErr) }));
   })());
 }
 
@@ -102,10 +103,10 @@ function clientOptions(mod: GramModule, cfg?: GroupConfig['mtproto']): Record<st
 export function describeMtprotoError(e: any): string {
   const msg = String(e?.errorMessage || e?.message || e);
   const secs = Number(e?.seconds);
-  if (/FLOOD_WAIT|FloodWait/i.test(msg) || (Number.isFinite(secs) && secs > 0)) return `Telegram 限流（flood wait），請 ${Number.isFinite(secs) ? secs : '一段時間'} 秒後再試`;
-  if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/i.test(msg)) return '帳號登入已失效：在主機上執行 tgmux group login 重新登入';
-  if (/CHANNELS_TOO_MUCH/i.test(msg)) return '這個帳號加入的群組／頻道已達上限，請先退出一些';
-  if (/USER_RESTRICTED|PEER_FLOOD/i.test(msg)) return '這個帳號被 Telegram 限制（可能被判定為濫用），暫時無法建群';
+  if (/FLOOD_WAIT|FloodWait/i.test(msg) || (Number.isFinite(secs) && secs > 0)) return Number.isFinite(secs) ? t('automation.group.mt.floodSecs', { n: secs }) : t('automation.group.mt.flood');
+  if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/i.test(msg)) return t('automation.group.mt.sessionGone');
+  if (/CHANNELS_TOO_MUCH/i.test(msg)) return t('automation.group.mt.tooManyChannels');
+  if (/USER_RESTRICTED|PEER_FLOOD/i.test(msg)) return t('automation.group.mt.restricted');
   return msg.slice(0, 200);
 }
 
@@ -157,10 +158,10 @@ export class GramUserClient implements UserClient {
     const client = new mod.TelegramClient(new mod.StringSession(this.session.session), this.session.apiId, this.session.apiHash, clientOptions(mod, this.cfg));
     try {
       await client.connect();
-      if (!(await client.checkAuthorization())) throw new MtprotoError('帳號登入已失效：在主機上執行 tgmux group login 重新登入');
+      if (!(await client.checkAuthorization())) throw new MtprotoError(t('automation.group.mt.sessionGone'));
       const upd = await client.invoke(new Api.channels.CreateChannel({ megagroup: true, title: title.slice(0, 128), about: about.slice(0, 255) }));
       const ch = (upd?.chats ?? []).find((c: any) => c?.className === 'Channel' || c?.megagroup);
-      if (!ch) throw new MtprotoError('Telegram 沒有回傳新群組');
+      if (!ch) throw new MtprotoError(t('automation.group.mt.noChat'));
       const channel = new Api.InputChannel({ channelId: ch.id, accessHash: ch.accessHash });
       const chatId = Number(`-100${String(ch.id)}`);
       const failures: CreatedChat['failures'] = [];
@@ -203,34 +204,34 @@ export interface LoginIO {
  */
 export async function loginInteractive(io: LoginIO, cfg: GroupConfig['mtproto'] = {}, load: () => Promise<GramModule> = loadGram): Promise<UserSession> {
   const mod = await load();
-  io.log('需要 api_id 和 api_hash：用這個帳號登入 https://my.telegram.org → API development tools 建立一個應用程式取得。');
+  io.log(t('automation.group.mt.needApi'));
   const apiId = Number((await io.ask('api_id')).trim());
-  if (!Number.isSafeInteger(apiId) || apiId <= 0) throw new MtprotoError('api_id 應該是數字');
-  const apiHash = (await io.hidden('api_hash（輸入時不會顯示）')).trim();
-  if (!/^[0-9a-f]{32}$/i.test(apiHash)) throw new MtprotoError('api_hash 應該是 32 個十六進位字元');
+  if (!Number.isSafeInteger(apiId) || apiId <= 0) throw new MtprotoError(t('automation.group.mt.badApiId'));
+  const apiHash = (await io.hidden(t('automation.group.mt.askApiHash'))).trim();
+  if (!/^[0-9a-f]{32}$/i.test(apiHash)) throw new MtprotoError(t('automation.group.mt.badApiHash'));
   const client = new mod.TelegramClient(new mod.StringSession(''), apiId, apiHash, clientOptions(mod, cfg));
   let aborted: Error | undefined;
   try {
     await client.start({
-      phoneNumber: async () => (await io.ask('手機號碼（含國碼，例如 +886912345678）')).trim(),
-      phoneCode: async () => (await io.ask('Telegram 傳給你的登入碼')).trim(),
-      password: async (hint?: string) => io.hidden(`兩步驟驗證密碼${hint ? `（提示：${hint}）` : ''}（輸入時不會顯示）`),
+      phoneNumber: async () => (await io.ask(t('automation.group.mt.askPhone'))).trim(),
+      phoneCode: async () => (await io.ask(t('automation.group.mt.askCode'))).trim(),
+      password: async (hint?: string) => io.hidden(hint ? t('automation.group.mt.askPasswordHint', { hint }) : t('automation.group.mt.askPassword')),
       firstAndLastNames: async () => {
-        throw new MtprotoError('這個手機號碼還沒有 Telegram 帳號；tgmux 不會幫你註冊新帳號');
+        throw new MtprotoError(t('automation.group.mt.noAccount'));
       },
       onError: async (e: Error) => {
         if (e instanceof MtprotoError || /輸入已結束|input closed/i.test(e?.message ?? '')) {
           aborted = e;
           return true;
         }
-        io.log(`登入錯誤：${describeMtprotoError(e)}（請再試一次）`);
+        io.log(t('automation.group.mt.loginError', { error: describeMtprotoError(e) }));
         return false;
       },
     });
     if (aborted) throw aborted;
     const me = await client.getMe().catch(() => undefined);
     const session = String(client.session.save() ?? '');
-    if (!session) throw new MtprotoError('登入沒有產生 session');
+    if (!session) throw new MtprotoError(t('automation.group.mt.noSession'));
     return { apiId, apiHash, session, userId: me?.id !== undefined ? String(me.id) : undefined, username: me?.username || undefined, savedAt: new Date().toISOString() };
   } finally {
     await client.disconnect().catch(() => {});

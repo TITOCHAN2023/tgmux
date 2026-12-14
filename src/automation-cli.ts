@@ -5,7 +5,8 @@ import { formatBots, type BotRow } from './bots.js';
 import { callIpc } from './ipc.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
 import { readHostToken } from './api/tokens.js';
-import { formatResult, parseScheduleArgv, SCHEDULE_USAGE } from './schedule/commands.js';
+import { formatResult, parseScheduleArgv, scheduleUsage } from './schedule/commands.js';
+import { t } from './i18n/index.js';
 import { workflowClient } from './workflow/commands.js';
 import { loadConfig } from './config.js';
 import { workflowsDir } from './data-wiring.js';
@@ -23,7 +24,7 @@ function callerAuth(): Record<string, string | undefined> {
 
 export async function scheduleCmd(args: string[]): Promise<number> {
   if (!args.length || args.includes('--help') || args.includes('-h')) {
-    console.log(SCHEDULE_USAGE);
+    console.log(scheduleUsage());
     return args.length ? 0 : 1;
   }
   let req: ReturnType<typeof parseScheduleArgv> & { json?: boolean };
@@ -58,7 +59,7 @@ export async function handoffCmd(args: string[]): Promise<number> {
   }
   const [bot, ...words] = args;
   if (!bot || bot.startsWith('-')) {
-    console.error('usage: tgmux handoff <bot> <message>   (message may come from stdin)\n交接內容建議包含：目前結論、相關上下文、期望下一步、完成標準。');
+    console.error(t('automation.handoff.usage'));
     return 1;
   }
   let text = words.join(' ');
@@ -68,7 +69,7 @@ export async function handoffCmd(args: string[]): Promise<number> {
     return 1;
   }
   const r = await callIpc(paths.sock, { op: 'handoff', ...auth, bot, text }, 120_000);
-  console.log(`已交接給 ${r.username ? '@' + r.username : r.bot}`);
+  console.log(t('automation.handoff.done', { bot: r.username ? '@' + r.username : r.bot }));
   return 0;
 }
 
@@ -85,9 +86,9 @@ export async function workflowCmd(args: string[]): Promise<number> {
       }
     },
     readStdin: async () => {
-      let t = '';
-      for await (const c of process.stdin) t += c;
-      return t;
+      let buf = '';
+      for await (const c of process.stdin) buf += c;
+      return buf;
     },
   });
 }

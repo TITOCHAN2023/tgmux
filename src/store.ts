@@ -80,6 +80,8 @@ export interface TurnState {
 
 /** Chat-wide (all topics) preferences. */
 export interface ChatSettings {
+  /** /lang: this chat's UI language (en | zh-TW | auto); unset = the bot / global config. */
+  locale?: 'en' | 'zh-TW' | 'auto';
   /** Show tool-call lines in replies (/cot). Default true. */
   cot?: boolean;
   /** /context-sharing on|off: overrides config groupContext.enabled for this chat (stored under the primary bot). */

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { Config } from '../config.js';
 import type { RouteRegistry } from '../dashboard/routes.js';
+import { t } from '../i18n/index.js';
 import { keyOf, type SessionRec, type Target } from '../store.js';
 import type { Button } from '../transport.js';
 import { registerWorkflowRoutes } from './api.js';
@@ -50,7 +51,7 @@ export function makeWorkflowWiring(o: WorkflowWiringDeps) {
     busy: (t) => manager.listSessions().some((v) => v.status === 'busy' && keyOf(v.target) === keyOf(t)),
     stop: async (t) => void (await manager.command(t, 'stop', '')),
     hasBot: (b) => o.bots.some((x) => x.name === b),
-    checkAgent: (a) => (cfg.agents[a] ? undefined : `沒有這個 agent：${a}`),
+    checkAgent: (a) => (cfg.agents[a] ? undefined : t('workflow.wiring.noAgent', { name: a })),
     maxConcurrent: wcfg.maxConcurrent,
     ...(wcfg.pollMs ? { pollMs: wcfg.pollMs } : {}),
     ...(wcfg.boardMs !== undefined ? { boardMs: wcfg.boardMs } : {}),

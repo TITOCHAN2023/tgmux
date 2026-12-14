@@ -9,6 +9,7 @@ import { audit } from '../audit.js';
 import type { Config } from '../config.js';
 import { applyConfigPatch, configSchema, configValues, ConfigValidationError, readRawConfig } from '../config-writer.js';
 import { log } from '../log.js';
+import { t, tDyn } from '../i18n/index.js';
 import type { SessionView } from '../manager.js';
 import { snapshot, type MonitorConfig, type SessionCounts } from '../monitor.js';
 import type { TermScope } from './auth.js';
@@ -103,8 +104,9 @@ export interface CoreDeps {
 const SID = /^[0-9a-f-]{36}$/;
 const BOT = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
-function need<T>(v: T | undefined | null, what = '這個功能'): T {
-  if (v === undefined || v === null) throw new ApiError(404, `${what}目前無法使用`);
+/** `feature`: a `dashboard.feature.*` key suffix naming what is missing. */
+function need<T>(v: T | undefined | null, feature = 'generic'): T {
+  if (v === undefined || v === null) throw new ApiError(404, t('dashboard.api.unavailable', { what: tDyn(`dashboard.feature.${feature}`) }));
   return v;
 }
 
@@ -141,7 +143,7 @@ function shq(s: string): string {
 /** A command that reproduces the session's CLI launch on the host (secret-looking flags masked). */
 export function reproCommand(cfg: Config, s: SessionView): string {
   const spec = cfg.agents[s.agent];
-  if (!spec) return `# agent「${s.agent}」已不在設定中`;
+  if (!spec) return t('dashboard.repro.agentGone', { agent: s.agent });
   const argv = [...spec.command];
   if (spec.driver === 'claude-tmux' || spec.driver === 'claude-stream') argv.push('--permission-mode', cfg.permissionMode, ...cfg.extraArgs);
   const masked = argv.map((x, i) => {
@@ -151,7 +153,7 @@ export function reproCommand(cfg: Config, s: SessionView): string {
     return x;
   });
   const lines = [`cd ${shq(s.cwd)} && ${masked.map(shq).join(' ')}`];
-  if (s.attach) lines.push(`# 進入正在執行的終端：${s.attach}`);
+  if (s.attach) lines.push(t('dashboard.repro.attach', { attach: s.attach }));
   return lines.join('\n');
 }
 
@@ -177,7 +179,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
   const usernameOf = (bot?: string) => b.bots?.().find((x) => x.name === (bot ?? x.name) && (bot ? true : x.primary))?.username;
   const by = (c: { who: { role: string; userId?: number }; remote: string }) => (c.who.userId ? `tg:${c.who.userId}` : `owner@${c.remote}`);
   const active = (id: string) => {
-    if (!b.isActiveSession(sid(id))) throw new ApiError(404, '找不到這個會話（可能已關閉）');
+    if (!b.isActiveSession(sid(id))) throw new ApiError(404, t('dashboard.api.noSession'));
     return b.listSessions().find((s) => s.id === id);
   };
 
@@ -215,7 +217,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       body: true,
       handler: async (c) => {
         const ids: unknown = c.body.ids;
-        if (!Array.isArray(ids) || !ids.length || ids.length > 100) throw new ApiError(400, '要給 1 到 100 個會話 id');
+        if (!Array.isArray(ids) || !ids.length || ids.length > 100) throw new ApiError(400, t('dashboard.api.cleanupIds'));
         const results: { id: string; ok: boolean }[] = [];
         for (const raw of ids) {
           const id = sid(String(raw));
@@ -232,7 +234,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       body: true,
       handler: async (c) => {
         const hours = parseIdleHours(c.body.hours);
-        if (hours === null) throw new ApiError(400, 'hours 只能是 1 / 24 / 72 / 168 / 336 / 720 / 0');
+        if (hours === null) throw new ApiError(400, t('dashboard.api.cleanupHours'));
         const rows = b.listSessions().map((s) => ({ id: s.id, status: s.status, updatedAt: s.updatedAt, locked: b.sessionMeta?.isLocked(s.id), attention: attention(s.id) }));
         const r = await cleanupIdle(rows, hours, (id) => b.closeById(id), { dryRun: c.body.dryRun === true });
         if (c.body.dryRun !== true) {
@@ -247,7 +249,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       path: '/:id/lock',
       body: true,
       handler: (c) => {
-        const meta = need(b.sessionMeta, '鎖定');
+        const meta = need(b.sessionMeta, 'lock');
         active(c.params.id);
         meta.setLocked(c.params.id, c.body.locked !== false, by(c));
         audit('dashboard.lock', { session: c.params.id, locked: c.body.locked !== false, by: by(c) });
@@ -258,7 +260,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       method: 'POST',
       path: '/:id/restart',
       handler: async (c) => {
-        const fn = need(b.restartById, '重啟 CLI');
+        const fn = need(b.restartById, 'restart');
         active(c.params.id);
         const msg = await fn(c.params.id);
         audit('dashboard.restart', { session: c.params.id, by: by(c) });
@@ -269,7 +271,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       method: 'GET',
       path: '/:id/repro',
       handler: (c) => {
-        const s = need(active(c.params.id), '會話');
+        const s = need(active(c.params.id), 'session');
         return { command: reproCommand(d.cfg, s) };
       },
     },
@@ -279,10 +281,10 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       body: true,
       maxBody: 16 * 1024,
       handler: async (c) => {
-        const fn = need(b.sendToSession, '從後台傳訊息');
+        const fn = need(b.sendToSession, 'send');
         active(c.params.id);
         const text = typeof c.body.text === 'string' ? c.body.text.trim() : '';
-        if (!text || text.length > 8000) throw new ApiError(400, '內容要是 1 到 8000 字');
+        if (!text || text.length > 8000) throw new ApiError(400, t('dashboard.api.sendLength'));
         const r = await fn(c.params.id, text, by(c));
         log(`dashboard: message to ${c.params.id.slice(0, 8)} from ${c.remote}`);
         audit('dashboard.send', { session: c.params.id, by: by(c), chars: text.length });
@@ -295,7 +297,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       body: true,
       handler: (c) => {
         active(c.params.id);
-        if (!b.terminalOf(c.params.id)) throw new ApiError(409, '這個會話目前沒有運作中的 tmux 終端');
+        if (!b.terminalOf(c.params.id)) throw new ApiError(409, t('dashboard.api.noTerminal'));
         const scope: TermScope = c.body.scope === 'write' ? 'write' : 'read';
         const link = d.termLink(c.params.id, scope);
         if (scope === 'write') audit('dashboard.term_link', { session: c.params.id, remote: c.remote, by: by(c) });
@@ -307,8 +309,8 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       method: 'GET',
       path: '/:id/messages',
       handler: async (c) => {
-        const s = need(b.listSessions().find((x) => x.id === sid(c.params.id)) ?? b.listClosed?.().find((x) => x.id === c.params.id) as SessionView | undefined, '會話');
-        const search = need(b.historySearch, '訊息紀錄');
+        const s = need(b.listSessions().find((x) => x.id === sid(c.params.id)) ?? b.listClosed?.().find((x) => x.id === c.params.id) as SessionView | undefined, 'session');
+        const search = need(b.historySearch, 'history');
         const limit = Math.min(100, Math.max(1, Number(c.url.searchParams.get('limit')) || 30));
         const events = await search({ chatId: s.target.chatId, bot: s.target.bot, limit: limit * 3 });
         const mine = events.filter((e) => (s.target.threadId ? (e.threadId ?? 0) === s.target.threadId : true)).slice(-limit);
@@ -348,7 +350,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
   // ---------------------------------------------------------------- bots
   const api = (name: string): BotApi => {
     const a = b.botApi?.(botOf(name));
-    if (!a) throw new ApiError(409, `bot「${name}」沒有連上 Telegram（console 模式或啟動失敗）`);
+    if (!a) throw new ApiError(409, t('dashboard.api.botOffline', { name }));
     return a;
   };
   reg.register('/api/bots', [
@@ -364,12 +366,12 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       role: 'owner',
       body: true,
       handler: async (c) => {
-        const fn = need(b.addBot, '新增 bot');
+        const fn = need(b.addBot, 'addBot');
         const name = String(c.body.name ?? '').trim().toLowerCase();
         const token = String(c.body.token ?? '').trim();
         const agent = c.body.agent ? String(c.body.agent) : undefined;
-        if (!BOT.test(name)) throw new ApiError(400, 'bot 名稱：1–32 個小寫英數、_ 或 -，開頭是英數');
-        if (agent && !d.cfg.agents[agent]) throw new ApiError(400, `沒有這個 agent：${agent}`);
+        if (!BOT.test(name)) throw new ApiError(400, t('dashboard.api.botNameRule'));
+        if (agent && !d.cfg.agents[agent]) throw new ApiError(400, t('dashboard.api.noAgent', { agent }));
         try {
           const r = await fn(name, token, agent);
           log(`dashboard: added bot ${r.name} from ${c.remote}`);
@@ -398,7 +400,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         const str = (k: string, max: number) => {
           const v = c.body[k];
           if (v === undefined) return undefined;
-          if (typeof v !== 'string' || v.length > max) throw new ApiError(400, `${k} 最多 ${max} 字`);
+          if (typeof v !== 'string' || v.length > max) throw new ApiError(400, t('dashboard.api.maxChars', { key: k, n: max }));
           return v;
         };
         const name = str('name', 64);
@@ -418,10 +420,10 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       maxBody: 3 * 1024 * 1024,
       handler: async (c) => {
         const a = api(c.params.name);
-        if (!a.setMyProfilePhoto) throw new ApiError(501, '這版 Bot API 程式庫不支援 setMyProfilePhoto，請用 @BotFather 設定頭像');
+        if (!a.setMyProfilePhoto) throw new ApiError(501, t('dashboard.api.noProfilePhoto'));
         const b64 = String(c.body.jpegBase64 ?? '');
         const buf = Buffer.from(b64, 'base64');
-        if (buf.length < 100 || buf[0] !== 0xff || buf[1] !== 0xd8) throw new ApiError(400, '頭像要是 JPEG 圖片');
+        if (buf.length < 100 || buf[0] !== 0xff || buf[1] !== 0xd8) throw new ApiError(400, t('dashboard.api.photoJpeg'));
         const { InputFile } = await import('grammy');
         await a.setMyProfilePhoto({ type: 'static', photo: new InputFile(buf, 'avatar.jpg') });
         audit('dashboard.bot_photo', { bot: c.params.name, by: by(c) });
@@ -454,7 +456,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       method: 'GET',
       path: '',
       handler: async () => {
-        const refs = await need(b.chats, '聊天清單')();
+        const refs = await need(b.chats, 'chats')();
         const sessions = b.listSessions();
         const rows = await Promise.all(
           refs.slice(0, 300).map(async (r) => ({
@@ -504,15 +506,15 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         const changed: string[] = [];
         for (const [k, v] of Object.entries(c.body)) {
           const p = chatSettingProviders.find((x) => x.key === k);
-          if (!p) throw new ApiError(400, `不認得的設定 ${k}`, { field: k });
+          if (!p) throw new ApiError(400, t('dashboard.api.unknownSetting', { key: k }), { field: k });
           if (v !== null && v !== undefined) {
             const ok = p.type === 'bool' ? typeof v === 'boolean' : p.type === 'enum' ? typeof v === 'string' && !!p.values?.includes(v) : p.type === 'int' ? Number.isInteger(v) : typeof v === 'string' && v.length <= 1024;
-            if (!ok) throw new ApiError(400, `${p.label}：值不合法`, { field: k });
+            if (!ok) throw new ApiError(400, t('dashboard.config.err.field', { label: p.label, msg: t('dashboard.api.badValue') }), { field: k });
           }
           try {
             await p.set(bot, chatId, v === null ? undefined : v, by(c));
           } catch (e: any) {
-            throw new ApiError(400, `${p.label}：${e?.message || e}`, { field: k });
+            throw new ApiError(400, t('dashboard.config.err.field', { label: p.label, msg: e?.message || e }), { field: k });
           }
           changed.push(k);
         }
@@ -524,7 +526,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       method: 'GET',
       path: '/:bot/:chatId/messages',
       handler: async (c) => {
-        const fn = need(b.botMessages, '訊息紀錄');
+        const fn = need(b.botMessages, 'history');
         const list = await fn(botOf(c.params.bot), chatIdOf(c.params.chatId), 200);
         const cutoff = Date.now() - 48 * 3600_000;
         return { messages: list.map((m) => ({ ...m, text: m.text.slice(0, 300), recallable: m.ts > cutoff })) };
@@ -538,15 +540,15 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         const bot = botOf(c.params.bot);
         const chatId = chatIdOf(c.params.chatId);
         const ids: unknown = c.body.messageIds;
-        if (!Array.isArray(ids) || !ids.length || ids.length > 50) throw new ApiError(400, '一次撤回 1 到 50 則');
+        if (!Array.isArray(ids) || !ids.length || ids.length > 50) throw new ApiError(400, t('dashboard.api.deleteCount'));
         // Only the bot's own messages from its history are offered; re-check here.
-        const own = new Set((await need(b.botMessages, '訊息紀錄')(bot, chatId, 500)).map((m) => m.messageId));
+        const own = new Set((await need(b.botMessages, 'history')(bot, chatId, 500)).map((m) => m.messageId));
         const a = api(bot);
         const results: { messageId: number; ok: boolean; error?: string }[] = [];
         for (const raw of ids) {
           const id = Number(raw);
           if (!Number.isSafeInteger(id) || !own.has(id)) {
-            results.push({ messageId: id, ok: false, error: '不是這個 bot 發的訊息' });
+            results.push({ messageId: id, ok: false, error: t('dashboard.api.notOwnMessage') });
             continue;
           }
           try {
@@ -566,7 +568,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       handler: async (c) => {
         const bot = botOf(c.params.bot);
         const chatId = chatIdOf(c.params.chatId);
-        if (chatId > 0) throw new ApiError(400, '私聊不能退出');
+        if (chatId > 0) throw new ApiError(400, t('dashboard.api.cantLeavePrivate'));
         await api(bot).leaveChat(chatId);
         chatInfoCache.delete(`${bot}/${chatId}`);
         log(`dashboard: bot ${bot} left chat ${chatId} (by ${by(c)})`);
@@ -623,7 +625,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       method: 'GET',
       path: '',
       handler: (c) => {
-        const ledger = need(b.insights, '數據洞察');
+        const ledger = need(b.insights, 'insights');
         const events = ledger.read(sinceParam(c.url, '7d'));
         const agent = c.url.searchParams.get('agent');
         return { ...summarizeInsights(agent ? events.filter((e) => e.agent === agent) : events), since: sinceParam(c.url, '7d') };
@@ -637,7 +639,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       method: 'GET',
       path: '',
       role: 'owner',
-      handler: async () => ({ terminals: (await need(b.hostTerminals, '主機終端').list()).map((t) => ({ ...t, path: d.hostLink(t.name) })) }),
+      handler: async () => ({ terminals: (await need(b.hostTerminals, 'hostTerminals').list()).map((t) => ({ ...t, path: d.hostLink(t.name) })) }),
     },
     {
       method: 'POST',
@@ -645,7 +647,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       role: 'owner',
       handler: async (c) => {
         try {
-          const t = await need(b.hostTerminals, '主機終端').create();
+          const t = await need(b.hostTerminals, 'hostTerminals').create();
           log(`dashboard: host terminal ${t.name} opened from ${c.remote}`);
           audit('dashboard.host_terminal', { name: t.name, action: 'create', remote: c.remote });
           return { ...t, path: d.hostLink(t.name) };
@@ -660,8 +662,8 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       path: '/:name/kill',
       role: 'owner',
       handler: async (c) => {
-        const ok = await need(b.hostTerminals, '主機終端').kill(c.params.name);
-        if (!ok) throw new ApiError(404, '找不到這個終端');
+        const ok = await need(b.hostTerminals, 'hostTerminals').kill(c.params.name);
+        if (!ok) throw new ApiError(404, t('dashboard.api.noHostTerminal'));
         audit('dashboard.host_terminal', { name: c.params.name, action: 'kill', remote: c.remote });
         return { ok };
       },

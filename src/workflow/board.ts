@@ -1,3 +1,4 @@
+import { t, tDyn, type Locale } from '../i18n/index.js';
 import { escapeHtml } from '../render.js';
 import { edgesOf, gateOf, nodeKind, topoOrder, triggerOf, type NodeDef, type WorkflowDef } from './spec.js';
 
@@ -22,20 +23,25 @@ export const NODE_ICON: Record<NodeStatus, string> = {
   cancelled: '⏹',
 };
 
-export const NODE_LABEL: Record<NodeStatus, string> = {
-  pending: '等待中',
-  gate: '等待核准',
-  queued: '排隊中',
-  running: '執行中',
-  ok: '完成',
-  error: '失敗',
-  blocked: '受阻',
-  skipped: '略過',
-  rejected: '已拒絕',
-  cancelled: '已取消',
-};
+const NODE_STATUSES: NodeStatus[] = ['pending', 'gate', 'queued', 'running', 'ok', 'error', 'blocked', 'skipped', 'rejected', 'cancelled'];
+const RUN_STATUSES: RunStatus[] = ['running', 'ok', 'failed', 'aborted', 'cancelled', 'interrupted'];
 
-export const RUN_LABEL: Record<RunStatus, string> = { running: '執行中', ok: '完成', failed: '失敗', aborted: '已中止', cancelled: '已取消', interrupted: 'daemon 重啟而中斷' };
+export function nodeLabel(s: NodeStatus, loc?: Locale): string {
+  return tDyn(`workflow.status.node.${s}`, undefined, s, loc);
+}
+
+export function runLabel(s: RunStatus, loc?: Locale): string {
+  return tDyn(`workflow.status.run.${s}`, undefined, s, loc);
+}
+
+/** Label maps in the current locale (getters, evaluated on access). */
+function labelMap<K extends string>(keys: K[], fn: (k: K) => string): Record<K, string> {
+  return Object.defineProperties({} as Record<K, string>, Object.fromEntries(keys.map((k) => [k, { get: () => fn(k), enumerable: true }])));
+}
+
+export const NODE_LABEL: Record<NodeStatus, string> = labelMap(NODE_STATUSES, (s) => nodeLabel(s));
+
+export const RUN_LABEL: Record<RunStatus, string> = labelMap(RUN_STATUSES, (s) => runLabel(s));
 
 export const TERMINAL = new Set<NodeStatus>(['ok', 'error', 'skipped', 'rejected', 'cancelled']);
 
@@ -52,34 +58,40 @@ export function topicLink(chatId: number, threadId: number | undefined): string 
 }
 
 function triggerText(n: NodeDef): string {
-  const t = triggerOf(n);
-  if (t === 'all' || edgesOf(n).length < 2) return '';
-  if (t === 'any') return '（任一完成）';
-  if (t === 'done') return '（全部結束）';
-  return `（至少 ${t.quorum} 個）`;
+  const trig = triggerOf(n);
+  if (trig === 'all' || edgesOf(n).length < 2) return '';
+  if (trig === 'any') return t('workflow.board.trigger.any');
+  if (trig === 'done') return t('workflow.board.trigger.done');
+  return t('workflow.board.trigger.quorum', { n: trig.quorum });
 }
 
 function condText(c: any): string {
   const node = c.node ?? c.step;
-  const subj = c.param ? `參數 ${c.param}` : node ? `${node}${c.field ? `.${c.field}` : ''}` : (c.field ?? '');
+  const subj = c.param ? t('workflow.board.cond.param', { name: c.param }) : node ? `${node}${c.field ? `.${c.field}` : ''}` : (c.field ?? '');
   const op = ['contains', 'matches', 'equals', 'notEquals', 'gt', 'gte', 'lt', 'lte', 'status'].find((k) => c[k] !== undefined)!;
-  const sym: Record<string, string> = { contains: '包含', matches: '符合', equals: '=', notEquals: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤', status: '狀態 =' };
-  return `${c.not ? '非 ' : ''}${subj.trim() ? subj + ' ' : ''}${sym[op]} ${JSON.stringify(c[op])}`;
+  const sym: Record<string, string> = { contains: t('workflow.board.cond.contains'), matches: t('workflow.board.cond.matches'), equals: '=', notEquals: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤', status: t('workflow.board.cond.status') };
+  return `${c.not ? t('workflow.board.cond.not') : ''}${subj.trim() ? subj + ' ' : ''}${sym[op]} ${JSON.stringify(c[op])}`;
 }
 
 function nodeLine(n: NodeDef, def: WorkflowDef): string {
   const kind = nodeKind(n);
   const deps = edgesOf(n).map((e) => (e.when ? `${e.from}[${condText(e.when)}]` : e.from));
-  const where = (n.target ?? def.nodeTarget ?? 'here') === 'topic' ? '新話題' : '這裡';
+  const where = (n.target ?? def.nodeTarget ?? 'here') === 'topic' ? t('workflow.board.where.topic') : t('workflow.board.where.here');
   const who = kind === 'agent' ? [n.bot, n.agent, n.model, n.effort].filter(Boolean).join('/') : '';
   const bits = [
-    kind === 'send' ? '發訊息' : kind === 'gate' ? '人工決定' : kind === 'loop' ? `迴圈 ≤${n.maxIterations} 輪，直到 ${condText(n.until)}` : `agent${who ? `（${who}）` : ''} · ${where}`,
-    gateOf(n) && kind !== 'gate' ? '需核准' : '',
-    n.result ? `結果欄位 ${Object.keys(n.result).join(',')}` : '',
-    n.revisitTo?.length ? `可退回 ${n.revisitTo.join(',')}` : '',
-    n.when ? `條件 ${condText(n.when)}` : '',
+    kind === 'send'
+      ? t('workflow.board.kind.send')
+      : kind === 'gate'
+        ? t('workflow.board.kind.gate')
+        : kind === 'loop'
+          ? t('workflow.board.kind.loop', { n: n.maxIterations, cond: condText(n.until) })
+          : `agent${who ? t('workflow.paren', { text: who }) : ''} · ${where}`,
+    gateOf(n) && kind !== 'gate' ? t('workflow.board.needsApproval') : '',
+    n.result ? t('workflow.board.resultFields', { fields: Object.keys(n.result).join(',') }) : '',
+    n.revisitTo?.length ? t('workflow.board.revisitTo', { ids: n.revisitTo.join(',') }) : '',
+    n.when ? t('workflow.board.when', { cond: condText(n.when) }) : '',
   ].filter(Boolean);
-  return `${n.id}${n.title ? `「${n.title}」` : ''}${deps.length ? ` ← ${deps.join(', ')}${triggerText(n)}` : ''} — ${bits.join(' · ')}`;
+  return `${n.id}${n.title ? t('workflow.quote', { text: n.title }) : ''}${deps.length ? ` ← ${deps.join(', ')}${triggerText(n)}` : ''} — ${bits.join(' · ')}`;
 }
 
 /** Plain-text DAG summary (one line per node, loop bodies indented). */
@@ -94,7 +106,7 @@ export function describeDef(def: WorkflowDef): string {
       for (const bid of topoOrder(n.body)) lines.push(`    ◦ ${nodeLine(b.get(bid)!, def)}`);
     }
   }
-  const head = [def.description, def.params && Object.keys(def.params).length ? `參數：${Object.entries(def.params).map(([k, p]) => `${k}${p.default !== undefined ? `=${p.default}` : p.required ? '（必填）' : ''}`).join(' ')}` : ''].filter(Boolean);
+  const head = [def.description, def.params && Object.keys(def.params).length ? t('workflow.board.params', { list: Object.entries(def.params).map(([k, p]) => `${k}${p.default !== undefined ? `=${p.default}` : p.required ? t('workflow.board.required') : ''}`).join(' ') }) : ''].filter(Boolean);
   return [...head, ...lines].join('\n');
 }
 
@@ -145,14 +157,18 @@ export function boardHtml(run: BoardRun): string {
     const link = n.threadId ? topicLink(run.target.chatId, n.threadId) : undefined;
     const name = `<code>${escapeHtml(n.id)}</code>${d?.title ? ` ${escapeHtml(d.title)}` : ''}`;
     const extra = [
-      n.bot && n.bot !== '' ? `（${escapeHtml(n.bot)}）` : '',
-      n.iteration && n.maxIterations && !n.loop ? ` ↻ 第 ${n.iteration}/${n.maxIterations} 輪` : '',
-      n.attempt > 1 && !n.maxIterations ? ` · 第 ${n.attempt} 次` : '',
+      n.bot && n.bot !== '' ? t('workflow.paren', { text: escapeHtml(n.bot) }) : '',
+      n.iteration && n.maxIterations && !n.loop ? t('workflow.board.round', { i: n.iteration, max: n.maxIterations }) : '',
+      n.attempt > 1 && !n.maxIterations ? t('workflow.board.attempt', { n: n.attempt }) : '',
       dur(n.startedAt, TERMINAL.has(n.status) ? n.finishedAt : undefined),
-      n.status === 'running' || n.status === 'queued' || n.status === 'gate' || n.status === 'blocked' ? `（${NODE_LABEL[n.status]}）` : '',
+      n.status === 'running' || n.status === 'queued' || n.status === 'gate' || n.status === 'blocked' ? t('workflow.paren', { text: nodeLabel(n.status) }) : '',
       n.choice ? ` → ${escapeHtml(n.choice)}` : '',
-      link ? ` <a href="${link}">話題</a>` : '',
-      n.block?.reason && n.status === 'blocked' ? `：${escapeHtml(n.block.reason.slice(0, 120))}` : n.error && n.status === 'error' ? `：${escapeHtml(n.error.slice(0, 120))}` : '',
+      link ? ` <a href="${link}">${t('workflow.board.topicLink')}</a>` : '',
+      n.block?.reason && n.status === 'blocked'
+        ? t('workflow.colon', { text: escapeHtml(n.block.reason.slice(0, 120)) })
+        : n.error && n.status === 'error'
+          ? t('workflow.colon', { text: escapeHtml(n.error.slice(0, 120)) })
+          : '',
     ].join('');
     return `${indent}${NODE_ICON[n.status]} ${name}${extra}`;
   };
@@ -167,10 +183,10 @@ export function boardHtml(run: BoardRun): string {
       const border = bdef ? topoOrder(bdef) : body.map((x) => x.id);
       for (const bid of border) {
         const b = byId.get(bid);
-        if (b) lines.push(line(b, '　　'));
+        if (b) lines.push(line(b, t('workflow.board.indent')));
       }
     }
   }
-  const head = `🧩 Workflow <b>${escapeHtml(run.workflow)}</b>（run <code>${run.id}</code>）${run.status === 'running' ? ` — ${done}/${top.length}` : ` — ${RUN_LABEL[run.status]}${dur(run.startedAt, run.finishedAt)}`}`;
+  const head = t('workflow.board.head', { name: escapeHtml(run.workflow), id: run.id, tail: run.status === 'running' ? ` — ${done}/${top.length}` : ` — ${runLabel(run.status)}${dur(run.startedAt, run.finishedAt)}` });
   return [head, ...lines, run.reason && run.status !== 'running' ? `\n${escapeHtml(run.reason)}` : ''].filter(Boolean).join('\n');
 }

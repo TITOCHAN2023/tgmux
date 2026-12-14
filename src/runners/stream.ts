@@ -7,6 +7,7 @@ import { sandboxArgv } from './sandbox.js';
 import { summarizeTool, type AskRequest, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
 import { ClaudeStreamUsage } from './usage.js';
 import { STOP_GRACE_MS, stopChild } from './child.js';
+import { t } from '../i18n/index.js';
 
 /**
  * Runs `claude -p` with stream-json in and out, kept alive across turns.
@@ -104,8 +105,8 @@ export class StreamRunner implements Runner {
               id: e.request_id,
               title: summarizeTool(r.tool_name, r.input).replace(/^🔧 /, ''),
               options: [
-                { id: 'allow', label: '✅ 允許' },
-                { id: 'deny', label: '❌ 拒絕' },
+                { id: 'allow', label: t('core.runners.perm.allow') },
+                { id: 'deny', label: t('core.runners.perm.reject') },
               ],
             });
           } else {

@@ -22,6 +22,9 @@ h1 { font-size: 16px; font-weight: 600; margin: 0; }
 .brand { font-weight: 600; letter-spacing: .02em; }
 .search { margin-left: auto; color: var(--muted); min-width: 220px; text-align: left; }
 .search kbd { float: right; font: 11px var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; margin-left: 12px; }
+.bar .lang { font-size: 12px; padding: 2px 4px; color: var(--muted); border-color: transparent; background: transparent; }
+.bar .lang:hover, .bar .lang:focus { border-color: var(--line); }
+body:not(.authed) .bar .lang, .term-page .bar .lang { margin-left: auto; }
 body:not(.authed) .only-auth { display: none !important; }
 .only-narrow { display: none; }
 

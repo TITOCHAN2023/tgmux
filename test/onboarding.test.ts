@@ -111,3 +111,31 @@ test('pickDefaultAgent prefers an installed agent', () => {
   assert.equal(U.pickDefaultAgent({ ...cfg, defaultAgent: 'claude' }, rows), 'codex');
   assert.equal(U.pickDefaultAgent({ ...cfg, defaultAgent: 'codex' }, rows), 'codex');
 });
+
+test('i18n: doctor, setup and config validation speak English under en', async () => {
+  const { withLocale } = await import('../src/i18n/index.ts');
+  const CW = await import('../src/config-writer.ts');
+  const cjk = /[一-鿿]/;
+  withLocale('en', () => {
+    const old = D.formatCheck(D.checkNode('18.0.0'));
+    assert.equal(old, '✗ Node.js: v18.0.0 (20 or later required)\n    → Upgrade Node.js, e.g. nvm install 20');
+    const sock = D.formatCheck(D.checkSocketPath('/tmp/' + 'x'.repeat(120)));
+    assert.match(sock, /^✗ IPC socket path: 125 bytes, over the unix socket limit/);
+    assert.doesNotMatch(D.formatCheck(D.privacyCheck('bot', false)), cjk);
+    assert.doesNotMatch(U.setupHelp(), cjk);
+    assert.match(U.setupHelp(), /--locale <en\|zh-TW\|auto>/);
+    assert.doesNotMatch(U.PERMISSION_MODES.map((m) => m.desc).join('\n'), cjk);
+    assert.throws(() => U.parseSetupArgs(['--bogus']), /^Error: Unknown option: --bogus/);
+    const field = CW.fieldOf('idleMinutes')!.field;
+    assert.equal(field.label, 'Stop an idle CLI after (minutes)');
+    assert.throws(() => CW.normalizeValue(field, 0, {}), /Stop an idle CLI after \(minutes\): minimum 1/);
+    const schema = CW.configSchema({});
+    for (const f of schema.fields.filter((x) => !x.path.startsWith('d2test'))) assert.doesNotMatch(`${f.group} ${f.label} ${f.help ?? ''}`, cjk, f.path);
+    assert.ok(schema.fields.some((f) => f.path === 'locale') && schema.fields.some((f) => f.path === 'bots.*.locale'));
+  });
+  // zh-TW stays as it was.
+  assert.equal(D.formatCheck(D.checkNode('18.0.0')), '✗ Node.js：v18.0.0（需要 20 以上）\n    → 升級 Node.js，例如用 nvm install 20');
+  assert.equal(CW.fieldOf('idleMinutes')!.field.label, '閒置多久停止 CLI（分鐘）');
+  assert.deepEqual(U.parseSetupArgs(['-y', '--locale', 'auto']).locale, 'auto');
+  assert.throws(() => U.parseSetupArgs(['--locale', 'fr']));
+});

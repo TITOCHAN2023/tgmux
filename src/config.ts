@@ -5,6 +5,8 @@ import { audit } from './audit.js';
 import { SecretStore } from './secrets.js';
 import { readPrivateFile } from './secure-fs.js';
 import type { GroupConfig, GroupCreationDefaults } from './group/types.js';
+import { setDefaultLocale, t, type LocaleSetting, type MessageKey } from './i18n/index.js';
+import { defaultLocaleFor } from './i18n/resolve.js';
 
 /** How tgmux drives an agent CLI. */
 export type Driver =
@@ -44,23 +46,35 @@ export interface SandboxSpec {
   net?: boolean;
 }
 
+/** A built-in agent whose description follows the active locale (read at display time); assigning it pins a value. */
+function builtin(key: MessageKey, spec: Omit<AgentSpec, 'description'>): AgentSpec {
+  return Object.defineProperty(spec, 'description', {
+    enumerable: true,
+    configurable: true,
+    get: () => t(key),
+    set(this: AgentSpec, v: string | undefined) {
+      Object.defineProperty(this, 'description', { value: v, enumerable: true, configurable: true, writable: true });
+    },
+  }) as AgentSpec;
+}
+
 export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
   // tmux: the real TUI runs in tmux; `/attach` gives the command to watch or type into it.
-  claude: { driver: 'claude-tmux', command: ['claude'], description: 'Claude Code（tmux TUI）' },
-  codex: { driver: 'codex-tmux', command: ['codex'], description: 'OpenAI Codex（app-server + tmux TUI）' },
-  agy: { driver: 'tui', command: ['agy'], options: { profile: 'agy' }, description: 'Antigravity（tmux TUI）' },
-  opencode: { driver: 'tui', command: ['opencode'], options: { profile: 'opencode' }, description: 'OpenCode（tmux TUI，從 SQLite 讀輸出；無 sqlite3／python3 時改用畫面擷取）' },
-  cursor: { driver: 'tui', command: ['cursor-agent'], options: { profile: 'cursor' }, description: 'Cursor Agent（tmux TUI，畫面擷取；未實測）' },
-  kimi: { driver: 'tui', command: ['kimi'], options: { profile: 'kimi' }, description: 'Kimi Code（tmux TUI，OSC 7501；未實測）' },
-  copilot: { driver: 'tui', command: ['copilot'], options: { profile: 'copilot' }, description: 'GitHub Copilot CLI（tmux TUI，畫面擷取；未實測）' },
-  gemini: { driver: 'tui', command: ['gemini'], options: { profile: 'gemini' }, description: 'Gemini CLI（tmux TUI，畫面擷取；未實測）' },
+  claude: builtin('core.config.agent.claude', { driver: 'claude-tmux', command: ['claude'] }),
+  codex: builtin('core.config.agent.codex', { driver: 'codex-tmux', command: ['codex'] }),
+  agy: builtin('core.config.agent.agy', { driver: 'tui', command: ['agy'], options: { profile: 'agy' } }),
+  opencode: builtin('core.config.agent.opencode', { driver: 'tui', command: ['opencode'], options: { profile: 'opencode' } }),
+  cursor: builtin('core.config.agent.cursor', { driver: 'tui', command: ['cursor-agent'], options: { profile: 'cursor' } }),
+  kimi: builtin('core.config.agent.kimi', { driver: 'tui', command: ['kimi'], options: { profile: 'kimi' } }),
+  copilot: builtin('core.config.agent.copilot', { driver: 'tui', command: ['copilot'], options: { profile: 'copilot' } }),
+  gemini: builtin('core.config.agent.gemini', { driver: 'tui', command: ['gemini'], options: { profile: 'gemini' } }),
   // headless: structured protocols, no terminal.
-  'claude-headless': { driver: 'claude-stream', command: ['claude'], description: 'Claude Code（stream-json，無終端）' },
-  'codex-headless': { driver: 'codex-app', command: ['codex'], description: 'Codex（app-server，無終端）' },
-  'agy-acp': { driver: 'acp', command: ['agy', 'acp'], description: 'Antigravity（ACP，無終端）' },
-  'opencode-acp': { driver: 'acp', command: ['opencode', 'acp'], description: 'OpenCode（ACP，無終端）' },
-  'gemini-acp': { driver: 'acp', command: ['gemini', '--experimental-acp'], description: 'Gemini CLI（ACP，無終端）' },
-  'qoder-acp': { driver: 'acp', command: ['qodercli', '--acp'], description: 'Qoder CLI（ACP，無終端）' },
+  'claude-headless': builtin('core.config.agent.claude-headless', { driver: 'claude-stream', command: ['claude'] }),
+  'codex-headless': builtin('core.config.agent.codex-headless', { driver: 'codex-app', command: ['codex'] }),
+  'agy-acp': builtin('core.config.agent.agy-acp', { driver: 'acp', command: ['agy', 'acp'] }),
+  'opencode-acp': builtin('core.config.agent.opencode-acp', { driver: 'acp', command: ['opencode', 'acp'] }),
+  'gemini-acp': builtin('core.config.agent.gemini-acp', { driver: 'acp', command: ['gemini', '--experimental-acp'] }),
+  'qoder-acp': builtin('core.config.agent.qoder-acp', { driver: 'acp', command: ['qodercli', '--acp'] }),
 };
 
 /**
@@ -68,6 +82,11 @@ export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
  * the bot's value wins. See docs/chat-features.md.
  */
 export interface ChatOptions {
+  /**
+   * UI language: "en", "zh-TW" or "auto" (Telegram language_code of the sender). Per bot wins
+   * over global; a chat's /lang wins over both. Unset in an existing config = zh-TW (src/i18n/resolve.ts).
+   */
+  locale?: LocaleSetting;
   /** Users ignored everywhere (admins / allowedUsers cannot be blocked). */
   blockedUsers?: number[];
   /** Anyone may DM the bot (talk only; operating commands still need allowedUsers). */
@@ -310,6 +329,7 @@ export function loadConfig(): Config {
   if (fs.existsSync(paths.config)) {
     raw = JSON.parse(fs.readFileSync(paths.config, 'utf8'));
   }
+  setDefaultLocale(defaultLocaleFor(raw.locale, fs.existsSync(paths.config)));
   const cfg: Config = { ...DEFAULTS, ...raw };
   cfg.defaultCwd = expandHome(cfg.defaultCwd);
   cfg.allowedUsers = (cfg.allowedUsers || []).map(Number).filter(Number.isFinite);
@@ -333,8 +353,25 @@ export function loadConfig(): Config {
 export function writeDefaultConfig(): boolean {
   if (fs.existsSync(paths.config)) return false;
   const { agents: _a, ...rest } = DEFAULTS;
-  fs.writeFileSync(paths.config, JSON.stringify({ ...rest, defaultCwd: '~' }, null, 2) + '\n', { mode: 0o600 });
+  // Fresh install: English unless the environment says Chinese (TGMUX_LOCALE / LANG).
+  const locale = defaultLocaleFor(undefined, false);
+  fs.writeFileSync(paths.config, JSON.stringify({ locale, ...rest, defaultCwd: '~' }, null, 2) + '\n', { mode: 0o600 });
   return true;
+}
+
+/**
+ * Process default locale for CLI commands, before (or without) a full loadConfig: the
+ * config's `locale`, zh-TW for an existing config without one, else TGMUX_LOCALE / LANG, else en.
+ */
+export function initLocaleFromConfig(): void {
+  let raw: { locale?: unknown } = {};
+  const exists = fs.existsSync(paths.config);
+  try {
+    if (exists) raw = JSON.parse(fs.readFileSync(paths.config, 'utf8'));
+  } catch {
+    /* unreadable config: loadConfig reports it */
+  }
+  setDefaultLocale(defaultLocaleFor(raw?.locale, exists));
 }
 
 let secretStore: SecretStore | undefined;

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AgentSpec } from '../config.js';
 import { scrubEnv } from '../env.js';
+import { t } from '../i18n/index.js';
 import type { GroupConfig } from './types.js';
 
 export const DEFAULT_TITLE_LEN = 20;
@@ -11,8 +12,8 @@ const DEFAULT_TIMEOUT_MS = 45_000;
 /** 「新會話 MM/DD HH:mm」 in the given IANA time zone. */
 export function placeholderTitle(now: Date = new Date(), timeZone?: string): string {
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(now);
-  const p = (t: string) => parts.find((x) => x.type === t)?.value ?? '00';
-  return `新會話 ${p('month')}/${p('day')} ${p('hour') === '24' ? '00' : p('hour')}:${p('minute')}`;
+  const p = (type: string) => parts.find((x) => x.type === type)?.value ?? '00';
+  return t('automation.group.title.placeholder', { month: p('month'), day: p('day'), hour: p('hour') === '24' ? '00' : p('hour'), minute: p('minute') });
 }
 
 /** First `n` characters (code points) of the first meaningful line, whitespace collapsed. */
@@ -23,7 +24,7 @@ export function truncateTitle(text: string, n = DEFAULT_TITLE_LEN): string {
 
 export function buildTitlePrompt(text: string, maxLen: number): string {
   const excerpt = text.replace(/\s+/g, ' ').trim().slice(0, 500);
-  return `用不超過 ${maxLen} 個字總結下面這則需求，當作會話標題（繁體中文；原文是英文就用英文）。只輸出標題本身，不要引號、句號或任何解釋：\n\n${excerpt}`;
+  return t('automation.group.title.prompt', { max: maxLen, excerpt });
 }
 
 /** Pick the answer line out of one-shot CLI stdout (some CLIs print progress lines first). */
@@ -85,13 +86,13 @@ export interface TitlerPlan {
 
 /** Decide how (and whether) to auto-title for an agent. */
 export function planTitler(cfg: GroupConfig | undefined, spec: AgentSpec | undefined): TitlerPlan {
-  const t = cfg?.autoTitle ?? {};
-  const maxLen = Number.isInteger(t.maxLen) && t.maxLen! > 0 ? t.maxLen! : DEFAULT_TITLE_LEN;
-  const timeoutMs = Number.isFinite(t.timeoutMs) && t.timeoutMs! > 0 ? t.timeoutMs! : DEFAULT_TIMEOUT_MS;
-  if (t.enabled === false) return { reason: 'disabled', timeoutMs, maxLen };
+  const at = cfg?.autoTitle ?? {};
+  const maxLen = Number.isInteger(at.maxLen) && at.maxLen! > 0 ? at.maxLen! : DEFAULT_TITLE_LEN;
+  const timeoutMs = Number.isFinite(at.timeoutMs) && at.timeoutMs! > 0 ? at.timeoutMs! : DEFAULT_TIMEOUT_MS;
+  if (at.enabled === false) return { reason: 'disabled', timeoutMs, maxLen };
   // A host-side call would escape the agent's file sandbox.
   if (spec?.sandbox) return { reason: 'sandboxed', timeoutMs, maxLen };
-  const argv = t.command?.length ? [...t.command] : oneShotCommand(spec);
+  const argv = at.command?.length ? [...at.command] : oneShotCommand(spec);
   if (!argv) return { reason: 'unsupported', timeoutMs, maxLen };
   return { argv, timeoutMs, maxLen };
 }

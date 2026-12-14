@@ -17,6 +17,7 @@ import { expandHome } from '../config.js';
 import type { Store } from '../store.js';
 import type { GrantStore } from './grants.js';
 import { idList, opt } from './opts.js';
+import { t } from '../i18n/index.js';
 
 export type Via = 'operator' | 'oncall' | 'chatAll' | 'grant' | 'global' | 'p2pOpen' | 'bot';
 
@@ -82,7 +83,7 @@ export class AccessGate {
   command(bot: string, cmd: string, arg: string, v: TalkVerdict, known: boolean, ownSession?: boolean): string | undefined {
     if (v.operator) return undefined;
     const guest = v.via === 'grant' || v.via === 'global';
-    if (guest && opt(this.cfg, bot, 'restrictGrantCommands')) return '你的授權只能對話，不能使用斜線指令。';
+    if (guest && opt(this.cfg, bot, 'restrictGrantCommands')) return t('chat.gate.noCommands');
     if (!known) return undefined;
     const c = cmd.toLowerCase();
     const a = arg.trim().toLowerCase();
@@ -95,7 +96,7 @@ export class AccessGate {
     if (c === 'assistant' && (!a || a === 'status' || a === 'claim')) return undefined;
     // botmux: the topic starter may close their own per-topic session.
     if (c === 'close' && ownSession) return undefined;
-    return '這個指令需要操作權（allowedUsers）。你目前只能和我對話。';
+    return t('chat.gate.needOperator');
   }
 
   // ---------------------------------------------------------------- oncall

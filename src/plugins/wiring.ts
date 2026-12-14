@@ -20,6 +20,7 @@ import { PluginError, PluginRegistry } from './registry.js';
 import { pluginSkillText, sessionExtension } from './session.js';
 import type { SessionExtension } from '../extension.js';
 import { ServiceSupervisor } from './supervisor.js';
+import { t as tr } from '../i18n/index.js';
 
 type CommandFn = (target: Target, arg: string, userId: number, meta?: unknown) => Promise<string>;
 
@@ -79,10 +80,10 @@ export function makePluginWiring(d: PluginWiringDeps) {
     return async (target, arg, userId, meta) => {
       const bot = target.bot ?? d.bots[0];
       const owners = registry.effective(bot).filter((m) => m.commands?.commands.some((c) => c.name === `/${name}`));
-      if (!owners.length) return '這個 bot 沒有啟用提供這個指令的插件。';
-      if (owners.length > 1) return `多個插件同時宣告了 /${escapeHtml(name)}（${owners.map((m) => escapeHtml(m.id)).join('、')}），這個指令已停用。`;
+      if (!owners.length) return tr('integrations.plugin.cmdNotEnabled');
+      if (owners.length > 1) return tr('integrations.plugin.cmdConflict', { name: escapeHtml(name), owners: owners.map((m) => escapeHtml(m.id)).join(tr('integrations.plugin.listSep')) });
       const m = owners[0];
-      if (!supervisor.running(m.id)) return `插件指令暫不可用：${escapeHtml(m.id)} 的 host service 沒有在執行。`;
+      if (!supervisor.running(m.id)) return tr('integrations.plugin.cmdServiceDown', { id: escapeHtml(m.id) });
       try {
         const text = await callPluginCommand(m, supervisor.token(m.id), {
           command: `/${name}`,
@@ -97,7 +98,7 @@ export function makePluginWiring(d: PluginWiringDeps) {
         return text ? escapeHtml(text) : '';
       } catch (e: any) {
         warn(`plugin ${m.id}: /${name}`, e?.message);
-        return '插件指令暫不可用（服務離線、逾時或回應不合法）。';
+        return tr('integrations.plugin.cmdFailed');
       }
     };
   }
@@ -135,16 +136,16 @@ export function makePluginWiring(d: PluginWiringDeps) {
 
   function manifestOrThrow(id: string): PluginManifest {
     const m = registry.manifest(id);
-    if (!m) throw new PluginError(`沒有安裝插件 ${id}（或安裝內容已損壞）`);
+    if (!m) throw new PluginError(tr('integrations.plugin.notInstalledOrCorrupt', { id }));
     return m;
   }
 
   async function serviceAction(action: 'start' | 'stop' | 'restart', id: string) {
     const m = manifestOrThrow(id);
-    if (!m.service) throw new PluginError(`插件 ${id} 沒有 host service`);
+    if (!m.service) throw new PluginError(tr('integrations.plugin.noService', { id }));
     if (action === 'stop') return supervisor.stop(id);
     const r = registry.get(id);
-    if (!r?.enabled && !r?.bots.length) throw new PluginError(`插件 ${id} 還沒啟用（tgmux plugin enable ${id}）`);
+    if (!r?.enabled && !r?.bots.length) throw new PluginError(tr('integrations.plugin.notEnabled', { id }));
     audit('plugin.service', { id, action });
     return action === 'start' ? supervisor.start(m) : supervisor.restart(m);
   }
@@ -215,7 +216,7 @@ export function makePluginWiring(d: PluginWiringDeps) {
       if (req.action === 'skill') {
         const bot = req.session ? sessionBot?.(req.session) : undefined;
         const text = pluginSkillText(registry, String(req.ref ?? ''), bot);
-        if (!text) throw new Error(`找不到插件 skill：${req.ref}`);
+        if (!text) throw new Error(tr('integrations.plugin.skillNotFound', { ref: req.ref }));
         return { text };
       }
       // Everything below (reload included: it re-reads plugin code and restarts services) is a host op.
@@ -241,7 +242,7 @@ export function makePluginWiring(d: PluginWiringDeps) {
           body: true,
           handler: async (c) => {
             const source = String(c.body?.source ?? '').trim();
-            if (!source) throw new ApiError(400, '請填寫來源', { field: 'source' });
+            if (!source) throw new ApiError(400, tr('integrations.plugin.sourceRequired'), { field: 'source' });
             try {
               const r = registry.install(source, { link: !!c.body?.link, running: (id) => supervisor.running(id) });
               await reload();
@@ -271,7 +272,7 @@ export function makePluginWiring(d: PluginWiringDeps) {
           body: true,
           handler: async (c) => {
             const action = c.body?.action;
-            if (!['start', 'stop', 'restart'].includes(action)) throw new ApiError(400, 'action 只能是 start / stop / restart');
+            if (!['start', 'stop', 'restart'].includes(action)) throw new ApiError(400, tr('integrations.plugin.badAction'));
             try {
               return await serviceAction(action, c.params.id);
             } catch (e: any) {
@@ -283,7 +284,7 @@ export function makePluginWiring(d: PluginWiringDeps) {
           method: 'GET',
           path: '/:id/logs',
           handler: (c) => {
-            if (!registry.get(c.params.id)) throw new ApiError(404, '沒有這個插件');
+            if (!registry.get(c.params.id)) throw new ApiError(404, tr('integrations.plugin.noSuchPlugin'));
             return supervisor.tail(c.params.id, 200);
           },
         },

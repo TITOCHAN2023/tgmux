@@ -8,6 +8,7 @@
  */
 import crypto from 'node:crypto';
 import type { AskRequest } from './types.js';
+import { t } from '../i18n/index.js';
 
 export type AskAnswers = string[][] | undefined;
 type Q = AskRequest['questions'][number];
@@ -232,7 +233,7 @@ export function describeToolInput(input: unknown, max = 1500): string {
   if (!input || typeof input !== 'object') return '';
   const i = input as Record<string, unknown>;
   const lines: string[] = [];
-  if (typeof i.description === 'string' && i.description.trim()) lines.push(`說明：${i.description.trim()}`);
+  if (typeof i.description === 'string' && i.description.trim()) lines.push(t('core.runners.ask.description', { text: i.description.trim() }));
   if (typeof i.command === 'string') lines.push(`$ ${i.command}`);
   const rest = Object.fromEntries(Object.entries(i).filter(([k]) => k !== 'description' && k !== 'command'));
   if (Object.keys(rest).length) lines.push(JSON.stringify(rest, null, 1));
@@ -278,6 +279,6 @@ export function opencodeHookOutput(req: AskRequest, answers: AskAnswers): string
 
 /** Plain-text rendering of an answer set, for logs and the closed question message. */
 export function describeAnswers(req: AskRequest, answers: AskAnswers): string {
-  if (!answers) return '（未回答）';
-  return req.questions.map((q, i) => `${q.header || q.question}: ${joinAnswer(answers[i]) || '（略過）'}`).join('\n');
+  if (!answers) return t('core.runners.ask.unanswered');
+  return req.questions.map((q, i) => `${q.header || q.question}: ${joinAnswer(answers[i]) || t('core.runners.ask.skipped')}`).join('\n');
 }

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { audit } from '../audit.js';
+import { t } from '../i18n/index.js';
 import { ApiError, type RouteContext, type RouteDef, type RouteRegistry } from '../dashboard/routes.js';
 import type { HookEngine, HookSpec } from '../hooks/index.js';
 import { SKILLS } from '../sendmode/skills.js';
@@ -54,12 +55,12 @@ function hookRoutes(d: DashboardRouteDeps): RouteDef[] {
   const specOf = (b: any): HookSpec => {
     const kind = b?.kind === 'http' ? 'http' : 'command';
     const target = String(b?.target ?? '').trim();
-    if (!target) throw new ApiError(400, '請填寫指令或網址', { field: 'target' });
-    if (kind === 'http' && !/^https?:\/\/\S+$/.test(target)) throw new ApiError(400, '網址要以 http:// 或 https:// 開頭', { field: 'target' });
+    if (!target) throw new ApiError(400, t('dashboard.ext.noTarget'), { field: 'target' });
+    if (kind === 'http' && !/^https?:\/\/\S+$/.test(target)) throw new ApiError(400, t('dashboard.ext.badUrl'), { field: 'target' });
     return { event: b?.event, ...(kind === 'http' ? { url: target } : { command: target }), ...(b?.enabled === false ? { enabled: false } : {}), ...(b?.mode === 'sync' ? { mode: 'sync' } : {}), ...(typeof b?.timeoutMs === 'number' ? { timeoutMs: b.timeoutMs } : {}) };
   };
   const checkEvent = (ev: unknown) => {
-    if (!d.hooks.view().events.includes(String(ev))) throw new ApiError(400, '沒有這個事件', { field: 'event' });
+    if (!d.hooks.view().events.includes(String(ev))) throw new ApiError(400, t('dashboard.ext.noEvent'), { field: 'event' });
   };
   return [
     { method: 'GET', path: '', handler: () => d.hooks.view() },
@@ -102,7 +103,7 @@ function hookRoutes(d: DashboardRouteDeps): RouteDef[] {
               return n;
             }),
           );
-          if (!found) throw new ApiError(404, '找不到這個 hook');
+          if (!found) throw new ApiError(404, t('dashboard.ext.noHook'));
           audit('hooks.update', { id: c.params.id, by: who(c) });
           return { ok: true };
         }),
@@ -114,7 +115,7 @@ function hookRoutes(d: DashboardRouteDeps): RouteDef[] {
         wrap(() => {
           let found = false;
           d.hooks.edit((l) => l.filter((h) => (h.id === c.params.id ? ((found = true), false) : true)));
-          if (!found) throw new ApiError(404, '找不到這個 hook');
+          if (!found) throw new ApiError(404, t('dashboard.ext.noHook'));
           audit('hooks.remove', { id: c.params.id, by: who(c) });
           return { ok: true };
         }),
@@ -189,12 +190,12 @@ function connectorRoutes(d: DashboardRouteDeps): RouteDef[] {
         wrap(() => {
           const b = c.body ?? {};
           const name = String(b.name ?? '').trim().slice(0, 80);
-          if (!name) throw new ApiError(400, '請填寫名稱', { field: 'name' });
-          const t = b.target ?? {};
-          const chatId = t.chatId === undefined || t.chatId === '' || t.chatId === null ? undefined : Number(t.chatId);
-          if (chatId !== undefined && !Number.isSafeInteger(chatId)) throw new ApiError(400, '聊天室 id 要是整數', { field: 'target.chatId' });
-          const threadId = t.threadId ? Number(t.threadId) : undefined;
-          const bot = t.bot ? String(t.bot) : undefined;
+          if (!name) throw new ApiError(400, t('dashboard.ext.noName'), { field: 'name' });
+          const tg = b.target ?? {};
+          const chatId = tg.chatId === undefined || tg.chatId === '' || tg.chatId === null ? undefined : Number(tg.chatId);
+          if (chatId !== undefined && !Number.isSafeInteger(chatId)) throw new ApiError(400, t('dashboard.ext.badChatId'), { field: 'target.chatId' });
+          const threadId = tg.threadId ? Number(tg.threadId) : undefined;
+          const bot = tg.bot ? String(tg.bot) : undefined;
           if (b.kind === 'trigger') {
             const { token, rec } = d.tokens.create(name, { bots: [bot ?? '*'], chats: [chatId ?? '*'], trigger: true });
             audit('api.token_create', { id: rec.id, by: who(c) });
@@ -234,7 +235,7 @@ function connectorRoutes(d: DashboardRouteDeps): RouteDef[] {
           const id = c.params.id;
           const enabled = !!c.body?.enabled;
           if (isTok(id)) {
-            if (!d.tokens.setEnabled(tokId(id), enabled)) throw new ApiError(404, '找不到這個接入點');
+            if (!d.tokens.setEnabled(tokId(id), enabled)) throw new ApiError(404, t('dashboard.ext.noConnector'));
           } else d.connectors.update(id, { enabled }, d.setSecret);
           audit('webhook.toggle', { id, enabled, by: who(c) });
           return { ok: true };
@@ -247,7 +248,7 @@ function connectorRoutes(d: DashboardRouteDeps): RouteDef[] {
         wrap(() => {
           const id = c.params.id;
           const ok = isTok(id) ? d.tokens.revoke(tokId(id)) : d.connectors.remove(id);
-          if (!ok) throw new ApiError(404, '找不到這個接入點');
+          if (!ok) throw new ApiError(404, t('dashboard.ext.noConnector'));
           audit('webhook.remove', { id, by: who(c) });
           return { ok: true };
         }),
@@ -282,7 +283,7 @@ function skillRoutes(d: DashboardRouteDeps): RouteDef[] {
         wrap(() => {
           const src = c.body?.source;
           const source = typeof src === 'string' ? src : src?.url ? `${src.url}${src.ref ? `#${src.ref}` : ''}` : src?.path;
-          if (!source || typeof source !== 'string') throw new ApiError(400, '請填寫來源（目錄或 git 網址）', { field: 'source' });
+          if (!source || typeof source !== 'string') throw new ApiError(400, t('dashboard.ext.noSource'), { field: 'source' });
           const agents = Array.isArray(c.body?.agents) && c.body.agents.length ? c.body.agents : ['claude'];
           const rec = d.skills.add(source.trim(), { targets: agents, force: c.body?.force === true });
           audit('skills.add', { name: rec.name, by: who(c) });
@@ -296,7 +297,7 @@ function skillRoutes(d: DashboardRouteDeps): RouteDef[] {
       path: '/:name/remove',
       handler: (c) =>
         wrap(() => {
-          if (!d.skills.remove(c.params.name)) throw new ApiError(404, '找不到這個 skill');
+          if (!d.skills.remove(c.params.name)) throw new ApiError(404, t('dashboard.ext.noSkill'));
           audit('skills.remove', { name: c.params.name, by: who(c) });
           return { ok: true };
         }),
@@ -310,9 +311,9 @@ function customizationRoutes(d: DashboardRouteDeps): RouteDef[] {
   const items = () => {
     const ov = allOverrides(d.home);
     const base = [
-      { key: 'system', label: '系統提示詞（整段取代）', kind: 'prompt' as const, default: d.systemPrompt() },
-      { key: 'system.append', label: '系統提示詞（附加在後面）', kind: 'prompt' as const, default: '' },
-      ...SKILLS.map((s) => ({ key: `skill.${s.name}`, label: `內建 Skill：${s.name}`, kind: 'skill' as const, default: s.body })),
+      { key: 'system', label: t('dashboard.ext.systemReplace'), kind: 'prompt' as const, default: d.systemPrompt() },
+      { key: 'system.append', label: t('dashboard.ext.systemAppend'), kind: 'prompt' as const, default: '' },
+      ...SKILLS.map((s) => ({ key: `skill.${s.name}`, label: t('dashboard.ext.builtinSkill', { name: s.name }), kind: 'skill' as const, default: s.body })),
     ];
     return base.map((b) => ({ ...b, ...(ov[b.key] !== undefined ? { value: ov[b.key] } : {}), overridden: ov[b.key] !== undefined }));
   };
@@ -330,9 +331,9 @@ function customizationRoutes(d: DashboardRouteDeps): RouteDef[] {
       handler: (c) =>
         wrap(() => {
           const key = c.params.key;
-          if (!validKey(key) || !items().some((i) => i.key === key)) throw new ApiError(404, '沒有這個項目');
+          if (!validKey(key) || !items().some((i) => i.key === key)) throw new ApiError(404, t('dashboard.ext.noItem'));
           const v = c.body?.value;
-          if (v !== null && typeof v !== 'string') throw new ApiError(400, 'value 要是字串或 null', { field: 'value' });
+          if (v !== null && typeof v !== 'string') throw new ApiError(400, t('dashboard.ext.badValue'), { field: 'value' });
           setOverride(d.home, key, v, who(c));
           audit('customization.set', { key, reset: v === null, by: who(c) });
           return { ok: true };

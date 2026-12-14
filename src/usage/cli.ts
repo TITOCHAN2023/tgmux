@@ -2,6 +2,7 @@ import path from 'node:path';
 import { paths } from '../config.js';
 import { parseTime } from '../history/cli.js';
 import { formatSummary, summarize, UsageLedger, type UsageGroupBy } from './ledger.js';
+import { t } from '../i18n/index.js';
 
 const HELP = `tgmux usage [--since 7d] [--until T] [--by day|agent|chat|session|model] [--json]
 
@@ -42,7 +43,7 @@ export function usageCmd(args: string[], now = Date.now(), dir = path.join(paths
   const s = summarize(records, by, { since, until, invalid });
   if (json) console.log(JSON.stringify(s, null, 2));
   else {
-    console.log(`用量 ${new Date(since).toLocaleString()} ～ ${until ? new Date(until).toLocaleString() : '現在'}（依 ${by}）`);
+    console.log(t('integrations.usage.cli.title', { since: new Date(since).toLocaleString(), until: until ? new Date(until).toLocaleString() : t('integrations.usage.cli.now'), by }));
     console.log(formatSummary(s));
   }
   return 0;

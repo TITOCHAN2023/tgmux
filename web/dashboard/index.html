@@ -4,87 +4,92 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>tgmux 管理後台</title>
+<title data-i18n="app.title">tgmux</title>
 <link rel="stylesheet" href="/assets/style.css">
 <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
 <header class="bar">
-  <button id="menu" class="link only-auth only-narrow" aria-label="選單">選單</button>
+  <button id="menu" class="link only-auth only-narrow" data-i18n="app.menu" data-i18n-aria-label="app.menu"></button>
   <span class="brand">tgmux</span>
-  <button id="search" class="search only-auth" type="button">搜尋… <kbd>⌘K</kbd></button>
+  <button id="search" class="search only-auth" type="button"><span data-i18n="app.search"></span> <kbd>⌘K</kbd></button>
   <span id="who" class="muted small only-auth"></span>
-  <button id="logout" class="link only-auth">登出</button>
+  <button id="logout" class="link only-auth" data-i18n="app.logout"></button>
+  <select id="lang" class="lang" data-i18n-aria-label="app.lang" data-i18n-title="app.lang">
+    <option value="en">English</option>
+    <option value="zh-TW">繁體中文</option>
+    <option value="auto" data-i18n="app.lang.auto">Auto</option>
+  </select>
 </header>
 <div class="layout">
-  <nav id="nav" class="only-auth" aria-label="頁面"></nav>
+  <nav id="nav" class="only-auth" data-i18n-aria-label="app.navLabel"></nav>
   <main id="pages">
     <section id="login" hidden>
-      <h1>尚未登入</h1>
+      <h1 data-i18n="login.title"></h1>
       <p id="login-msg" class="error"></p>
-      <p>在執行 tgmux 的主機上執行 <code>tgmux dashboard</code>，用它印出的連結開啟這個頁面。</p>
-      <p>或在 Telegram 私訊 bot 傳 <code>/dash</code>，用 Mini App 以 Telegram 身分登入（需要管理後台有 https 對外網址）。</p>
-      <p class="muted">token 連結等於管理員密碼。外流時執行 <code>tgmux dashboard rotate</code>，舊連結和已登入的瀏覽器會立刻失效。</p>
+      <p data-i18n-html="login.token"></p>
+      <p data-i18n-html="login.miniApp"></p>
+      <p class="muted" data-i18n-html="login.rotate"></p>
     </section>
 
     <section id="tab-schedules" class="tab" hidden>
-      <div class="head"><h1>定時任務</h1><span id="schedules-meta" class="muted"></span><button id="sched-new" class="link admin-only">新增定時任務</button></div>
+      <div class="head"><h1 data-i18n="schedules.html.title"></h1><span id="schedules-meta" class="muted"></span><button id="sched-new" class="link admin-only" data-i18n="schedules.html.new"></button></div>
       <form id="sched-form" class="form" hidden novalidate>
-        <h2 id="sched-form-title">新增定時任務</h2>
+        <h2 id="sched-form-title" data-i18n="schedules.html.new"></h2>
         <div class="grid">
           <label>Bot<select id="f-bot"></select></label>
-          <label>聊天 ID<input id="f-chat" inputmode="numeric" placeholder="-1001234567890"></label>
-          <label>話題 ID<input id="f-thread" inputmode="numeric" placeholder="選填"></label>
-          <label>名稱<input id="f-name" maxlength="100" placeholder="選填"></label>
+          <label><span data-i18n="schedules.html.chat"></span><input id="f-chat" inputmode="numeric" placeholder="-1001234567890"></label>
+          <label><span data-i18n="schedules.html.thread"></span><input id="f-thread" inputmode="numeric" data-i18n-placeholder="common.optional"></label>
+          <label><span data-i18n="common.name"></span><input id="f-name" maxlength="100" data-i18n-placeholder="common.optional"></label>
         </div>
-        <label>時間<input id="f-spec" placeholder="0 9 * * * ／ every 2h ／ 每天9:00 ／ 30m（只靠訊息觸發時留空）"></label>
+        <label><span data-i18n="schedules.html.spec"></span><input id="f-spec" data-i18n-placeholder="schedules.html.spec.ph"></label>
         <div id="f-preview" class="muted small"></div>
-        <label>內容（prompt）<textarea id="f-prompt" rows="4" maxlength="8000"></textarea></label>
+        <label><span data-i18n="schedules.html.prompt"></span><textarea id="f-prompt" rows="4" maxlength="8000"></textarea></label>
         <div class="checks">
-          <label><input type="checkbox" id="f-silent"> 靜默</label>
-          <label><input type="checkbox" id="f-newtopic"> 每次開新話題</label>
-          <label><input type="checkbox" id="f-workdays"> 只在工作日</label>
-          <label class="inline">日曆<input id="f-calendar" placeholder="default" size="10"></label>
-          <label class="create-only"><input type="checkbox" id="f-untildone"> 直到完成</label>
-          <label class="inline create-only">截止<input id="f-deadline" placeholder="7d ／ 2027-01-31" size="12"></label>
+          <label><input type="checkbox" id="f-silent"> <span data-i18n="schedules.html.silent"></span></label>
+          <label><input type="checkbox" id="f-newtopic"> <span data-i18n="schedules.html.newTopic"></span></label>
+          <label><input type="checkbox" id="f-workdays"> <span data-i18n="schedules.html.workdays"></span></label>
+          <label class="inline"><span data-i18n="schedules.html.calendar"></span><input id="f-calendar" placeholder="default" size="10"></label>
+          <label class="create-only"><input type="checkbox" id="f-untildone"> <span data-i18n="schedules.html.untilDone"></span></label>
+          <label class="inline create-only"><span data-i18n="schedules.html.deadline"></span><input id="f-deadline" placeholder="7d / 2027-01-31" size="12"></label>
         </div>
         <div id="f-calendars" class="muted small"></div>
         <div class="grid">
-          <label>前置條件（bash，exit 0 才執行）<input id="f-if" placeholder="test -f /srv/ready.flag"></label>
-          <label>前置條件逾時<input id="f-iftimeout" placeholder="30s"></label>
+          <label><span data-i18n="schedules.html.if"></span><input id="f-if" placeholder="test -f /srv/ready.flag"></label>
+          <label><span data-i18n="schedules.html.ifTimeout"></span><input id="f-iftimeout" placeholder="30s"></label>
           <label>Agent<select id="f-agent"></select></label>
-          <label>模型<input id="f-model" placeholder="跟隨 agent 設定"></label>
-          <label>連續失敗幾次通知建立者<input id="f-notify" inputmode="numeric" placeholder="3（0 = 不通知）"></label>
-          <label>建立者 Telegram user id<input id="f-creator" inputmode="numeric" placeholder="訊息觸發必填"></label>
+          <label><span data-i18n="schedules.html.model"></span><input id="f-model" data-i18n-placeholder="schedules.html.model.ph"></label>
+          <label><span data-i18n="schedules.html.notify"></span><input id="f-notify" inputmode="numeric" data-i18n-placeholder="schedules.html.notify.ph"></label>
+          <label><span data-i18n="schedules.html.creator"></span><input id="f-creator" inputmode="numeric" data-i18n-placeholder="schedules.html.creator.ph"></label>
         </div>
         <div class="grid">
-          <label>訊息觸發（正規表示式）<input id="f-onmsg" placeholder="部署失敗|deploy failed"></label>
-          <label>只看這個 bot<input id="f-frombot" placeholder="選填：bot 名稱或 @username"></label>
-          <label>每小時上限<input id="f-perhour" inputmode="numeric" placeholder="6"></label>
-          <label>合併時間<input id="f-debounce" placeholder="30s"></label>
+          <label><span data-i18n="schedules.html.onMsg"></span><input id="f-onmsg" data-i18n-placeholder="schedules.html.onMsg.ph"></label>
+          <label><span data-i18n="schedules.html.fromBot"></span><input id="f-frombot" data-i18n-placeholder="schedules.html.fromBot.ph"></label>
+          <label><span data-i18n="schedules.html.perHour"></span><input id="f-perhour" inputmode="numeric" placeholder="6"></label>
+          <label><span data-i18n="schedules.html.debounce"></span><input id="f-debounce" placeholder="30s"></label>
         </div>
-        <p class="muted small">前置條件在主機上以 daemon 的使用者身分、會話的工作目錄執行（不經沙箱），等同於讓這個任務在主機上跑任意指令。</p>
+        <p class="muted small" data-i18n="schedules.html.ifWarning"></p>
         <p id="f-error" class="error" hidden></p>
-        <div class="buttons"><button type="submit" class="primary" id="f-save">儲存</button><button type="button" id="f-cancel">取消</button></div>
+        <div class="buttons"><button type="submit" class="primary" id="f-save" data-i18n="common.save"></button><button type="button" id="f-cancel" data-i18n="common.cancel"></button></div>
       </form>
       <div class="scroll">
         <table>
-          <thead><tr><th>ID</th><th>時間</th><th>內容</th><th>Bot · 聊天 / 話題</th><th>狀態</th><th>下次執行</th><th>帳本</th><th>操作</th></tr></thead>
+          <thead><tr><th>ID</th><th data-i18n="common.time"></th><th data-i18n="schedules.html.th.prompt"></th><th data-i18n="schedules.html.th.where"></th><th data-i18n="common.status"></th><th data-i18n="schedules.html.th.next"></th><th data-i18n="schedules.html.th.ledger"></th><th data-i18n="common.actions"></th></tr></thead>
           <tbody id="schedules"></tbody>
         </table>
       </div>
-      <p id="schedules-empty" class="muted" hidden>目前沒有定時任務。按「新增定時任務」，或在 Telegram 用 <code>/schedule 每天9:00 內容</code> 新增。</p>
+      <p id="schedules-empty" class="muted" hidden data-i18n-html="schedules.html.empty"></p>
     </section>
 
     <section id="tab-runs" class="tab" hidden>
-      <div class="head"><h1>執行紀錄</h1><span id="runs-meta" class="muted"></span><a href="#schedules">回定時任務</a></div>
+      <div class="head"><h1 data-i18n="runs.html.title"></h1><span id="runs-meta" class="muted"></span><a href="#schedules" data-i18n="runs.html.back"></a></div>
       <div class="scroll">
         <table>
-          <thead><tr><th>開始</th><th>觸發</th><th>狀態</th><th>耗時</th><th>位置</th><th>說明</th><th>訊息</th></tr></thead>
+          <thead><tr><th data-i18n="runs.html.th.start"></th><th data-i18n="runs.html.th.trigger"></th><th data-i18n="common.status"></th><th data-i18n="common.duration"></th><th data-i18n="runs.html.th.where"></th><th data-i18n="runs.html.th.note"></th><th data-i18n="runs.html.th.message"></th></tr></thead>
           <tbody id="runs"></tbody>
         </table>
       </div>
-      <p id="runs-empty" class="muted" hidden>還沒有執行紀錄。</p>
+      <p id="runs-empty" class="muted" hidden data-i18n="runs.html.empty"></p>
     </section>
   </main>
 </div>

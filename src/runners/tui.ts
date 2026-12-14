@@ -11,6 +11,7 @@ import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions, type
 import { AgyUsage } from './usage.js';
 import { EXTRA_PROFILES } from './profiles-extra.js';
 import { extraPatterns, geminiScraper, genericScraper, ScrapeTracker, type ScreenScraper } from '../tui-scrape.js';
+import { t } from '../i18n/index.js';
 
 export type TuiItem = { kind: 'text' | 'tool'; s: string };
 
@@ -249,7 +250,7 @@ export class TuiRunner implements Runner {
     if (this.dialog().test(screen.split('\n').slice(-15).join('\n'))) {
       if (!this.prompted) {
         this.prompted = true;
-        this.ev.prompt?.('等待確認');
+        this.ev.prompt?.(t('core.runners.tui.waitingConfirm'));
       }
       return;
     }

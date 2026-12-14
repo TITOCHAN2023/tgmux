@@ -1,5 +1,6 @@
 import type { AutoResult, InboundMessage } from '../manager.js';
 import { botOf, type Target } from '../store.js';
+import { t } from '../i18n/index.js';
 import type { Deliver } from './scheduler.js';
 
 /** What a scheduled delivery needs from the daemon (tests pass fakes). */
@@ -25,14 +26,14 @@ export function makeDeliver(d: DeliverDeps): Deliver {
   return async (s, o) => {
     const base: Target = o.target ?? s.target;
     const bot = botOf(s.target);
-    if (!d.hasBot(bot)) throw new Error(`bot「${bot}」沒有在執行`);
+    if (!d.hasBot(bot)) throw new Error(t('automation.schedule.deliver.botNotRunning', { bot }));
     let target: Target = { ...base, bot };
     let note: string | undefined;
     const create = async (name: string): Promise<number | undefined> => {
       try {
         return await d.createTopic(base.chatId, name, bot);
       } catch (e: any) {
-        note = `無法開新話題（${String(e?.message || e).slice(0, 120)}），改在原位置執行`;
+        note = t('automation.schedule.deliver.topicFailed', { error: String(e?.message || e).slice(0, 120) });
         return undefined;
       }
     };
@@ -47,7 +48,7 @@ export function makeDeliver(d: DeliverDeps): Deliver {
         } catch (e: any) {
           if (TOPIC_GONE.test(String(e?.description ?? e?.message ?? e))) {
             threadId = undefined;
-            note = '任務專屬話題已不存在，已重新建立';
+            note = t('automation.schedule.deliver.topicRecreated');
           }
         }
       }
@@ -64,7 +65,7 @@ export function makeDeliver(d: DeliverDeps): Deliver {
       auto: { notice: o.notice, silent: o.silent, agent: o.agent, model: o.model, ...(o.effort ? { effort: o.effort } : {}) },
     });
     if (r) d.noteDelivered(r.sessionId, s.id);
-    const notes = [note, r?.note].filter(Boolean).join('；');
+    const notes = [note, r?.note].filter(Boolean).join(t('automation.schedule.sep'));
     return { target, sessionId: r?.sessionId, messageId: r?.noticeId, done: r?.done, ...(notes ? { note: notes } : {}) };
   };
 }

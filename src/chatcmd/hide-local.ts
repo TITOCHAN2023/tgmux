@@ -3,13 +3,14 @@
  * (botmux hides them from cards and replies). A Proxy keeps every optional Transport method.
  */
 import os from 'node:os';
+import { t as tr } from '../i18n/index.js';
 import type { Target } from '../store.js';
 import type { Transport } from '../transport.js';
 
 const LOCAL_URL = /\bhttps?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[\w-]+\.local)(?::\d+)?(?:[^\s<>"']*[^\s<>"',.;:!?)\]])?/gi;
 
 export function hideLocal(text: string, home = os.homedir()): string {
-  let out = text.replace(LOCAL_URL, '‹本機網址›');
+  let out = text.replace(LOCAL_URL, tr('chat.hideLocal.url'));
   if (home && home.length > 1) {
     const esc = home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     out = out.replace(new RegExp(`${esc}(?=[/\\s<"'\`)]|$)`, 'g'), '~');

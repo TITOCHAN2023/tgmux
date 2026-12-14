@@ -10,17 +10,20 @@ import { Writable } from 'node:stream';
 import { audit } from './audit.js';
 import { resolveBots } from './bots.js';
 import { ensureHome, expandHome, loadConfig, loadToken, paths, secrets, storeBotToken, writeDefaultConfig, type BotConfig, type Config } from './config.js';
-import { PRIVACY_HINT } from './introduce.js';
+import { privacyHint } from './introduce.js';
 import { formatCode, mintPairingCode, PAIR_TTL_MS } from './pairing.js';
 import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, type TokenCheck } from './probe.js';
 import { daemonPid, startDaemon } from './service.js';
 import { groupSetupStep, parseWorkspaceId } from './group/setup.js';
+import { getDefaultLocale, parseLocaleSetting, setDefaultLocale, t, type LocaleSetting } from './i18n/index.js';
+import { defaultLocaleFor } from './i18n/resolve.js';
 
-export const PERMISSION_MODES: { id: string; desc: string }[] = [
-  { id: 'default', desc: '每次要用工具都在 Telegram 問你（最安全）' },
-  { id: 'acceptEdits', desc: '自動允許改檔，執行指令仍會問（建議）' },
-  { id: 'plan', desc: '只規劃不動手' },
-  { id: 'bypassPermissions', desc: '全部自動允許，只建議在隔離環境使用' },
+/** Permission modes offered by setup; `desc` follows the active locale (read at display time). */
+export const PERMISSION_MODES: { readonly id: string; readonly desc: string }[] = [
+  { id: 'default', get desc() { return t('cli.setup.perm.default'); } },
+  { id: 'acceptEdits', get desc() { return t('cli.setup.perm.acceptEdits'); } },
+  { id: 'plan', get desc() { return t('cli.setup.perm.plan'); } },
+  { id: 'bypassPermissions', get desc() { return t('cli.setup.perm.bypassPermissions'); } },
 ];
 
 export interface SetupFlags {
@@ -40,6 +43,8 @@ export interface SetupFlags {
   addBot?: string | true;
   /** `--workspace-chat <id>`: forum supergroup for /g topics (config group.workspaceChatId). */
   workspaceChat?: number;
+  /** `--locale <en|zh-TW|auto>`: config `locale` (CLI output, bot replies; auto = each Telegram user's app language). */
+  locale?: LocaleSetting;
 }
 
 export function parseSetupArgs(argv: string[]): SetupFlags {
@@ -48,7 +53,7 @@ export function parseSetupArgs(argv: string[]): SetupFlags {
     const a = argv[i];
     const val = () => {
       const v = argv[++i];
-      if (v === undefined) throw new Error(`${a} 需要一個值`);
+      if (v === undefined) throw new Error(t('cli.setup.needsValue', { flag: a }));
       return v;
     };
     switch (a) {
@@ -81,7 +86,7 @@ export function parseSetupArgs(argv: string[]): SetupFlags {
           .filter(Boolean)
           .map((s) => {
             const n = Number(s);
-            if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`--allowed-users：${s} 不是 Telegram user id`);
+            if (!Number.isSafeInteger(n) || n <= 0) throw new Error(t('cli.setup.badUserId', { id: s }));
             return n;
           });
         break;
@@ -105,52 +110,33 @@ export function parseSetupArgs(argv: string[]): SetupFlags {
       case '--workspace-chat':
         f.workspaceChat = parseWorkspaceId(val());
         break;
+      case '--locale':
+      case '--lang': {
+        const v = val();
+        const loc = parseLocaleSetting(v);
+        if (!loc) throw new Error(t('cli.setup.badLocale', { value: v }));
+        f.locale = loc;
+        break;
+      }
       case '-h':
       case '--help':
         f.help = true;
         break;
       default:
-        throw new Error(`不認得的參數：${a}（tgmux setup --help）`);
+        throw new Error(t('cli.setup.unknownFlag', { flag: a }));
     }
   }
   return f;
 }
 
-export const SETUP_HELP = `tgmux setup — 互動式設定（token、預設 agent、工作目錄、權限模式、配對碼）
+/** `tgmux setup --help` (active locale). */
+export function setupHelp(): string {
+  return t('cli.setup.help');
+}
 
-腳本用法（不問問題）：
-  tgmux setup --non-interactive [選項]
-    --token-stdin              從 stdin 讀 bot token（建議；也可以用環境變數 TGMUX_BOT_TOKEN）
-    --token <token>            直接給 token（會留在 shell 歷史，不建議）
-    --keep-token               沿用已儲存的 token
-    --agent <名稱>             預設 agent（config.agents 的 key，例如 claude、codex）
-    --cwd <路徑>               預設工作目錄（必須已存在）
-    --permission-mode <模式>   default | acceptEdits | plan | bypassPermissions
-    --allowed-users <id,...>   直接加入白名單（第一位成為管理者）
-    --skip-verify              不呼叫 Telegram getMe 驗證 token
-    --no-pair                  不產生配對碼
-    --start                    完成後在背景啟動 daemon
-    --workspace-chat <id>      /g 工作區：開啟話題的群組 id（-100…；bot 要是可管理話題的管理員）
-
-新增另一個 bot（同一個 daemon 跑多個 bot，各自的會話、偏好和紀錄分開）：
-  tgmux setup --add-bot [名稱]                         互動式
-  tgmux setup -y --add-bot <名稱> --token-stdin [--agent <id>] [--skip-verify]
-    token 存成加密的 secret「bot-token-<名稱>」，並把 { name, defaultAgent } 加到 config.json 的 bots
-    （原本沒有 bots 時，現有的 bot 會記成第一個、名稱 main）。改完執行 tgmux restart。
-`;
-
-const BOTFATHER_INTRO = `
-═══ tgmux 設定 ═══
-
-第 1 步：建立 Telegram bot
-  1. 在 Telegram 搜尋 @BotFather，傳 /newbot
-  2. 依提示輸入顯示名稱和 username（必須以 bot 結尾，例如 my_tgmux_bot）
-  3. BotFather 會回一串 token，格式像 123456789:AAH...，貼到下面
-  要在群組裡用的話，之後再做：
-  · /setprivacy → 選你的 bot → Disable：bot 才看得到群組裡沒有 @ 它的訊息
-  · 建一個超級群並開啟 Topics（話題），把 bot 加進去；每個話題就是一個獨立會話
-  · 私聊也能開話題：BotFather → /mybots → Bot Settings → Threaded Mode（若有此選項）
-`;
+function botfatherIntro(): string {
+  return t('cli.setup.intro');
+}
 
 /** Line-based prompter. Lines are queued, so piped answers work too. */
 class Prompter {
@@ -178,15 +164,15 @@ class Prompter {
       for (const w of this.waiters.splice(0)) w(null);
     });
     this.rl.on('SIGINT', () => {
-      process.stdout.write('\n已取消。\n');
+      process.stdout.write(`\n${t('cli.setup.cancelled')}\n`);
       process.exit(130);
     });
   }
 
   private next(): Promise<string> {
     if (this.queue.length) return Promise.resolve(this.queue.shift()!);
-    if (this.closed) return Promise.reject(new Error('輸入已結束，設定中止'));
-    return new Promise((resolve, reject) => this.waiters.push((l) => (l === null ? reject(new Error('輸入已結束，設定中止')) : resolve(l))));
+    if (this.closed) return Promise.reject(new Error(t('cli.setup.inputEnded')));
+    return new Promise((resolve, reject) => this.waiters.push((l) => (l === null ? reject(new Error(t('cli.setup.inputEnded'))) : resolve(l))));
   }
 
   async ask(q: string, def?: string): Promise<string> {
@@ -226,7 +212,7 @@ class Prompter {
       if (Number.isInteger(n) && n >= 1 && n <= items.length) return items[n - 1].id;
       const byId = items.find((it) => it.id === a);
       if (byId) return byId.id;
-      console.log(`請輸入 1 到 ${items.length} 的數字`);
+      console.log(t('cli.setup.pickNumber', { n: items.length }));
     }
   }
 
@@ -279,9 +265,37 @@ function existingToken(): string | undefined {
 }
 
 function describeCheck(r: TokenCheck): string {
-  if (r.ok) return `✓ token 有效：@${r.username}（id ${r.id}）`;
-  if (r.kind === 'unauthorized') return `✗ Telegram 拒絕這個 token（${r.error}）。請確認是完整複製，或到 @BotFather 用 /token 重新產生。`;
-  return `✗ 連不到 Telegram：${r.error}\n  目前${proxyDescription()}。若所在網路需要 proxy，設定 HTTPS_PROXY 或 TGMUX_PROXY 後再試。`;
+  if (r.ok) return t('cli.setup.tokenOk', { username: r.username, id: r.id });
+  if (r.kind === 'unauthorized') return t('cli.setup.tokenRejected', { error: r.error });
+  return t('cli.setup.tokenUnreachable', { error: r.error, proxy: proxyDescription() });
+}
+
+/** Make `setting` the process locale now (auto → the terminal's language, like the daemon does). */
+function applyLocale(setting: LocaleSetting): void {
+  setDefaultLocale(setting === 'auto' ? defaultLocaleFor('auto', true) : setting);
+}
+
+/** Language step: --locale, else ask (default: config.json's `locale`, else the current process default). */
+async function chooseLocale(p: Prompter, f: SetupFlags): Promise<LocaleSetting> {
+  if (f.locale) {
+    applyLocale(f.locale);
+    return f.locale;
+  }
+  let current: LocaleSetting | undefined;
+  try {
+    current = parseLocaleSetting(JSON.parse(fs.readFileSync(paths.config, 'utf8')).locale);
+  } catch {}
+  const loc = (await p.choose(
+    t('cli.setup.langQuestion'),
+    [
+      { id: 'en', label: 'English' },
+      { id: 'zh-TW', label: t('cli.setup.langNameZh') },
+      { id: 'auto', label: t('cli.setup.langAuto') },
+    ],
+    current ?? getDefaultLocale(),
+  )) as LocaleSetting;
+  applyLocale(loc);
+  return loc;
 }
 
 export interface SetupDeps {
@@ -294,7 +308,7 @@ const DEFAULT_DEPS: SetupDeps = { checkToken: (t) => checkBotToken(t, 15), start
 export async function runSetup(argv: string[], deps: SetupDeps = DEFAULT_DEPS): Promise<number> {
   const f = parseSetupArgs(argv);
   if (f.help) {
-    process.stdout.write(SETUP_HELP);
+    process.stdout.write(setupHelp());
     return 0;
   }
   ensureHome();
@@ -302,7 +316,7 @@ export async function runSetup(argv: string[], deps: SetupDeps = DEFAULT_DEPS): 
   try {
     cfg = loadConfig();
   } catch (e: any) {
-    console.error(`無法讀取 ${paths.config}：${e?.message || e}\n請先修正或移走這個檔案再重跑 tgmux setup。`);
+    console.error(t('cli.setup.configUnreadable', { file: paths.config, error: e?.message || e }));
     return 1;
   }
   if (f.addBot !== undefined) return f.nonInteractive ? addBotNonInteractive(f, cfg, deps) : addBotInteractive(f, cfg, deps);
@@ -315,12 +329,12 @@ export async function runSetup(argv: string[], deps: SetupDeps = DEFAULT_DEPS): 
 export function botsWith(cfg: Pick<Config, 'bots'>, name: string, agent?: string): BotConfig[] {
   const n = name.trim().toLowerCase();
   const current: BotConfig[] = cfg.bots?.length ? cfg.bots : [{ name: 'main' }];
-  if (current.some((b) => String(b.name).toLowerCase() === n)) throw new Error(`已經有叫「${n}」的 bot`);
+  if (current.some((b) => String(b.name).toLowerCase() === n)) throw new Error(t('cli.setup.botExists', { name: n }));
   const next = [...current, { name: n, ...(agent ? { defaultAgent: agent } : {}) }];
   try {
     resolveBots({ bots: next });
   } catch {
-    throw new Error(`bot 名稱「${name}」不合法：1–32 個小寫英數、_ 或 -，開頭是英數`);
+    throw new Error(t('cli.setup.badBotName', { name }));
   }
   return next;
 }
@@ -337,14 +351,14 @@ export function saveExtraBot(cfg: Config, name: string, token: string, agent?: s
 }
 
 function addBotDone(name: string, secret: string, username?: string, canReadAll?: boolean): void {
-  console.log(`✓ 已加入 bot「${name}」${username ? `（@${username}）` : ''}，token 存在 secret ${secret}`);
-  if (canReadAll === false) console.log(`提醒：這個 bot 的隱私模式開著，群組裡只看得到指令、@它 和回覆它的訊息。要用群上下文共享或訊息觸發：${PRIVACY_HINT}。`);
-  console.log(`下一步：把 bot 加進群組（Forum 群組要給「管理話題」權限才能 /fork、--new-topic），然後 ${daemonPid() ? '執行 tgmux restart 讓它上線' : '用 tgmux start -d 啟動'}。在群組裡傳 /introduce 讓它自我介紹。`);
+  console.log(username ? t('cli.setup.botAddedAs', { name, username, secret }) : t('cli.setup.botAdded', { name, secret }));
+  if (canReadAll === false) console.log(t('cli.setup.privacyOn', { hint: privacyHint() }));
+  console.log(t('cli.setup.botNext', { start: daemonPid() ? t('cli.setup.botNextRestart') : t('cli.setup.botNextStart') }));
 }
 
 async function addBotNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Promise<number> {
   if (f.addBot === true) {
-    console.error('用法：tgmux setup -y --add-bot <名稱> --token-stdin [--agent <id>]');
+    console.error(t('cli.setup.addBotUsage'));
     return 1;
   }
   const name = f.addBot!;
@@ -355,20 +369,20 @@ async function addBotNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps)
     return 1;
   }
   if (f.agent && !cfg.agents[f.agent]) {
-    console.error(`沒有這個 agent：${f.agent}（可用：${Object.keys(cfg.agents).join(', ')}）`);
+    console.error(t('cli.setup.noAgent', { agent: f.agent, agents: Object.keys(cfg.agents).join(', ') }));
     return 1;
   }
   const token = f.tokenStdin ? fs.readFileSync(0, 'utf8').trim() : f.token?.trim();
   if (!token) {
-    console.error('缺少 token：用 --token-stdin');
+    console.error(t('cli.setup.missingTokenAddBot'));
     return 1;
   }
   if (!looksLikeToken(token)) {
-    console.error('token 格式不對（應該像 123456789:AAH...）');
+    console.error(t('cli.setup.badTokenFormat'));
     return 1;
   }
   if (token === existingToken()) {
-    console.error('這是主 bot 的 token；每個 bot 要用自己的 token（到 @BotFather /newbot 再建一個）');
+    console.error(t('cli.setup.mainTokenReuse'));
     return 1;
   }
   let username: string | undefined;
@@ -388,15 +402,10 @@ async function addBotNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps)
 async function addBotInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps, prompter?: Prompter): Promise<number> {
   const p = prompter ?? new Prompter();
   try {
-    console.log(`
-═══ 新增另一個 bot ═══
-同一個 daemon 可以跑多個 bot（例如一個用 Claude、一個用 Codex），會話、偏好和紀錄各自分開。
-  1. 在 @BotFather 傳 /newbot 再建一個 bot，拿到它的 token
-  2. 要讓它看到群組裡沒有 @ 它的訊息（群上下文共享、訊息觸發）：/setprivacy → 選它 → Disable
-`);
+    console.log(t('cli.setup.addBotIntro'));
     let name = typeof f.addBot === 'string' ? f.addBot : '';
     for (;;) {
-      if (!name) name = await p.ask('bot 名稱（用在 tgmux handoff <名稱>，小寫英數）', `bot${(cfg.bots?.length || 1) + 1}`);
+      if (!name) name = await p.ask(t('cli.setup.askBotName'), `bot${(cfg.bots?.length || 1) + 1}`);
       try {
         botsWith(cfg, name);
         break;
@@ -411,20 +420,20 @@ async function addBotInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps, pr
     let canReadAll: boolean | undefined;
     for (let attempt = 0; ; attempt++) {
       if (attempt >= 5) {
-        console.log('嘗試太多次，先結束。');
+        console.log(t('cli.setup.tooManyTries'));
         return 1;
       }
-      token = await p.hidden(`貼上「${name}」的 bot token（輸入時不會顯示）`);
+      token = await p.hidden(t('cli.setup.pasteBotToken', { name }));
       if (!looksLikeToken(token)) {
-        console.log('格式不對，token 應該像 123456789:AAH...');
+        console.log(t('cli.setup.badTokenRetry'));
         continue;
       }
       if (token === existingToken()) {
-        console.log('這是主 bot 的 token；每個 bot 要用自己的 token。');
+        console.log(t('cli.setup.mainTokenReuseShort'));
         continue;
       }
       if (f.skipVerify) break;
-      process.stdout.write('驗證中…\n');
+      process.stdout.write(`${t('cli.setup.verifying')}\n`);
       const r = await deps.checkToken(token);
       console.log(describeCheck(r));
       if (r.ok) {
@@ -433,12 +442,12 @@ async function addBotInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps, pr
         break;
       }
       if (r.kind === 'unauthorized') continue;
-      if (await p.confirm('無法驗證，仍要儲存這個 token 嗎？', false)) break;
+      if (await p.confirm(t('cli.setup.saveUnverified'), false)) break;
     }
     const rows = agentRows(cfg);
-    console.log(`\n「${name}」預設用哪個 agent？`);
+    console.log(`\n${t('cli.setup.botAgentQuestion', { name })}`);
     const agent = await p.choose(
-      '選擇編號',
+      t('cli.setup.chooseNumber'),
       rows.map((r) => ({ id: r.id, label: `${r.installed ? '✓' : '✗'} ${r.id.padEnd(15)} ${r.description || r.cmd}` })),
       f.agent && cfg.agents[f.agent] ? f.agent : pickDefaultAgent(cfg, rows),
     );
@@ -459,16 +468,16 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
   if (f.tokenStdin) token = fs.readFileSync(0, 'utf8').trim();
   else if (f.token) {
     token = f.token.trim();
-    console.error('提醒：--token 會留在 shell 歷史和 ps 裡，下次建議改用 --token-stdin。');
+    console.error(t('cli.setup.tokenFlagWarning'));
   } else if (process.env.TGMUX_BOT_TOKEN?.trim()) token = process.env.TGMUX_BOT_TOKEN.trim();
   else if (f.keepToken || existingToken()) token = undefined; // keep stored one
   else {
-    console.error('缺少 token：用 --token-stdin、TGMUX_BOT_TOKEN 或 --keep-token');
+    console.error(t('cli.setup.missingToken'));
     return 1;
   }
   if (token !== undefined) {
     if (!looksLikeToken(token)) {
-      console.error('token 格式不對（應該像 123456789:AAH...）');
+      console.error(t('cli.setup.badTokenFormat'));
       return 1;
     }
     if (!f.skipVerify) {
@@ -477,9 +486,9 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
       if (!r.ok) return 1;
     }
     storeBotToken(token);
-    console.log('✓ token 已儲存');
+    console.log(t('cli.setup.tokenSaved'));
   } else if (!existingToken()) {
-    console.error('沒有已儲存的 token 可沿用');
+    console.error(t('cli.setup.noStoredToken'));
     return 1;
   }
 
@@ -487,21 +496,21 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
   const patch: Record<string, unknown> = {};
   if (f.agent) {
     if (!cfg.agents[f.agent]) {
-      console.error(`沒有這個 agent：${f.agent}（可用：${Object.keys(cfg.agents).join(', ')}）`);
+      console.error(t('cli.setup.noAgent', { agent: f.agent, agents: Object.keys(cfg.agents).join(', ') }));
       return 1;
     }
     patch.defaultAgent = f.agent;
   }
   if (f.cwd) {
     if (!fs.existsSync(expandHome(f.cwd))) {
-      console.error(`工作目錄不存在：${f.cwd}`);
+      console.error(t('cli.setup.cwdMissing', { dir: f.cwd }));
       return 1;
     }
     patch.defaultCwd = f.cwd;
   }
   if (f.permissionMode) {
     if (!PERMISSION_MODES.some((m) => m.id === f.permissionMode)) {
-      console.error(`permissionMode 必須是：${PERMISSION_MODES.map((m) => m.id).join(' | ')}`);
+      console.error(t('cli.setup.badPermissionMode', { modes: PERMISSION_MODES.map((m) => m.id).join(' | ') }));
       return 1;
     }
     patch.permissionMode = f.permissionMode;
@@ -512,8 +521,12 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
     patch.admins = cfg.admins.length ? cfg.admins : [users[0]];
   }
   if (f.workspaceChat) patch.group = { ...(cfg.group ?? {}), workspaceChatId: f.workspaceChat };
+  if (f.locale) {
+    patch.locale = f.locale;
+    applyLocale(f.locale);
+  }
   writeConfigPatch(patch);
-  console.log(`✓ 已寫入 ${paths.config}`);
+  console.log(t('cli.setup.configWritten', { file: paths.config }));
 
   // 3. pairing
   if (f.pair && !cfg.allowedUsers.length && !f.allowedUsers?.length) printPairing();
@@ -523,75 +536,74 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
 
 function printPairing(): void {
   const { code, expiresAt } = mintPairingCode();
-  console.log(`
-═══ 配對 ═══
-配對碼：${formatCode(code)}（${Math.round(PAIR_TTL_MS / 60_000)} 分鐘內有效，只能用一次，到 ${new Date(expiresAt).toLocaleTimeString()}）
-daemon 啟動後，用你自己的 Telegram 帳號私訊 bot：
-  /pair ${formatCode(code)}
-配對成功後你會被加進 allowedUsers 並成為管理者。過期的話執行 tgmux pair 重新產生。`);
+  console.log(t('cli.setup.pairing', { code: formatCode(code), minutes: Math.round(PAIR_TTL_MS / 60_000), until: new Date(expiresAt).toLocaleTimeString() }));
 }
 
 async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Promise<number> {
   const p = new Prompter();
   try {
-    console.log(BOTFATHER_INTRO);
+    // 0. language (first, so the rest of the wizard is in it)
+    const locale = await chooseLocale(p, f);
+    writeConfigPatch({ locale });
+
+    console.log(botfatherIntro());
 
     // 1. token
     let haveToken = false;
     const old = existingToken();
-    if (old && (f.keepToken || (await p.confirm('已經有儲存的 token，要沿用嗎？', true)))) {
+    if (old && (f.keepToken || (await p.confirm(t('cli.setup.keepToken'), true)))) {
       haveToken = true;
       if (!f.skipVerify) console.log(describeCheck(await deps.checkToken(old)));
     }
     for (let attempt = 0; !haveToken; attempt++) {
       if (attempt >= 5) {
-        console.log('嘗試太多次，先結束。準備好 token 後再執行 tgmux setup。');
+        console.log(t('cli.setup.tooManyTriesSetup'));
         return 1;
       }
-      const token = f.token?.trim() && attempt === 0 ? f.token.trim() : await p.hidden('貼上 bot token（輸入時不會顯示）');
+      const token = f.token?.trim() && attempt === 0 ? f.token.trim() : await p.hidden(t('cli.setup.pasteToken'));
       if (!looksLikeToken(token)) {
-        console.log('格式不對，token 應該像 123456789:AAH...，請重新貼上。');
+        console.log(t('cli.setup.badTokenPasteAgain'));
         continue;
       }
       if (!f.skipVerify) {
-        process.stdout.write('驗證中…\n');
+        process.stdout.write(`${t('cli.setup.verifying')}\n`);
         const r = await deps.checkToken(token);
         console.log(describeCheck(r));
         if (!r.ok && r.kind === 'unauthorized') continue;
-        if (!r.ok && !(await p.confirm('無法驗證，仍要儲存這個 token 嗎？', false))) continue;
+        if (!r.ok && !(await p.confirm(t('cli.setup.saveUnverified'), false))) continue;
       }
       storeBotToken(token);
-      console.log('✓ token 已儲存（權限 600）');
+      console.log(t('cli.setup.tokenSaved600'));
       haveToken = true;
     }
 
     // 2. agent
-    console.log('\n第 2 步：選擇預設 agent（新會話用哪個 AI CLI；之後在聊天裡可以用 /agent 換）');
+    console.log(`\n${t('cli.setup.step2')}`);
     const rows = agentRows(cfg);
     const agent = await p.choose(
-      '選擇編號',
-      rows.map((r) => ({ id: r.id, label: `${r.installed ? '✓' : '✗'} ${r.id.padEnd(15)} ${r.description || r.cmd}${r.installed ? '' : `（找不到 ${r.cmd}）`}` })),
+      t('cli.setup.chooseNumber'),
+      rows.map((r) => ({ id: r.id, label: `${r.installed ? '✓' : '✗'} ${r.id.padEnd(15)} ${r.description || r.cmd}${r.installed ? '' : t('cli.setup.agentNotFound', { cmd: r.cmd })}` })),
       f.agent && cfg.agents[f.agent] ? f.agent : pickDefaultAgent(cfg, rows),
     );
-    if (!rows.find((r) => r.id === agent)?.installed) console.log(`提醒：PATH 上找不到 ${cfg.agents[agent].command[0]}，啟動前記得先安裝並登入。`);
+    if (!rows.find((r) => r.id === agent)?.installed) console.log(t('cli.setup.agentNotOnPath', { cmd: cfg.agents[agent].command[0] }));
 
     // 3. cwd
-    console.log('\n第 3 步：預設工作目錄（新會話在哪個目錄啟動；聊天裡可以用 /cd 或 /new <路徑> 換）');
+    console.log(`\n${t('cli.setup.step3')}`);
     let cwdRaw = '';
     for (;;) {
-      cwdRaw = await p.ask('工作目錄', f.cwd || (fs.existsSync(paths.config) ? JSON.parse(fs.readFileSync(paths.config, 'utf8')).defaultCwd : undefined) || '~');
+      cwdRaw = await p.ask(t('cli.setup.askCwd'), f.cwd || (fs.existsSync(paths.config) ? JSON.parse(fs.readFileSync(paths.config, 'utf8')).defaultCwd : undefined) || '~');
       const abs = path.resolve(expandHome(cwdRaw));
       if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) break;
-      if (await p.confirm(`${abs} 不存在，要建立嗎？`, false)) {
+      if (await p.confirm(t('cli.setup.createDir', { dir: abs }), false)) {
         fs.mkdirSync(abs, { recursive: true });
         break;
       }
     }
 
     // 4. permission mode
-    console.log('\n第 4 步：權限模式（傳給 Claude Code 的 --permission-mode）');
+    console.log(`\n${t('cli.setup.step4')}`);
     const permissionMode = await p.choose(
-      '選擇編號',
+      t('cli.setup.chooseNumber'),
       PERMISSION_MODES.map((m) => ({ id: m.id, label: `${m.id.padEnd(18)} ${m.desc}` })),
       f.permissionMode || cfg.permissionMode,
     );
@@ -603,34 +615,34 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
       patch.admins = cfg.admins.length ? cfg.admins : [users[0]];
     }
     writeConfigPatch(patch);
-    console.log(`\n✓ 已寫入 ${paths.config}（權限 600）`);
+    console.log(`\n${t('cli.setup.configWritten600', { file: paths.config })}`);
 
     // 5. pairing
     const hasUsers = cfg.allowedUsers.length > 0 || !!f.allowedUsers?.length;
-    if (f.pair && (!hasUsers || (await p.confirm('要產生配對碼，加入其他 Telegram 使用者嗎？', false)))) printPairing();
+    if (f.pair && (!hasUsers || (await p.confirm(t('cli.setup.askPairing'), false)))) printPairing();
 
     // 5b. /g workspace (src/group/)
     const groupPatch = f.workspaceChat ? { group: { ...(cfg.group ?? {}), workspaceChatId: f.workspaceChat } } : await groupSetupStep(p, cfg);
     if (groupPatch) {
       writeConfigPatch(groupPatch);
-      console.log('✓ 已設定 /g 工作區');
+      console.log(t('cli.setup.workspaceSet'));
     }
 
     // 6. more bots
-    if (await p.confirm('要再加一個 bot 嗎？（同一個 daemon 跑多個 bot，例如一個 Claude、一個 Codex）', false)) {
+    if (await p.confirm(t('cli.setup.askMoreBots'), false)) {
       await addBotInteractive({ ...f, addBot: true }, loadConfig(), deps, p);
     }
 
     // 7. start
     if (daemonPid()) {
-      console.log('\ndaemon 正在執行，執行 tgmux restart 讓新設定生效。');
-    } else if (f.start || (await p.confirm('\n現在在背景啟動 tgmux 嗎？', true))) {
+      console.log(`\n${t('cli.setup.daemonRunning')}`);
+    } else if (f.start || (await p.confirm(`\n${t('cli.setup.askStart')}`, true))) {
       p.close();
       const code = await deps.startDaemon();
-      if (code === 0) console.log('\n要開機或當掉後自動啟動：tgmux service install\n檢查環境：tgmux doctor');
+      if (code === 0) console.log(`\n${t('cli.setup.afterStart')}`);
       return code;
     } else {
-      console.log('\n之後用 tgmux start -d 啟動，tgmux service install 安裝保活，tgmux doctor 檢查環境。');
+      console.log(`\n${t('cli.setup.laterStart')}`);
     }
     return 0;
   } catch (e: any) {

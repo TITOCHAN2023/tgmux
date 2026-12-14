@@ -15,6 +15,7 @@ import { makeProxyWiring } from './proxy/wiring.js';
 import { timingSafeEqualStr } from './secure-fs.js';
 import { botOf, type Target } from './store.js';
 import type { Transport } from './transport.js';
+import { t as tr } from './i18n/index.js';
 
 type CommandFn = (target: Target, arg: string, userId: number, meta?: any) => Promise<string>;
 
@@ -94,7 +95,7 @@ export function makeExtensionsWiring(d: {
     /** Telegram hooks for one bot. */
     tgHooks(bot: string) {
       return {
-        menuExtra: () => [...(decide.steward && bot === decide.stewardBot ? [{ command: 'decisions', description: '🧭 待拍板的決策' }] : []), ...plugins.menu(bot)],
+        menuExtra: () => [...(decide.steward && bot === decide.stewardBot ? [{ command: 'decisions', description: tr('integrations.ext.decisionsMenu') }] : []), ...plugins.menu(bot)],
         watchMenu: (cb: () => void) => plugins.watchMenu(cb),
       };
     },
@@ -107,15 +108,15 @@ export function makeExtensionsWiring(d: {
       });
       if (req?.op === 'model-proxy') {
         if (!hostOk(req)) return Promise.reject(new Error('tgmux model-proxy: bad host credential'));
-        if (!proxy) return Promise.reject(new Error('model proxy 沒有啟用（config 的 modelProxy）'));
+        if (!proxy) return Promise.reject(new Error(tr('integrations.ext.proxyDisabled')));
         return Promise.resolve(proxy.proxy.status());
       }
       if (req?.op === 'decide') {
         if (req.action === 'answer') {
           if (!hostOk(req)) return Promise.reject(new Error('tgmux decide answer: bad host credential (run it on the host, outside sessions)'));
-          return decide.answer(String(req.id ?? ''), { choice: req.choice || undefined, text: req.text || undefined, byName: '本機', via: 'cli' });
+          return decide.answer(String(req.id ?? ''), { choice: req.choice || undefined, text: req.text || undefined, byName: tr('integrations.ext.localHost'), via: 'cli' });
         }
-        if (!decide.steward) return Promise.reject(new Error('決策看板沒有啟用（config 的 steward）'));
+        if (!decide.steward) return Promise.reject(new Error(tr('integrations.ext.stewardDisabled')));
         const rec = d.manager.authIpc(req, req.action === 'list' ? 'read' : 'chat');
         return decide.ipc(req, rec, botOf(rec.target));
       }

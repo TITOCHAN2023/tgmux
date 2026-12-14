@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
-import { ensureHome, loadConfig, paths, secrets, writeDefaultConfig } from './config.js';
+import { ensureHome, initLocaleFromConfig, loadConfig, paths, secrets, writeDefaultConfig } from './config.js';
 import { ConsoleTransport, readConsoleLines } from './console.js';
 import { startDashboard } from './dashboard/server.js';
 import { dashboardCommand } from './dashboard/cli.js';
@@ -23,6 +23,8 @@ import type { Transport } from './transport.js';
 import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots } from './bots.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
 import { escapeHtml } from './render.js';
+import { t } from './i18n/index.js';
+import { withTargetLocale } from './i18n/resolve.js';
 import { claimSchedule, handleScheduleIpc, schedulePolicy, telegramSchedule } from './schedule/commands.js';
 import { dashboardSchedules, scheduleTimeZone } from './schedule/index.js';
 import { Scheduler, schedulesFile } from './schedule/scheduler.js';
@@ -61,7 +63,7 @@ import { TMUX_SOCKET } from './runners/tmux.js';
 import { UsageLedger } from './usage/ledger.js';
 import { usageCmd } from './usage/cli.js';
 // ---- sendmode
-import { parseSendArgs, SEND_USAGE, type SendArgs } from './sendmode/send-args.js';
+import { parseSendArgs, sendUsage, type SendArgs } from './sendmode/send-args.js';
 import { skillByName, skillMarkdown, SKILLS } from './sendmode/skills.js';
 // ---- /g group creation (src/group/)
 import { groupCmd, makeGroupService } from './group/index.js';
@@ -136,6 +138,7 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
 `;
 
 async function main(argv: string[]): Promise<number> {
+  initLocaleFromConfig();
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case 'init':
@@ -190,7 +193,7 @@ async function main(argv: string[]): Promise<number> {
       if (rest.includes('--json')) return statusJson();
       if (!printDaemonStatus()) return 0;
       return list().catch((e) => {
-        console.error(`會話：${e?.message || e}`);
+        console.error(t('cli.status.sessionsError', { error: e?.message || e }));
         return 1;
       });
     case 'attach':
@@ -251,13 +254,13 @@ function pairCmd(args: string[]): number {
   const i = args.indexOf('--ttl');
   const minutes = i >= 0 ? Number(args[i + 1]) : 10;
   if (!(minutes > 0 && minutes <= 24 * 60)) {
-    console.error('--ttl 要是 1 到 1440 之間的分鐘數');
+    console.error(t('cli.pair.badTtl'));
     return 1;
   }
   const { code, expiresAt } = mintPairingCode(Date.now(), minutes * 60_000);
-  console.log(`配對碼：${formatCode(code)}（${minutes} 分鐘內有效，到 ${new Date(expiresAt).toLocaleTimeString()}；只能用一次，舊的配對碼已失效）`);
-  console.log(`用要加入的 Telegram 帳號私訊 bot：/pair ${formatCode(code)}`);
-  console.log('第一位配對的人會成為管理者。daemon 要在執行中才收得到。');
+  console.log(t('cli.pair.code', { code: formatCode(code), minutes, until: new Date(expiresAt).toLocaleTimeString() }));
+  console.log(t('cli.pair.howTo', { code: formatCode(code) }));
+  console.log(t('cli.pair.firstIsAdmin'));
   return 0;
 }
 
@@ -388,23 +391,24 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       }),
     ),
     precondition: withPreconditionEvents((s) => runPrecondition(s.precondition!.cmd, manager.cwdFor(s.target), s.precondition!.timeoutMs)),
-    notify: async (s, text) => {
-      const uid = s.createdBy?.userId;
-      if (uid) {
-        // DM the creator (works once they have messaged the bot), else mention them in the task's chat.
-        const dm = await router.send({ chatId: uid, bot: botOf(s.target) }, escapeHtml(text)).then(() => true, () => false);
-        if (dm) return;
-        await router.send(s.target, `<a href="tg://user?id=${uid}">建立者</a> ${escapeHtml(text)}`);
-      } else await router.send(s.target, escapeHtml(text));
-    },
+    notify: (s, text) =>
+      withTargetLocale(s.target, async () => {
+        const uid = s.createdBy?.userId;
+        if (uid) {
+          // DM the creator (works once they have messaged the bot), else mention them in the task's chat.
+          const dm = await router.send({ chatId: uid, bot: botOf(s.target) }, escapeHtml(text)).then(() => true, () => false);
+          if (dm) return;
+          await router.send(s.target, t('cli.schedule.creatorMention', { uid, text: escapeHtml(text) }));
+        } else await router.send(s.target, escapeHtml(text));
+      }),
     checks: {
-      agent: (a) => (cfg.agents[a] ? undefined : `沒有這個 agent：${a}（可用：${Object.keys(cfg.agents).join(', ')}）`),
-      bot: (ref) => (botHub.find(ref) || /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(ref) || /^\d{3,}$/.test(ref) ? undefined : `看不懂的 bot：${ref}（用 bot 名稱、@username 或數字 id）`),
-      creator: (t, uid) => (allowedFor(botOf(t)).includes(uid) ? undefined : `使用者 ${uid} 不在 bot「${botOf(t)}」的 allowedUsers 裡`),
+      agent: (a) => (cfg.agents[a] ? undefined : t('cli.schedule.noAgent', { agent: a, agents: Object.keys(cfg.agents).join(', ') })),
+      bot: (ref) => (botHub.find(ref) || /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(ref) || /^\d{3,}$/.test(ref) ? undefined : t('cli.schedule.badBot', { ref })),
+      creator: (tg, uid) => (allowedFor(botOf(tg)).includes(uid) ? undefined : withTargetLocale(tg, () => t('cli.schedule.notAllowed', { uid, bot: botOf(tg) }))),
       effort: (agent, e) => effortCheck(cfg, agent, e),
     },
     // data: the run identity left allowedUsers → a claim button in the task's chat.
-    claimNotice: async (s, text) => void (await router.send(s.target, escapeHtml(text), { buttons: [[{ text: '🔑 認領，以我的身分執行', data: `sch:claim:${s.id}` }]] })),
+    claimNotice: (s, text) => withTargetLocale(s.target, async () => void (await router.send(s.target, escapeHtml(text), { buttons: [[{ text: t('cli.schedule.claimButton'), data: `sch:claim:${s.id}` }]] }))),
   });
   const policy = schedulePolicy(cfg.schedule?.permissions, (bot) => adminsFor(cfg, bot));
   triggers = new MessageTriggers({
@@ -547,6 +551,8 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       const name = at && specs.some((sp) => sp.name === at[1].toLowerCase()) ? at[1].toLowerCase() : specs[0].name;
       const line = at && name !== specs[0].name ? at[2] : input;
       const target: Target = { chatId: 0, bot: name };
+      // i18n: like a Telegram update, the whole line runs in the console chat's locale (/lang, config).
+      return withTargetLocale(target, async () => {
       if (!line.startsWith('/btn')) queueMicrotask(() => recordInbound(name, { target, text: line, from: { first_name: 'console' } }));
       let m = line.match(/^\/([a-z_]+)\s*(.*)$/i);
       const hy = line.match(/^\/([a-z_]+(?:-[a-z_]+)+)\s*(.*)$/i); // same hyphen alias as tg.ts
@@ -574,6 +580,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       } catch (e: any) {
         console.error(e instanceof UserError ? e.message : e);
       }
+      });
     });
     await manager.restore();
     stop = () => manager.shutdown();
@@ -598,10 +605,10 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
               wf: wf.callback, // ---- workflow (gates, blocked nodes, drafts)
               sch: async (data, userId) => {
                 const m = data.match(/^sch:claim:([0-9a-f]{8})$/);
-                if (!m) return '看不懂的按鈕';
+                if (!m) return t('cli.schedule.badButton');
                 const v = claimSchedule(scheduler, m[1], userId, policy);
-                await router.send(v.target, escapeHtml(`🔑 定時任務 ${v.id} 已由 ${userId} 認領，之後以這個身分執行。`)).catch(() => {});
-                return `已認領 ${v.id}`;
+                await router.send(v.target, escapeHtml(withTargetLocale(v.target, () => t('cli.schedule.claimed', { id: v.id, userId })))).catch(() => {});
+                return t('cli.schedule.claimedToast', { id: v.id });
               },
             },
             onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), integ.registerBot(sp.name, info), chat.onBotReady(sp.name, info)),
@@ -729,11 +736,11 @@ async function send(args: string[]): Promise<number> {
     parsed = parseSendArgs(args, () => (process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8')));
   } catch (e: any) {
     console.error(`tgmux send: ${e.message}`);
-    console.error(SEND_USAGE);
+    console.error(sendUsage());
     return 2;
   }
   if (parsed.help) {
-    console.log(SEND_USAGE);
+    console.log(sendUsage());
     return 0;
   }
   try {
@@ -744,7 +751,7 @@ async function send(args: string[]): Promise<number> {
     return 0;
   } catch (e: any) {
     console.log(JSON.stringify({ success: false, error: e?.message || String(e) }));
-    console.error(`tgmux send 失敗：${e?.message || e}`);
+    console.error(t('cli.send.failed', { error: e?.message || e }));
     return 1;
   }
 }
@@ -763,7 +770,7 @@ function skillCmd(args: string[]): number {
     for (const s of SKILLS) console.log(`${s.name.padEnd(16)} ${s.description}`);
     return 0;
   }
-  console.error('用法：tgmux skill list | tgmux skill show <name>');
+  console.error(t('cli.skill.usage'));
   return 1;
 }
 
@@ -793,19 +800,19 @@ function agyHookCmd(sub: string | undefined): number {
   const file = agyHooksPath();
   if (sub === 'install') {
     const changed = installAgyHook(process.execPath, path.join(ROOT, 'dist', 'cli.js'));
-    console.log(changed ? `已寫入 ${file} 的 "tgmux" 項目（原檔備份在 ${file}.tgmux-backup）。` : `${file} 已是最新。`);
-    console.log('移除：tgmux agy-hook uninstall（只刪 "tgmux" 這一項）');
+    console.log(changed ? t('cli.agyHook.installed', { file }) : t('cli.agyHook.upToDate', { file }));
+    console.log(t('cli.agyHook.removeHint'));
     return 0;
   }
   if (sub === 'uninstall') {
-    console.log(uninstallAgyHook() ? `已從 ${file} 移除 "tgmux" 項目。` : `${file} 裡沒有 "tgmux" 項目。`);
+    console.log(uninstallAgyHook() ? t('cli.agyHook.removed', { file }) : t('cli.agyHook.notPresent', { file }));
     return 0;
   }
   if (sub === 'status' || !sub) {
-    console.log(agyHookInstalled() ? `已安裝（${file}）` : `未安裝。執行 tgmux agy-hook install，Antigravity 的 ask_question 才會轉到 Telegram。`);
+    console.log(agyHookInstalled() ? t('cli.agyHook.statusOn', { file }) : t('cli.agyHook.statusOff'));
     return 0;
   }
-  console.error('用法：tgmux agy-hook install|uninstall|status');
+  console.error(t('cli.agyHook.usage'));
   return 1;
 }
 

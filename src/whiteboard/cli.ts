@@ -5,20 +5,12 @@
  */
 import fs from 'node:fs';
 import type { SessionRec } from '../store.js';
+import { t } from '../i18n/index.js';
 import { WhiteboardError, WhiteboardStore, type BoardMeta } from './store.js';
 
-export const WHITEBOARD_USAGE = `用法：tgmux whiteboard <指令>
-  status                         開關狀態和白板數量
-  enable | disable               開啟／關閉白板能力（關閉後白板保留在磁碟上）
-  list                           列出所有白板
-  current [--create]             目前會話（聊天）的白板；--create 沒有就建一塊
-  read [--id <id>] [--json]      讀內容；--json 輸出 { id, updatedAt, content }
-  update [--id <id>] [--expected-updated-at <ts>] [<內容> | --content-file <檔> | stdin]
-                                 整篇覆蓋為最新狀態（帶版本號時，別人先改過就拒絕，退出碼 2）
-  write --yes [--id <id>] <內容>  強制覆蓋
-  create [--id <id>] [--title <標題>]
-  path [--id <id>]               白板在本機的檔案位置
-會話外：--chat-id <id> 或 --working-dir <目錄> 指定範圍。`;
+export function whiteboardUsage(): string {
+  return t('chat.whiteboard.usage');
+}
 
 export interface WhiteboardReq {
   action: string;
@@ -41,7 +33,7 @@ export function parseWhiteboardArgs(args: string[], readStdin: () => string): Wh
     const a = rest[i];
     const val = () => {
       const v = rest[++i];
-      if (v === undefined) throw new Error(`${a} 需要一個值`);
+      if (v === undefined) throw new Error(t('chat.whiteboard.needsValue', { flag: a }));
       return v;
     };
     if (a === '--id') r.id = val();
@@ -69,22 +61,22 @@ export function runWhiteboard(store: WhiteboardStore, req: WhiteboardReq, rec?: 
       return { enabled: store.enabled(), boards: (rec ? store.list().filter(mine) : store.list()).length };
     case 'enable':
     case 'disable':
-      if (rec) throw new WhiteboardError('只能在主機上開關白板能力', 'disabled');
+      if (rec) throw new WhiteboardError(t('chat.whiteboard.hostOnly'), 'disabled');
       store.setEnabled(req.action === 'enable');
       return { enabled: req.action === 'enable' };
     case 'list':
       // A session sees its own chat's boards, never other chats'.
       return { boards: rec ? store.list().filter(mine) : store.list() };
   }
-  if (!store.enabled()) throw new WhiteboardError('白板能力目前關閉（主機上執行 tgmux whiteboard enable 開啟）', 'disabled');
+  if (!store.enabled()) throw new WhiteboardError(t('chat.whiteboard.disabled'), 'disabled');
   const resolve = (create: boolean): BoardMeta => {
     if (req.id) {
       const m = store.meta(req.id);
-      if (!m || (rec && !mine(m))) throw new WhiteboardError(`找不到白板 ${req.id}`, 'not_found');
+      if (!m || (rec && !mine(m))) throw new WhiteboardError(t('chat.whiteboard.notFoundId', { id: req.id }), 'not_found');
       return m;
     }
     const m = store.current(scope, create);
-    if (!m) throw new WhiteboardError('這裡還沒有白板（tgmux whiteboard current --create 建一塊）', 'not_found');
+    if (!m) throw new WhiteboardError(t('chat.whiteboard.noneHere'), 'not_found');
     return m;
   };
   switch (req.action) {
@@ -97,13 +89,13 @@ export function runWhiteboard(store: WhiteboardStore, req: WhiteboardReq, rec?: 
     case 'update':
       return store.write(resolve(true).id, req.content ?? '', req.expectedUpdatedAt);
     case 'write':
-      if (!req.yes) throw new WhiteboardError('write 會強制覆蓋，要加 --yes；日常更新請用 update', 'cas_mismatch');
+      if (!req.yes) throw new WhiteboardError(t('chat.whiteboard.writeNeedsYes'), 'cas_mismatch');
       return store.write(resolve(true).id, req.content ?? '');
     case 'path':
-      if (rec) throw new WhiteboardError('會話裡不提供本機路徑；用 read / update', 'not_found');
+      if (rec) throw new WhiteboardError(t('chat.whiteboard.noPath'), 'not_found');
       return { path: store.path(resolve(false).id) };
     default:
-      throw new WhiteboardError(`不認得的指令：${req.action}\n${WHITEBOARD_USAGE}`, 'not_found');
+      throw new WhiteboardError(t('chat.whiteboard.unknownCmd', { cmd: req.action, usage: whiteboardUsage() }), 'not_found');
   }
 }
 
@@ -111,8 +103,8 @@ export function runWhiteboard(store: WhiteboardStore, req: WhiteboardReq, rec?: 
 export function printWhiteboard(req: WhiteboardReq, out: any): string {
   if (req.json) return JSON.stringify(out, null, 1);
   if (req.action === 'read') return out.content;
-  if (req.action === 'list') return (out.boards as any[]).map((b) => `${b.id}  ${b.chatId !== undefined ? `chat ${b.chatId}` : b.dir ?? ''}  ${b.updatedAt}  ${b.size}B`).join('\n') || '（沒有白板）';
-  if (req.action === 'status') return `白板能力：${out.enabled ? '開啟' : '關閉'}，共 ${out.boards} 塊`;
+  if (req.action === 'list') return (out.boards as any[]).map((b) => `${b.id}  ${b.chatId !== undefined ? `chat ${b.chatId}` : b.dir ?? ''}  ${b.updatedAt}  ${b.size}B`).join('\n') || t('chat.whiteboard.noBoards');
+  if (req.action === 'status') return t('chat.whiteboard.status', { state: out.enabled ? t('chat.whiteboard.on') : t('chat.whiteboard.off'), n: out.boards });
   if (req.action === 'path') return out.path;
   return JSON.stringify(out);
 }

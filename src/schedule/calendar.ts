@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { t } from '../i18n/index.js';
 import { validTimeZone, wallOf } from './cron.js';
 
 /**
@@ -72,51 +73,51 @@ export function parseCalendars(raw: string): { calendars: Map<string, CalendarDe
   try {
     data = JSON.parse(raw);
   } catch (e: any) {
-    return { calendars, errors, fatal: `JSON 格式錯誤：${e?.message || e}` };
+    return { calendars, errors, fatal: t('automation.schedule.calendar.badJson', { error: e?.message || e }) };
   }
   if (!data || typeof data !== 'object' || data.version !== 1 || !data.calendars || typeof data.calendars !== 'object') {
-    return { calendars, errors, fatal: '需要 { "version": 1, "calendars": { ... } }' };
+    return { calendars, errors, fatal: t('automation.schedule.calendar.needShape') };
   }
   for (const [name, c] of Object.entries<any>(data.calendars)) {
     const bad = (msg: string) => errors.set(name, msg);
     if (!NAME_RE.test(name)) {
-      bad('名稱只能用英數、_、-（1–64 字，首字是英數）');
+      bad(t('automation.schedule.calendar.badName'));
       continue;
     }
     if (!c || typeof c !== 'object') {
-      bad('定義要是物件');
+      bad(t('automation.schedule.calendar.notObject'));
       continue;
     }
     if (c.timeZone !== undefined && (typeof c.timeZone !== 'string' || !validTimeZone(c.timeZone))) {
-      bad(`timeZone 無效：${c.timeZone}`);
+      bad(t('automation.schedule.calendar.badTz', { tz: c.timeZone }));
       continue;
     }
     const workWeek = c.workWeek ?? [1, 2, 3, 4, 5];
     if (!Array.isArray(workWeek) || !workWeek.every((d: unknown) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6)) {
-      bad('workWeek 要是 0–6 的整數陣列（0 是週日）');
+      bad(t('automation.schedule.calendar.badWorkWeek'));
       continue;
     }
     const rest = c.restDates ?? [];
     const work = c.workDates ?? [];
     if (!Array.isArray(rest) || !rest.every(validDate) || !Array.isArray(work) || !work.every(validDate)) {
-      bad('restDates / workDates 要是 YYYY-MM-DD 日期陣列');
+      bad(t('automation.schedule.calendar.badDates'));
       continue;
     }
     const restSet = new Set<string>(rest);
     const workSet = new Set<string>(work);
     if (restSet.size !== rest.length || workSet.size !== work.length) {
-      bad('日期重複');
+      bad(t('automation.schedule.calendar.dupDates'));
       continue;
     }
     const both = [...restSet].find((d) => workSet.has(d));
     if (both) {
-      bad(`${both} 同時是休息日和工作日`);
+      bad(t('automation.schedule.calendar.bothRestWork', { date: both }));
       continue;
     }
     let coverage: CalendarDef['coverage'];
     if (c.coverage !== undefined) {
       if (!c.coverage || !validDate(c.coverage.start) || !validDate(c.coverage.end) || c.coverage.start > c.coverage.end) {
-        bad('coverage 要是 { start, end }（YYYY-MM-DD，start ≤ end）');
+        bad(t('automation.schedule.calendar.badCoverage'));
         continue;
       }
       coverage = { start: c.coverage.start, end: c.coverage.end };
@@ -129,7 +130,7 @@ export function parseCalendars(raw: string): { calendars: Map<string, CalendarDe
 /** Classify one calendar date (YYYY-MM-DD + weekday). */
 export function classifyDay(cal: CalendarDef, date: string, dow: number): DayCheck {
   if (cal.coverage && (date < cal.coverage.start || date > cal.coverage.end)) {
-    return { ok: false, error: 'calendar_out_of_coverage', detail: `${date} 不在日曆涵蓋範圍（${cal.coverage.start} ~ ${cal.coverage.end}）` };
+    return { ok: false, error: 'calendar_out_of_coverage', detail: t('automation.schedule.calendar.outOfCoverage', { date, start: cal.coverage.start, end: cal.coverage.end }) };
   }
   if (cal.workDates.has(date)) return { ok: true, workday: true, reason: 'work_date', date };
   if (cal.restDates.has(date)) return { ok: true, workday: false, reason: 'rest_date', date };
@@ -154,8 +155,8 @@ export class WorkCalendars {
     } catch {
       return 'missing';
     }
-    if (!st.isFile()) return { calendars: new Map(), errors: new Map(), fatal: '不是一般檔案' };
-    if (st.size > MAX_BYTES) return { calendars: new Map(), errors: new Map(), fatal: '檔案超過 1 MiB' };
+    if (!st.isFile()) return { calendars: new Map(), errors: new Map(), fatal: t('automation.schedule.calendar.notFile') };
+    if (st.size > MAX_BYTES) return { calendars: new Map(), errors: new Map(), fatal: t('automation.schedule.calendar.tooBig') };
     const key = `${st.mtimeMs}:${st.size}`;
     if (this.cache?.key === key) return this.cache.parsed;
     const parsed = parseCalendars(fs.readFileSync(this.file, 'utf8'));
@@ -167,7 +168,7 @@ export class WorkCalendars {
   list(): { file: string; exists: boolean; names: string[]; errors: string[] } {
     const p = this.load();
     if (p === 'missing') return { file: this.file, exists: false, names: [], errors: [] };
-    return { file: this.file, exists: true, names: [...p.calendars.keys()], errors: [...(p.fatal ? [p.fatal] : []), ...[...p.errors].map(([n, e]) => `${n}：${e}`)] };
+    return { file: this.file, exists: true, names: [...p.calendars.keys()], errors: [...(p.fatal ? [p.fatal] : []), ...[...p.errors].map(([n, e]) => t('automation.schedule.calendar.namedError', { name: n, error: e }))] };
   }
 
   /** Is `ms` a working day in calendar `name`? */
@@ -178,15 +179,15 @@ export class WorkCalendars {
       if (name === DEFAULT_CALENDAR) {
         const w = wallOf(ms, this.defaultTz);
         const r = classifyDay({ workWeek: [1, 2, 3, 4, 5], restDates: new Set(), workDates: new Set() }, `${w.y}-${p2(w.mo)}-${p2(w.d)}`, w.dow);
-        return r.ok ? { ...r, note: `沒有日曆檔 ${path.basename(this.file)}，只按週一到週五判斷` } : r;
+        return r.ok ? { ...r, note: t('automation.schedule.calendar.noFileNote', { file: path.basename(this.file) }) } : r;
       }
-      return { ok: false, error: 'calendar_missing', detail: `找不到日曆檔 ${this.file}` };
+      return { ok: false, error: 'calendar_missing', detail: t('automation.schedule.calendar.missingFile', { file: this.file }) };
     }
-    if (p.fatal) return { ok: false, error: 'calendar_invalid', detail: `日曆檔格式錯誤：${p.fatal}` };
+    if (p.fatal) return { ok: false, error: 'calendar_invalid', detail: t('automation.schedule.calendar.fileInvalid', { error: p.fatal }) };
     const cal = p.calendars.get(name);
     if (!cal) {
       const err = p.errors.get(name);
-      return err ? { ok: false, error: 'calendar_invalid', detail: `日曆「${name}」無效：${err}` } : { ok: false, error: 'calendar_missing', detail: `日曆檔裡沒有「${name}」` };
+      return err ? { ok: false, error: 'calendar_invalid', detail: t('automation.schedule.calendar.calInvalid', { name, error: err }) } : { ok: false, error: 'calendar_missing', detail: t('automation.schedule.calendar.calMissing', { name }) };
     }
     const w = wallOf(ms, cal.timeZone || this.defaultTz);
     return classifyDay(cal, `${w.y}-${p2(w.mo)}-${p2(w.d)}`, w.dow);

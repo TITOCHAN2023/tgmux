@@ -19,6 +19,7 @@ import { EventEmitter } from 'node:events';
 import { accessEvents } from './admin.js';
 import { audit } from './audit.js';
 import { BUILTIN_AGENTS, ensureHome, paths, type Config } from './config.js';
+import { hasKey, t, tDyn } from './i18n/index.js';
 
 /** When a change takes effect. */
 export type ApplyMode = 'live' | 'new-sessions' | 'restart';
@@ -100,84 +101,115 @@ const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions',
 function budgetCheck(v: unknown): string | undefined {
   const lim = (x: any, where: string): string | undefined => {
     if (x === undefined) return;
-    if (!x || typeof x !== 'object' || Array.isArray(x)) return `${where} 要是 { usd?, tokens? }`;
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return t('dashboard.config.err.budgetShape', { where });
     for (const [k, n] of Object.entries(x)) {
-      if (k !== 'usd' && k !== 'tokens') return `${where} 只能有 usd / tokens`;
-      if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return `${where}.${k} 要是非負數字`;
+      if (k !== 'usd' && k !== 'tokens') return t('dashboard.config.err.budgetKeys', { where });
+      if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return t('dashboard.config.err.budgetNumber', { where: `${where}.${k}` });
     }
   };
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return '要是物件';
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return t('dashboard.config.err.object');
   const b = v as Record<string, any>;
-  for (const k of Object.keys(b)) if (!['chatDaily', 'botDaily', 'chats', 'bots', 'warnAt'].includes(k)) return `不認得的欄位 ${k}`;
+  for (const k of Object.keys(b)) if (!['chatDaily', 'botDaily', 'chats', 'bots', 'warnAt'].includes(k)) return t('dashboard.config.err.unknownKey', { key: k });
   for (const k of ['chatDaily', 'botDaily']) {
     const e = lim(b[k], k);
     if (e) return e;
   }
   for (const k of ['chats', 'bots']) {
     if (b[k] === undefined) continue;
-    if (!b[k] || typeof b[k] !== 'object' || Array.isArray(b[k])) return `${k} 要是物件`;
+    if (!b[k] || typeof b[k] !== 'object' || Array.isArray(b[k])) return t('dashboard.config.err.keyObject', { key: k });
     for (const [id, x] of Object.entries(b[k])) {
       const e = lim(x, `${k}.${id}`);
       if (e) return e;
     }
   }
-  if (b.warnAt !== undefined && (typeof b.warnAt !== 'number' || b.warnAt <= 0 || b.warnAt >= 1)) return 'warnAt 要是 0 到 1 之間的小數';
+  if (b.warnAt !== undefined && (typeof b.warnAt !== 'number' || b.warnAt <= 0 || b.warnAt >= 1)) return t('dashboard.config.err.warnAt');
+}
+
+const LOCALE_SETTINGS = ['en', 'zh-TW', 'auto'];
+
+/** Settings page groups; the id is stable, the name follows the request's locale. */
+export type ConfigGroupId = 'access' | 'sessions' | 'messages' | 'groups' | 'schedules' | 'history' | 'budgets' | 'dashboard' | 'monitoring' | 'common' | 'security';
+
+export function configGroupName(id: ConfigGroupId): string {
+  return tDyn(`dashboard.config.group.${id}`);
+}
+
+/** A field whose group / label / help come from the dashboard catalog (`dashboard.config.{group,label,help}.*`). */
+export type FieldDef = Omit<ConfigField, 'group' | 'label' | 'help'> & { group: ConfigGroupId };
+
+/**
+ * Turn a FieldDef into a ConfigField whose group, label and help are getters, so they are read
+ * in the locale of whoever reads them (a dashboard request, an error message), not at import time.
+ */
+export function localizedField(def: FieldDef): ConfigField {
+  const { group, ...rest } = def;
+  const helpKey = `dashboard.config.help.${def.path}`;
+  return Object.defineProperties({ ...rest } as ConfigField, {
+    group: { get: () => configGroupName(group), enumerable: true, configurable: true },
+    label: { get: () => tDyn(`dashboard.config.label.${def.path}`, undefined, def.path), enumerable: true, configurable: true },
+    ...(hasKey(helpKey) ? { help: { get: () => t(helpKey), enumerable: true, configurable: true } } : {}),
+  });
 }
 
 /** Built-in field schema (global settings + per-bot config). Order = UI order. */
-export const BASE_FIELDS: ConfigField[] = [
+export const BASE_FIELDS: ConfigField[] = (
+  [
   // ---- access
-  { path: 'allowedUsers', type: 'ids', group: '存取', label: '允許的使用者', help: 'Telegram user id。移除立即生效；新增要重啟 daemon 或改用 /admin pair 配對。', apply: 'restart', maxLen: 500 },
-  { path: 'admins', type: 'ids', group: '存取', label: '管理者', help: '可用 /admin、管理後台 Mini App 的管理權限。', apply: 'live', maxLen: 100 },
+  { path: 'allowedUsers', type: 'ids', group: 'access', apply: 'restart', maxLen: 500 },
+  { path: 'admins', type: 'ids', group: 'access', apply: 'live', maxLen: 100 },
   // ---- sessions
-  { path: 'defaultAgent', type: 'enum', choices: 'agents', group: '會話', label: '預設 Agent', apply: 'live' },
-  { path: 'defaultCwd', type: 'path', group: '會話', label: '預設工作目錄', apply: 'live', maxLen: 1024 },
-  { path: 'permissionMode', type: 'enum', values: PERMISSION_MODES, group: '會話', label: 'Claude 權限模式', help: '傳給 claude --permission-mode。', apply: 'new-sessions' },
-  { path: 'extraArgs', type: 'strings', group: '會話', label: 'Claude 額外參數', apply: 'new-sessions', maxLen: 50 },
-  { path: 'idleMinutes', type: 'int', min: 1, max: 7 * 24 * 60, group: '會話', label: '閒置多久停止 CLI（分鐘）', help: '只停行程，會話保留，下次訊息自動恢復。', apply: 'live' },
+  { path: 'defaultAgent', type: 'enum', choices: 'agents', group: 'sessions', apply: 'live' },
+  { path: 'defaultCwd', type: 'path', group: 'sessions', apply: 'live', maxLen: 1024 },
+  { path: 'permissionMode', type: 'enum', values: PERMISSION_MODES, group: 'sessions', apply: 'new-sessions' },
+  { path: 'extraArgs', type: 'strings', group: 'sessions', apply: 'new-sessions', maxLen: 50 },
+  { path: 'idleMinutes', type: 'int', min: 1, max: 7 * 24 * 60, group: 'sessions', apply: 'live' },
   // ---- display
-  { path: 'streamMode', type: 'enum', values: ['auto', 'edit', 'draft', 'rich'], optional: true, group: '訊息', label: '私聊串流方式', placeholder: 'auto', apply: 'live' },
-  { path: 'editIntervalMs', type: 'int', min: 300, max: 60_000, group: '訊息', label: '串流編輯間隔（毫秒）', apply: 'live' },
-  { path: 'showUsageInFooter', type: 'bool', optional: true, group: '訊息', label: '回覆頁尾顯示用量', placeholder: 'true', apply: 'live' },
-  { path: 'screenshot.intervalMs', type: 'int', min: 2000, max: 600_000, optional: true, group: '訊息', label: '即時截圖間隔（毫秒）', placeholder: '10000', apply: 'new-sessions' },
+  { path: 'streamMode', type: 'enum', values: ['auto', 'edit', 'draft', 'rich'], optional: true, group: 'messages', placeholder: 'auto', apply: 'live' },
+  { path: 'editIntervalMs', type: 'int', min: 300, max: 60_000, group: 'messages', apply: 'live' },
+  { path: 'showUsageInFooter', type: 'bool', optional: true, group: 'messages', placeholder: 'true', apply: 'live' },
+  { path: 'screenshot.intervalMs', type: 'int', min: 2000, max: 600_000, optional: true, group: 'messages', placeholder: '10000', apply: 'new-sessions' },
   // ---- groups
-  { path: 'groupContext.enabled', type: 'bool', optional: true, group: '群組', label: '群組近況共享', placeholder: 'true', apply: 'live' },
-  { path: 'groupContext.maxMessages', type: 'int', min: 1, max: 500, optional: true, group: '群組', label: '近況最多幾則', apply: 'live' },
-  { path: 'groupContext.maxChars', type: 'int', min: 200, max: 100_000, optional: true, group: '群組', label: '近況最多幾字', apply: 'live' },
+  { path: 'groupContext.enabled', type: 'bool', optional: true, group: 'groups', placeholder: 'true', apply: 'live' },
+  { path: 'groupContext.maxMessages', type: 'int', min: 1, max: 500, optional: true, group: 'groups', apply: 'live' },
+  { path: 'groupContext.maxChars', type: 'int', min: 200, max: 100_000, optional: true, group: 'groups', apply: 'live' },
   // ---- schedules / workflows
-  { path: 'timezone', type: 'timezone', optional: true, group: '定時任務', label: '時區', help: 'IANA 時區，例如 Asia/Taipei。', apply: 'restart' },
-  { path: 'schedule.permissions.create', type: 'enum', values: ['allowed', 'admins'], optional: true, group: '定時任務', label: '誰能新增', placeholder: 'allowed', apply: 'restart' },
-  { path: 'schedule.permissions.manage', type: 'enum', values: ['allowed', 'creator', 'admins'], optional: true, group: '定時任務', label: '誰能管理', placeholder: 'creator', apply: 'restart' },
-  { path: 'workflows.enabled', type: 'bool', optional: true, group: '定時任務', label: '啟用 Workflow', placeholder: 'true', apply: 'restart' },
-  { path: 'workflows.maxConcurrent', type: 'int', min: 1, max: 50, optional: true, group: '定時任務', label: 'Workflow 同時執行上限', apply: 'restart' },
+  { path: 'timezone', type: 'timezone', optional: true, group: 'schedules', apply: 'restart' },
+  { path: 'schedule.permissions.create', type: 'enum', values: ['allowed', 'admins'], optional: true, group: 'schedules', placeholder: 'allowed', apply: 'restart' },
+  { path: 'schedule.permissions.manage', type: 'enum', values: ['allowed', 'creator', 'admins'], optional: true, group: 'schedules', placeholder: 'creator', apply: 'restart' },
+  { path: 'workflows.enabled', type: 'bool', optional: true, group: 'schedules', placeholder: 'true', apply: 'restart' },
+  { path: 'workflows.maxConcurrent', type: 'int', min: 1, max: 50, optional: true, group: 'schedules', apply: 'restart' },
   // ---- history
-  { path: 'history.enabled', type: 'bool', optional: true, group: '紀錄', label: '保存訊息紀錄', placeholder: 'true', apply: 'restart' },
-  { path: 'history.retentionDays', type: 'int', min: 1, max: 3650, optional: true, group: '紀錄', label: '保留天數', apply: 'restart' },
+  { path: 'history.enabled', type: 'bool', optional: true, group: 'history', placeholder: 'true', apply: 'restart' },
+  { path: 'history.retentionDays', type: 'int', min: 1, max: 3650, optional: true, group: 'history', apply: 'restart' },
   // ---- budgets
-  { path: 'budgets', type: 'json', optional: true, group: '預算', label: '每日預算（JSON）', help: '{"chatDaily":{"usd":5},"botDaily":{"tokens":2000000},"warnAt":0.8}', apply: 'live', check: budgetCheck },
+  { path: 'budgets', type: 'json', optional: true, group: 'budgets', apply: 'live', check: budgetCheck },
   // ---- dashboard
-  { path: 'dashboard.publicUrl', type: 'url', optional: true, group: '管理後台', label: '對外網址', help: '反向代理後的 https 網址；Telegram Mini App 需要 https。', apply: 'restart' },
-  { path: 'dashboard.termLinkMinutes', type: 'int', min: 1, max: 1440, optional: true, group: '管理後台', label: '可寫終端連結有效分鐘', placeholder: '60', apply: 'live' },
-  { path: 'dashboard.miniApp.enabled', type: 'bool', optional: true, group: '管理後台', label: 'Telegram Mini App 登入', placeholder: 'true', help: '需要 https 的對外網址。', apply: 'live' },
-  { path: 'dashboard.miniApp.viewers', type: 'bool', optional: true, group: '管理後台', label: '非管理者可唯讀登入', placeholder: 'false', apply: 'live' },
-  { path: 'dashboard.miniApp.maxAgeSeconds', type: 'int', min: 60, max: 86400, optional: true, group: '管理後台', label: 'initData 有效秒數', placeholder: '3600', apply: 'live' },
+  { path: 'dashboard.publicUrl', type: 'url', optional: true, group: 'dashboard', apply: 'restart' },
+  { path: 'dashboard.termLinkMinutes', type: 'int', min: 1, max: 1440, optional: true, group: 'dashboard', placeholder: '60', apply: 'live' },
+  { path: 'dashboard.miniApp.enabled', type: 'bool', optional: true, group: 'dashboard', placeholder: 'true', apply: 'live' },
+  { path: 'dashboard.miniApp.viewers', type: 'bool', optional: true, group: 'dashboard', placeholder: 'false', apply: 'live' },
+  { path: 'dashboard.miniApp.maxAgeSeconds', type: 'int', min: 60, max: 86400, optional: true, group: 'dashboard', placeholder: '3600', apply: 'live' },
   // ---- monitoring (src/monitor.ts)
-  { path: 'monitor.memPercent', type: 'int', min: 50, max: 100, optional: true, group: '監控', label: '記憶體告警門檻（%）', placeholder: '90', apply: 'live' },
-  { path: 'monitor.loadPerCpu', type: 'number', min: 0.5, max: 64, optional: true, group: '監控', label: '負載告警門檻（每 CPU）', placeholder: '2', apply: 'live' },
-  { path: 'monitor.notifyAdmins', type: 'bool', optional: true, group: '監控', label: '過載時私訊管理者', placeholder: 'false', apply: 'live' },
+  { path: 'monitor.memPercent', type: 'int', min: 50, max: 100, optional: true, group: 'monitoring', placeholder: '90', apply: 'live' },
+  { path: 'monitor.loadPerCpu', type: 'number', min: 0.5, max: 64, optional: true, group: 'monitoring', placeholder: '2', apply: 'live' },
+  { path: 'monitor.notifyAdmins', type: 'bool', optional: true, group: 'monitoring', placeholder: 'false', apply: 'live' },
+  // ---- language (src/i18n/)
+  { path: 'locale', type: 'enum', values: LOCALE_SETTINGS, optional: true, group: 'messages', apply: 'live' },
 
   // ---- per bot (bots.<name>.x)
-  { path: 'bots.*.defaultAgent', type: 'enum', choices: 'agents', optional: true, group: '常用', label: '預設 Agent', apply: 'live' },
-  { path: 'bots.*.defaultCwd', type: 'path', optional: true, group: '常用', label: '預設工作目錄', apply: 'live', maxLen: 1024 },
-  { path: 'bots.*.description', type: 'string', optional: true, group: '常用', label: '一句話說明', help: '/bots 與 hub 名冊用。', apply: 'live', maxLen: 200 },
-  { path: 'bots.*.capabilities', type: 'strings', optional: true, group: '常用', label: '能力標籤', apply: 'live', maxLen: 20 },
-  { path: 'bots.*.allowedUsers', type: 'ids', optional: true, group: '權限與安全', label: '允許的使用者（覆蓋全域）', help: '留空 = 沿用全域名單。', apply: 'restart', maxLen: 500 },
-  { path: 'bots.*.admins', type: 'ids', optional: true, group: '權限與安全', label: '管理者（覆蓋全域）', apply: 'live', maxLen: 100 },
-  { path: 'bots.*.allowedBots', type: 'ids', optional: true, group: '權限與安全', label: '接受哪些外部 bot 的訊息', apply: 'restart', maxLen: 50 },
-  { path: 'bots.*.groupCreation.privateReplyMode', type: 'enum', values: ['chat', 'topic', 'group'], optional: true, group: '會話', label: '私聊回覆模式預設', placeholder: 'chat', apply: 'live' },
-  { path: 'bots.*.groupCreation.autoStart', type: 'bool', optional: true, group: '會話', label: '/g 直接開始任務', apply: 'live' },
-  { path: 'bots.*.groupCreation.dir', type: 'path', optional: true, group: '會話', label: '/g 預設目錄', apply: 'live', maxLen: 1024 },
-];
+  { path: 'bots.*.defaultAgent', type: 'enum', choices: 'agents', optional: true, group: 'common', apply: 'live' },
+  { path: 'bots.*.defaultCwd', type: 'path', optional: true, group: 'common', apply: 'live', maxLen: 1024 },
+  { path: 'bots.*.description', type: 'string', optional: true, group: 'common', apply: 'live', maxLen: 200 },
+  { path: 'bots.*.capabilities', type: 'strings', optional: true, group: 'common', apply: 'live', maxLen: 20 },
+  { path: 'bots.*.allowedUsers', type: 'ids', optional: true, group: 'security', apply: 'restart', maxLen: 500 },
+  { path: 'bots.*.admins', type: 'ids', optional: true, group: 'security', apply: 'live', maxLen: 100 },
+  { path: 'bots.*.allowedBots', type: 'ids', optional: true, group: 'security', apply: 'restart', maxLen: 50 },
+  { path: 'bots.*.groupCreation.privateReplyMode', type: 'enum', values: ['chat', 'topic', 'group'], optional: true, group: 'sessions', placeholder: 'chat', apply: 'live' },
+  { path: 'bots.*.groupCreation.autoStart', type: 'bool', optional: true, group: 'sessions', apply: 'live' },
+  { path: 'bots.*.groupCreation.dir', type: 'path', optional: true, group: 'sessions', apply: 'live', maxLen: 1024 },
+  { path: 'bots.*.locale', type: 'enum', values: LOCALE_SETTINGS, optional: true, group: 'common', apply: 'live' },
+] satisfies FieldDef[]
+).map(localizedField);
 
 const extraFields: ConfigField[] = [];
 
@@ -211,40 +243,40 @@ function agentIds(raw: Record<string, any>): string[] {
 /** Normalise and validate one value; throws ConfigValidationError (zh-TW). */
 export function normalizeValue(field: ConfigField, value: unknown, raw: Record<string, any>, p = field.path): unknown {
   const bad = (msg: string): never => {
-    throw new ConfigValidationError(`${field.label}：${msg}`, p);
+    throw new ConfigValidationError(t('dashboard.config.err.field', { label: field.label, msg }), p);
   };
   let v: unknown;
   switch (field.type) {
     case 'string':
     case 'path': {
-      if (typeof value !== 'string') bad('要是文字');
+      if (typeof value !== 'string') bad(t('dashboard.config.err.text'));
       const s = (value as string).trim();
-      if (!s) bad('不能是空的（要沿用預設請清除這個欄位）');
-      if (/[\u0000-\u001f\u007f]/.test(s)) bad('不能有控制字元');
-      if (field.maxLen && s.length > field.maxLen) bad(`最多 ${field.maxLen} 個字`);
-      if (field.type === 'path' && !(s === '~' || s.startsWith('~/') || path.isAbsolute(s))) bad('要是絕對路徑或 ~ 開頭');
+      if (!s) bad(t('dashboard.config.err.empty'));
+      if (/[\u0000-\u001f\u007f]/.test(s)) bad(t('dashboard.config.err.control'));
+      if (field.maxLen && s.length > field.maxLen) bad(t('dashboard.config.err.maxChars', { n: field.maxLen }));
+      if (field.type === 'path' && !(s === '~' || s.startsWith('~/') || path.isAbsolute(s))) bad(t('dashboard.config.err.path'));
       v = s;
       break;
     }
     case 'url': {
-      if (typeof value !== 'string') bad('要是網址');
+      if (typeof value !== 'string') bad(t('dashboard.config.err.url'));
       let u: URL;
       try {
         u = new URL((value as string).trim());
       } catch {
-        return bad('不是合法的網址');
+        return bad(t('dashboard.config.err.badUrl'));
       }
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') bad('只接受 http / https');
-      if (u.username || u.password || u.search || u.hash) bad('不能帶帳密、查詢字串或 #');
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') bad(t('dashboard.config.err.httpOnly'));
+      if (u.username || u.password || u.search || u.hash) bad(t('dashboard.config.err.urlParts'));
       v = u.toString().replace(/\/+$/, '');
       break;
     }
     case 'timezone': {
-      if (typeof value !== 'string' || !value.trim()) bad('要是 IANA 時區');
+      if (typeof value !== 'string' || !value.trim()) bad(t('dashboard.config.err.tz'));
       try {
         new Intl.DateTimeFormat('en-US', { timeZone: (value as string).trim() });
       } catch {
-        bad('不認得這個時區');
+        bad(t('dashboard.config.err.badTz'));
       }
       v = (value as string).trim();
       break;
@@ -252,49 +284,49 @@ export function normalizeValue(field: ConfigField, value: unknown, raw: Record<s
     case 'int':
     case 'number': {
       const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
-      if (typeof n !== 'number' || !Number.isFinite(n)) bad('要是數字');
-      if (field.type === 'int' && !Number.isInteger(n)) bad('要是整數');
-      if (field.min !== undefined && (n as number) < field.min) bad(`最小 ${field.min}`);
-      if (field.max !== undefined && (n as number) > field.max) bad(`最大 ${field.max}`);
+      if (typeof n !== 'number' || !Number.isFinite(n)) bad(t('dashboard.config.err.number'));
+      if (field.type === 'int' && !Number.isInteger(n)) bad(t('dashboard.config.err.int'));
+      if (field.min !== undefined && (n as number) < field.min) bad(t('dashboard.config.err.min', { n: field.min }));
+      if (field.max !== undefined && (n as number) > field.max) bad(t('dashboard.config.err.max', { n: field.max }));
       v = n;
       break;
     }
     case 'bool':
-      if (typeof value !== 'boolean') bad('要是 true / false');
+      if (typeof value !== 'boolean') bad(t('dashboard.config.err.bool'));
       v = value;
       break;
     case 'enum': {
       const allowed = field.choices === 'agents' ? agentIds(raw) : field.values ?? [];
-      if (typeof value !== 'string' || !allowed.includes(value)) bad(`只能是 ${allowed.slice(0, 20).join(' / ')}`);
+      if (typeof value !== 'string' || !allowed.includes(value)) bad(t('dashboard.config.err.enum', { values: allowed.slice(0, 20).join(' / ') }));
       v = value;
       break;
     }
     case 'ids': {
-      const list = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\s,，]+/).filter(Boolean) : bad('要是 user id 清單');
+      const list = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\s,，]+/).filter(Boolean) : bad(t('dashboard.config.err.ids'));
       const out: number[] = [];
       for (const x of list as unknown[]) {
         const n = typeof x === 'string' ? Number(x.trim()) : x;
-        if (typeof n !== 'number' || !Number.isSafeInteger(n) || n <= 0) bad(`「${String(x)}」不是 Telegram user id`);
+        if (typeof n !== 'number' || !Number.isSafeInteger(n) || n <= 0) bad(t('dashboard.config.err.badId', { value: String(x) }));
         if (!out.includes(n as number)) out.push(n as number);
       }
-      if (field.maxLen && out.length > field.maxLen) bad(`最多 ${field.maxLen} 個`);
+      if (field.maxLen && out.length > field.maxLen) bad(t('dashboard.config.err.maxIds', { n: field.maxLen }));
       v = out;
       break;
     }
     case 'strings': {
-      const list = Array.isArray(value) ? value : bad('要是文字清單');
+      const list = Array.isArray(value) ? value : bad(t('dashboard.config.err.strings'));
       const out: string[] = [];
       for (const x of list as unknown[]) {
-        if (typeof x !== 'string' || /[\u0000-\u001f\u007f]/.test(x) || x.length > 500) bad('每一項要是 500 字以內、沒有控制字元的文字');
+        if (typeof x !== 'string' || /[\u0000-\u001f\u007f]/.test(x) || x.length > 500) bad(t('dashboard.config.err.stringItem'));
         out.push(x as string);
       }
-      if (field.maxLen && out.length > field.maxLen) bad(`最多 ${field.maxLen} 項`);
+      if (field.maxLen && out.length > field.maxLen) bad(t('dashboard.config.err.maxItems', { n: field.maxLen }));
       v = out;
       break;
     }
     case 'json':
-      if (value === null || typeof value !== 'object') bad('要是 JSON 物件');
-      if (JSON.stringify(value).length > 64 * 1024) bad('太大');
+      if (value === null || typeof value !== 'object') bad(t('dashboard.config.err.json'));
+      if (JSON.stringify(value).length > 64 * 1024) bad(t('dashboard.config.err.tooLarge'));
       v = JSON.parse(JSON.stringify(value));
       break;
   }
@@ -340,7 +372,7 @@ function unsetIn(obj: Record<string, any>, keys: string[]): void {
 
 /** The bots array as written, creating the implicit single bot ("main") when a per-bot field is set. */
 function rawBot(raw: Record<string, any>, name: string, create: boolean): Record<string, any> | undefined {
-  if (!BOT_NAME_RE.test(name)) throw new ConfigValidationError(`bot 名稱「${name}」不合法`);
+  if (!BOT_NAME_RE.test(name)) throw new ConfigValidationError(t('dashboard.config.err.botName', { name }));
   if (!Array.isArray(raw.bots) || !raw.bots.length) {
     if (!create || name !== 'main') return undefined;
     raw.bots = [{ name: 'main' }];
@@ -354,28 +386,28 @@ export function configRev(text: string): string {
 
 /** Pure: apply ops to a raw config object (mutated). Returns the concrete paths changed. */
 export function applyOps(raw: Record<string, any>, ops: PatchOp[]): { changed: string[]; fields: ConfigField[]; bots: string[] } {
-  if (!Array.isArray(ops) || !ops.length) throw new ConfigValidationError('沒有要修改的欄位');
-  if (ops.length > 100) throw new ConfigValidationError('一次最多改 100 個欄位');
+  if (!Array.isArray(ops) || !ops.length) throw new ConfigValidationError(t('dashboard.config.err.noOps'));
+  if (ops.length > 100) throw new ConfigValidationError(t('dashboard.config.err.tooManyOps'));
   const changed: string[] = [];
   const fields: ConfigField[] = [];
   const bots = new Set<string>();
   for (const op of ops) {
-    if (!op || typeof op.path !== 'string') throw new ConfigValidationError('每個修改都要有 path');
+    if (!op || typeof op.path !== 'string') throw new ConfigValidationError(t('dashboard.config.err.opPath'));
     const hit = fieldOf(op.path);
-    if (!hit) throw new ConfigValidationError(`不能從這裡修改「${op.path}」`, op.path);
+    if (!hit) throw new ConfigValidationError(t('dashboard.config.err.notEditable', { path: op.path }), op.path);
     const keys = hit.rest.split('.');
     let target: Record<string, any> = raw;
     if (hit.bot !== undefined) {
       const b = rawBot(raw, hit.bot, !op.unset);
       if (!b) {
         if (op.unset) continue;
-        throw new ConfigValidationError(`config.json 沒有 bot「${hit.bot}」`, op.path);
+        throw new ConfigValidationError(t('dashboard.config.err.noBot', { bot: hit.bot }), op.path);
       }
       target = b;
       bots.add(hit.bot);
     }
     if (op.unset) {
-      if (!hit.field.optional) throw new ConfigValidationError(`${hit.field.label}：這個欄位不能清除`, op.path);
+      if (!hit.field.optional) throw new ConfigValidationError(t('dashboard.config.err.field', { label: hit.field.label, msg: t('dashboard.config.err.notClearable') }), op.path);
       if (getIn(target, keys) === undefined) continue;
       unsetIn(target, keys);
     } else {
@@ -392,24 +424,24 @@ export function applyOps(raw: Record<string, any>, ops: PatchOp[]): { changed: s
 /** Whole-config rules that single fields cannot check. */
 export function crossCheck(raw: Record<string, any>): void {
   const agents = agentIds(raw);
-  if (raw.defaultAgent !== undefined && !agents.includes(raw.defaultAgent)) throw new ConfigValidationError(`預設 Agent「${raw.defaultAgent}」不存在`, 'defaultAgent');
+  if (raw.defaultAgent !== undefined && !agents.includes(raw.defaultAgent)) throw new ConfigValidationError(t('dashboard.config.err.noAgent', { agent: raw.defaultAgent }), 'defaultAgent');
   if (raw.bots !== undefined) {
-    if (!Array.isArray(raw.bots)) throw new ConfigValidationError('bots 要是陣列', 'bots');
+    if (!Array.isArray(raw.bots)) throw new ConfigValidationError(t('dashboard.config.err.botsArray'), 'bots');
     const seen = new Set<string>();
     for (const b of raw.bots) {
       const n = String(b?.name ?? '').toLowerCase();
-      if (!BOT_NAME_RE.test(n)) throw new ConfigValidationError(`bot 名稱「${b?.name}」不合法`, 'bots');
-      if (seen.has(n)) throw new ConfigValidationError(`bot 名稱「${n}」重複`, 'bots');
+      if (!BOT_NAME_RE.test(n)) throw new ConfigValidationError(t('dashboard.config.err.botName', { name: b?.name }), 'bots');
+      if (seen.has(n)) throw new ConfigValidationError(t('dashboard.config.err.botDup', { name: n }), 'bots');
       seen.add(n);
     }
   }
   // Never lock everyone out: a non-empty allow-list needs at least one admin.
   const admins = Array.isArray(raw.admins) ? raw.admins : [];
   const allowed = Array.isArray(raw.allowedUsers) ? raw.allowedUsers : [];
-  if (allowed.length && !admins.length) throw new ConfigValidationError('至少要保留一位管理者', 'admins');
+  if (allowed.length && !admins.length) throw new ConfigValidationError(t('dashboard.config.err.needAdmin'), 'admins');
   const pub = raw.dashboard?.publicUrl;
   if (raw.dashboard?.miniApp?.enabled === true && pub && !String(pub).startsWith('https://')) {
-    throw new ConfigValidationError('Telegram Mini App 需要 https 的對外網址', 'dashboard.miniApp.enabled');
+    throw new ConfigValidationError(t('dashboard.config.err.miniAppHttps'), 'dashboard.miniApp.enabled');
   }
 }
 
@@ -437,10 +469,10 @@ export function readRawConfig(file = paths.config): { raw: Record<string, any>; 
     try {
       raw = JSON.parse(text);
     } catch (e: any) {
-      throw new ConfigValidationError(`config.json 不是合法的 JSON：${e?.message || e}`, undefined, 409);
+      throw new ConfigValidationError(t('dashboard.config.err.badJson', { error: e?.message || e }), undefined, 409);
     }
   }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ConfigValidationError('config.json 最外層要是物件', undefined, 409);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ConfigValidationError(t('dashboard.config.err.topLevel'), undefined, 409);
   return { raw, rev: configRev(text) };
 }
 
@@ -485,7 +517,7 @@ export function applyConfigPatch(req: PatchRequest, opts: ApplyPatchOptions = {}
   const file = opts.file ?? paths.config;
   if (!opts.file) ensureHome();
   const { raw, rev } = readRawConfig(file);
-  if (req.rev !== undefined && req.rev !== rev) throw new ConfigValidationError('config.json 已被其他地方修改，請重新載入後再存', undefined, 409);
+  if (req.rev !== undefined && req.rev !== rev) throw new ConfigValidationError(t('dashboard.config.err.conflict'), undefined, 409);
   const before = JSON.parse(JSON.stringify(raw));
   const { changed, fields, bots } = applyOps(raw, req.ops);
   if (!changed.length) return { rev, changed: [], live: [], newSessions: [], restart: [] };

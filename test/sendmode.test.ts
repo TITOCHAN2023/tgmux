@@ -154,6 +154,37 @@ test('claude plugin dir: manifest and one SKILL.md per skill; nothing outside th
   assert.equal(fs.existsSync(path.join(dir, 'skills', 'old-skill')), false, 'stale skills pruned');
 });
 
+test('english chat: routing block, reminders, envelope, hints and SKILL.md are English (separate plugin dir)', async () => {
+  const { withLocale } = await import('../src/i18n/index.ts');
+  const P = await import('../src/sendmode/prompts.ts');
+  const cjk = /[　-鿿＀-￯]/;
+  withLocale('en', () => {
+    const r = routingBlock();
+    assert.match(r, /^<tgmux_routing>\nYou are in a Telegram session/);
+    assert.match(r, /tgmux send --response-kind final/);
+    assert.ok(r.includes(SENTINEL));
+    assert.doesNotMatch(r, cjk);
+    assert.doesNotMatch(P.noFinalReminder(), cjk);
+    assert.doesNotMatch(P.afterSendHint('final'), cjk);
+    assert.doesNotMatch(P.noFinalNotice('claude', true), cjk);
+    const env = envelope({ first: false, sessionId: 's', text: 'cron', automated: true, attachments: ['/a'] });
+    assert.match(env, /<sender automated="true" note="no sender this turn/);
+    assert.doesNotMatch(env, cjk);
+    assert.throws(() => parseSendArgs([], () => ''), /^Error: Nothing to send$/);
+    assert.equal(new SendTurn().check('final').ok, true);
+    for (const s of SKILLS) assert.doesNotMatch(s.description + s.body, cjk);
+  });
+  assert.match(routingBlock(), /使用者看不到終端輸出/, 'zh-TW unchanged outside the en context');
+  const dir = path.join(home, 'plugins', 'claude');
+  const enDir = withLocale('en', () => ensureClaudePlugin(dir));
+  assert.equal(enDir, `${dir}.en`);
+  const md = fs.readFileSync(path.join(enDir, 'skills', 'tgmux-send', 'SKILL.md'), 'utf8');
+  assert.match(md, /^---\nname: tgmux-send\ndescription: "Send messages to Telegram/);
+  assert.doesNotMatch(md, cjk);
+  assert.equal(ensureClaudePlugin(dir, 'zh-TW'), dir);
+  assert.match(fs.readFileSync(path.join(dir, 'skills', 'tgmux-send', 'SKILL.md'), 'utf8'), /傳訊息到 Telegram/);
+});
+
 test('tgmux send args: kinds, attachments, mentions, buttons, body precedence', () => {
   const f = path.join(home, 'a.png');
   fs.writeFileSync(f, 'x');

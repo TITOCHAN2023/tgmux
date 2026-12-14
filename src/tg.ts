@@ -21,6 +21,8 @@ import type { CommandMeta, RouteMessage } from './group/types.js';
 import type { ChatCmdCtx, ChatTgHooks, UserRef, Verdict } from './chatcmd/types.js';
 // ---- events (src/events.ts) / integrations (src/hooks/telegram.ts, src/voice/)
 import { onMyChatMember } from './hooks/telegram.js';
+import { getDefaultLocale, SUPPORTED_LOCALES, t, withLocale, type Locale } from './i18n/index.js';
+import { rememberLanguageCode } from './i18n/resolve.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
 
@@ -313,9 +315,10 @@ export function quotedRef(msg: NonNullable<Context['message']>): ReplyRef | unde
 
 /** One line in front of the prompt: which message the user quoted. */
 export function quotePrefix(r: ReplyRef, ownMessage: boolean): string {
-  const excerpt = r.text ? `：「${r.text.replace(/\s+/g, ' ').slice(0, ownMessage ? 120 : 300)}${r.text.length > (ownMessage ? 120 : 300) ? '…' : ''}」` : '';
-  const files = r.attachments?.length ? '（引用的附件已一併下載）' : '';
-  return `[使用者引用了訊息 #${r.messageId}${ownMessage ? '（你先前的回覆）' : r.from ? `（${r.from}）` : ''}${excerpt}${files}]`;
+  const excerpt = r.text ? t('chat.tg.quote.excerpt', { text: r.text.replace(/\s+/g, ' ').slice(0, ownMessage ? 120 : 300), more: r.text.length > (ownMessage ? 120 : 300) ? '…' : '' }) : '';
+  const files = r.attachments?.length ? t('chat.tg.quote.files') : '';
+  const who = ownMessage ? t('chat.tg.quote.own') : r.from ? t('chat.tg.quote.from', { from: r.from }) : '';
+  return t('chat.tg.quote.line', { id: r.messageId, who, excerpt, files });
 }
 
 /** /g: what command hooks get to know about the message (src/group/types.ts). */
@@ -406,6 +409,16 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     return !!target.threadId && manager.hasSession(target);
   };
 
+  // i18n: every update runs in its chat's locale (/lang, bot / global config, language_code when "auto").
+  bot.use((ctx, next) => {
+    const chatId = ctx.chat?.id ?? ctx.from?.id;
+    if (chatId === undefined) return next();
+    const code = ctx.from?.is_bot ? undefined : ctx.from?.language_code;
+    rememberLanguageCode(chatId, hooks.bot?.name, code);
+    const loc = typeof manager.localeFor === 'function' ? manager.localeFor({ chatId, ...(hooks.bot?.name ? { bot: hooks.bot.name } : {}) }, code) : getDefaultLocale();
+    return withLocale(loc, next);
+  });
+
   bot.on('callback_query:data', async (ctx) => {
     const data = ctx.callbackQuery.data;
     // ---- chat features: guests may press some buttons (feedback, send buttons, questions); grant cards check operate themselves.
@@ -415,8 +428,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       const m = ctx.callbackQuery.message;
       const prefix = data.split(':')[0];
       const tgt: Target = { chatId: m?.chat.id ?? ctx.from.id, ...(m && 'is_topic_message' in m && m.is_topic_message ? { threadId: m.message_thread_id } : {}), ...(hooks.bot?.name ? { bot: hooks.bot.name } : {}) };
-      if (!operator && ch.blocked(tgt, ctx.from.id, false)) return ctx.answerCallbackQuery({ text: '未授權' });
-      if (!operator && !(ch.guestCallback(prefix) && ch.talk(tgt, ctx.from.id, false).ok) && prefix !== 'gc' && prefix !== 'gr') return ctx.answerCallbackQuery({ text: '未授權' });
+      if (!operator && ch.blocked(tgt, ctx.from.id, false)) return ctx.answerCallbackQuery({ text: t('chat.tg.unauthorized') });
+      if (!operator && !(ch.guestCallback(prefix) && ch.talk(tgt, ctx.from.id, false).ok) && prefix !== 'gc' && prefix !== 'gr') return ctx.answerCallbackQuery({ text: t('chat.tg.unauthorized') });
       try {
         const r = await ch.callback(data, {
           bot: hooks.bot?.name ?? '',
@@ -432,17 +445,17 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
           return ctx.answerCallbackQuery({ text: r.toast.slice(0, 190) });
         }
       } catch (e: any) {
-        return ctx.answerCallbackQuery({ text: `錯誤：${e?.message || e}`.slice(0, 190) });
+        return ctx.answerCallbackQuery({ text: t('chat.tg.error', { msg: e?.message || e }).slice(0, 190) });
       }
-      if (!operator && !['sb', 'aq'].includes(prefix)) return ctx.answerCallbackQuery({ text: '未授權' });
-    } else if (!allowed.has(ctx.from.id)) return ctx.answerCallbackQuery({ text: '未授權' });
+      if (!operator && !['sb', 'aq'].includes(prefix)) return ctx.answerCallbackQuery({ text: t('chat.tg.unauthorized') });
+    } else if (!allowed.has(ctx.from.id)) return ctx.answerCallbackQuery({ text: t('chat.tg.unauthorized') });
     const cb = hooks.callbacks?.[data.split(':')[0]];
-    if (cb) return ctx.answerCallbackQuery({ text: (await cb(data, ctx.from.id).catch((e) => `錯誤：${e?.message || e}`)).slice(0, 190) });
+    if (cb) return ctx.answerCallbackQuery({ text: (await cb(data, ctx.from.id).catch((e) => t('chat.tg.error', { msg: e?.message || e }))).slice(0, 190) });
     // display: 🖥 runs the /term flow (the writable link only ever goes to a private chat).
     if (data.startsWith('term:')) {
       const target = manager.sessionTarget(data.slice(5));
-      if (!target) return ctx.answerCallbackQuery({ text: '這個會話已關閉' });
-      await ctx.answerCallbackQuery({ text: '正在產生終端連結…' });
+      if (!target) return ctx.answerCallbackQuery({ text: t('chat.tg.sessionClosed') });
+      await ctx.answerCallbackQuery({ text: t('chat.tg.termGenerating') });
       await sendTermLink(bot, tx, manager, target, ctx.callbackQuery.message?.chat.type === 'private', ctx.from.id);
       return;
     }
@@ -537,7 +550,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       if (msg.chat.type === 'private') {
         // chat features: grantRequestToOwnerDm sends the admins a request card.
         const req = ch ? await ch.request({ target, userId: msg.from.id, name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), username: msg.from.username, messageId: msg.message_id, text: raw, chatType: msg.chat.type }).catch(() => '') : '';
-        await ctx.reply(req ? `${req.replace(/<[^>]+>/g, '')}\n（你的 Telegram user id 是 ${msg.from.id}）` : `未授權。你的 Telegram user id 是 ${msg.from.id}。\n管理者可以在主機上執行 tgmux pair 取得配對碼，再傳 /pair <配對碼> 給我；或把這個 id 加到 allowedUsers。`);
+        await ctx.reply(req ? t('chat.tg.refused.withRequest', { req: req.replace(/<[^>]+>/g, ''), id: msg.from.id }) : t('chat.tg.refused.plain', { id: msg.from.id }));
       }
       return;
     }
@@ -604,7 +617,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
             mentions: mentioned?.users ?? [],
             ...(quoted ? { replyUser: { id: quoted.id, username: quoted.username, name: [quoted.first_name, quoted.last_name].filter(Boolean).join(' ') } } : {}),
           };
-          const out = await ch.command(target, name, cmd[2].trim(), c).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
+          const out = await ch.command(target, name, cmd[2].trim(), c).catch((e) => escapeHtml(t('chat.tg.error', { msg: e?.message || e })));
           if (out) await tx.send(target, out);
           return;
         }
@@ -620,21 +633,21 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         {
           cfg,
           sessions: () => manager.listSessions(),
-          closeById: (id) => manager.closeById(id, '管理者（/admin kill）'),
+          closeById: (id) => manager.closeById(id, t('chat.tg.adminKillReason')),
           dm: async (uid, html) => {
             await bot.api.sendMessage(uid, html, { parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
           },
         },
         { userId: msg.from.id, target, isPrivate: msg.chat.type === 'private', bot: hooks.bot?.name },
         cmd[2],
-      ).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
+      ).catch((e) => escapeHtml(t('chat.tg.error', { msg: e?.message || e })));
       await tx.send(target, out);
       return;
     }
     const extra = cmd ? hooks.commands?.[cmd[1].toLowerCase()] : undefined;
     if (extra) {
       record(fileRefs(msg));
-      const out = await extra(target, cmd![2].trim(), msg.from.id, commandMeta(msg, raw)).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
+      const out = await extra(target, cmd![2].trim(), msg.from.id, commandMeta(msg, raw)).catch((e) => escapeHtml(t('chat.tg.error', { msg: e?.message || e })));
       if (out) await tx.send(target, out); // '' = the command already posted what it had to say
       return;
     }
@@ -645,7 +658,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         if (out) await tx.send(target, out); // '' = the manager already replied
         if (out !== undefined || ['stop'].includes(cmd[1].toLowerCase())) return;
       } catch (e: any) {
-        await tx.send(target, escapeHtml(e instanceof UserError ? e.message : `錯誤：${e?.message || e}`));
+        await tx.send(target, escapeHtml(e instanceof UserError ? e.message : t('chat.tg.error', { msg: e?.message || e })));
         return;
       }
       // Unknown command: pass through to Claude as-is (e.g. its own slash commands in tmux mode).
@@ -663,18 +676,18 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       if (fetchQuoted) attachments.push(...(await fetchQuoted()));
     } catch (e: any) {
       record(fileRefs(msg));
-      await tx.send(target, escapeHtml(`附件下載失敗：${e?.message || e}`));
+      await tx.send(target, escapeHtml(t('chat.tg.attachFailed', { msg: e?.message || e })));
       return;
     }
     // ---- integrations: voice / audio → text (src/voice/asr.ts); the file path stays attached
     if (hooks.transcribe && !cmd && (msg.voice || msg.audio) && attachments.length) {
-      const r = await hooks.transcribe({ target, files: attachments, kind: msg.voice ? 'voice' : 'audio', messageId: msg.message_id }).catch((e): { text?: string; error?: string } => ({ error: `語音轉寫失敗：${e?.message || e}` }));
+      const r = await hooks.transcribe({ target, files: attachments, kind: msg.voice ? 'voice' : 'audio', messageId: msg.message_id }).catch((e): { text?: string; error?: string } => ({ error: t('chat.tg.voiceFailed', { msg: e?.message || e }) }));
       if (r.error !== undefined) {
         record(attachments);
         await tx.send(target, escapeHtml(r.error)).catch(() => {});
         return;
       }
-      if (r.text) text = `🎤 語音轉寫：${r.text}${text ? `\n${text}` : ''}`;
+      if (r.text) text = `${t('chat.tg.voiceText', { text: r.text })}${text ? `\n${text}` : ''}`;
     }
     // /g: private reply modes, auto-titles, rename notices (src/group/).
     if (!cmd && hooks.route) {
@@ -753,51 +766,55 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   // Command menus per role (BotCommandScope): everyone gets the default list; admins of
   // this bot also see /admin in their private chat with it. Refreshed when admins change.
   const baseCommands = (): MenuCommand[] => [
-    { command: 'new', description: '開新會話（可帶路徑）' },
-    { command: 'stop', description: '中斷目前回合' },
-    { command: 'status', description: '會話狀態' },
-    { command: 'cd', description: '切換工作目錄' },
-    { command: 'agent', description: '切換 CLI（Claude、Codex…）' },
-    { command: 'attach', description: 'tmux attach 指令' },
-    { command: 'term', description: '可寫網頁終端連結（私訊）' },
-    { command: 'close', description: '關閉會話' },
-    { command: 'sessions', description: '這個聊天的會話（可恢復）' },
-    { command: 'resume', description: '恢復已關閉的會話' },
-    { command: 'retry', description: '重送上一則訊息' },
-    { command: 'rename', description: '幫會話取名' },
-    { command: 'restart', description: '重新啟動 CLI（保留上下文）' },
-    { command: 'fork', description: '分叉出新會話（繼承上下文）' },
-    { command: 'forklist', description: '這個會話的分叉' },
-    { command: 'cot', description: '顯示／隱藏工具呼叫過程' },
-    { command: 'usage', description: 'token 用量' },
-    { command: 'screenshot', description: '終端截圖（tmux 型 agent）' },
-    { command: 'display', description: '執行中持續更新截圖：screenshot / hidden' },
-    ...(hooks.commands?.schedule ? [{ command: 'schedule', description: '定時任務（list / 新增 / 刪除）' }] : []),
-    ...(hooks.commands?.bots ? [{ command: 'bots', description: '這個 daemon 的 bot' }] : []),
-    ...(hooks.commands?.introduce ? [{ command: 'introduce', description: '自我介紹（agent、能力、怎麼叫我、其他 bot）' }] : []),
-    ...(hooks.commands?.workflow ? [{ command: 'workflow', description: 'Workflow（list / run / new / status / cancel）' }] : []),
-    ...(hooks.commands?.['context_sharing'] ? [{ command: 'context_sharing', description: '群組近況共享 on / off / status' }] : []),
-    ...(hooks.commands?.budget ? [{ command: 'budget', description: '今日預算（管理者：override 解除）' }] : []),
+    { command: 'new', description: t('chat.tg.menu.new') },
+    { command: 'stop', description: t('chat.tg.menu.stop') },
+    { command: 'status', description: t('chat.tg.menu.status') },
+    { command: 'cd', description: t('chat.tg.menu.cd') },
+    { command: 'agent', description: t('chat.tg.menu.agent') },
+    { command: 'attach', description: t('chat.tg.menu.attach') },
+    { command: 'term', description: t('chat.tg.menu.term') },
+    { command: 'close', description: t('chat.tg.menu.close') },
+    { command: 'sessions', description: t('chat.tg.menu.sessions') },
+    { command: 'resume', description: t('chat.tg.menu.resume') },
+    { command: 'retry', description: t('chat.tg.menu.retry') },
+    { command: 'rename', description: t('chat.tg.menu.rename') },
+    { command: 'restart', description: t('chat.tg.menu.restart') },
+    { command: 'fork', description: t('chat.tg.menu.fork') },
+    { command: 'forklist', description: t('chat.tg.menu.forklist') },
+    { command: 'cot', description: t('chat.tg.menu.cot') },
+    { command: 'usage', description: t('chat.tg.menu.usage') },
+    { command: 'screenshot', description: t('chat.tg.menu.screenshot') },
+    { command: 'display', description: t('chat.tg.menu.display') },
+    ...(hooks.commands?.schedule ? [{ command: 'schedule', description: t('chat.tg.menu.schedule') }] : []),
+    ...(hooks.commands?.bots ? [{ command: 'bots', description: t('chat.tg.menu.bots') }] : []),
+    ...(hooks.commands?.introduce ? [{ command: 'introduce', description: t('chat.tg.menu.introduce') }] : []),
+    ...(hooks.commands?.workflow ? [{ command: 'workflow', description: t('chat.tg.menu.workflow') }] : []),
+    ...(hooks.commands?.['context_sharing'] ? [{ command: 'context_sharing', description: t('chat.tg.menu.contextSharing') }] : []),
+    ...(hooks.commands?.budget ? [{ command: 'budget', description: t('chat.tg.menu.budget') }] : []),
     // ---- integrations (src/api/commands.ts)
-    ...(hooks.commands?.adopt ? [{ command: 'adopt', description: '接入本機已在跑的 CLI（tmux pane）或恢復歷史會話' }, { command: 'detach', description: '斷開 /adopt 接入（不結束 CLI）' }] : []),
-    ...(hooks.commands?.tts ? [{ command: 'tts', description: '把上一則回覆變成語音摘要' }] : []),
-    ...(hooks.commands?.skills ? [{ command: 'skills', description: '已安裝的 skills' }] : []),
+    ...(hooks.commands?.adopt ? [{ command: 'adopt', description: t('chat.tg.menu.adopt') }, { command: 'detach', description: t('chat.tg.menu.detach') }] : []),
+    ...(hooks.commands?.tts ? [{ command: 'tts', description: t('chat.tg.menu.tts') }] : []),
+    ...(hooks.commands?.skills ? [{ command: 'skills', description: t('chat.tg.menu.skills') }] : []),
     ...(hooks.commands?.g
       ? [
-          { command: 'g', description: '一個需求一個專屬空間（新話題／新群組）' },
-          { command: 't', description: '在這個 Forum 群組開新話題和新會話' },
-          { command: 'tw', description: '同 /t，但先建 git worktree' },
-          { command: 'reply_mode', description: '私聊模式：chat / topic / group' },
+          { command: 'g', description: t('chat.tg.menu.g') },
+          { command: 't', description: t('chat.tg.menu.t') },
+          { command: 'tw', description: t('chat.tg.menu.tw') },
+          { command: 'reply_mode', description: t('chat.tg.menu.replyMode') },
         ]
       : []),
-    ...(hooks.commands?.dash ? [{ command: 'dash', description: '管理後台（Mini App）' }] : []),
+    ...(hooks.commands?.dash ? [{ command: 'dash', description: t('chat.tg.menu.dash') }] : []),
     ...(hooks.chat?.menu() ?? []),
     ...(hooks.menuExtra?.() ?? []).slice(0, 30), // ---- extensions: plugin commands
-    { command: 'help', description: '說明' },
+    { command: 'lang', description: t('i18n.menu.lang') },
+    { command: 'help', description: t('chat.tg.menu.help') },
   ];
-  const menus = new CommandMenus(bot, baseCommands(), () => adminsFor(cfg, hooks.bot?.name), () => [...allowed]);
+  // i18n: one menu per locale (setMyCommands language_code scopes); admins get theirs in their chat's locale.
+  const menuFor = (loc: Locale) => withLocale(loc, baseCommands);
+  const botName = hooks.bot?.name;
+  const menus = new CommandMenus(bot, menuFor, () => adminsFor(cfg, botName), () => [...allowed], (uid) => (typeof manager.localeFor === 'function' ? manager.localeFor({ chatId: uid, ...(botName ? { bot: botName } : {}) }) : getDefaultLocale()));
   await menus.init();
-  const offMenu = hooks.watchMenu?.(() => void menus.setBase(baseCommands())); // ---- extensions
+  const offMenu = hooks.watchMenu?.(() => void menus.setBase(menuFor)); // ---- extensions
   const onAdmins = () => void menus.refresh();
   accessEvents.on('admins', onAdmins);
 
@@ -831,28 +848,53 @@ export class CommandMenus {
 
   constructor(
     private bot: Pick<Bot, 'api'>,
-    private base: MenuCommand[],
+    /** The default list, or one per locale (i18n: also sent with language_code "en" / "zh"). */
+    private base: MenuCommand[] | ((loc: Locale) => MenuCommand[]),
     private admins: () => number[],
     /** Users who may hold a stale admin menu from an earlier run (cleared quietly at start). */
     private others: () => number[] = () => [],
+    /** i18n: the locale of a user's private chat (their admin menu). Default: the process default. */
+    private localeOf: (uid: number) => Locale = () => getDefaultLocale(),
   ) {}
 
+  private list(loc: Locale): MenuCommand[] {
+    const base = this.base;
+    return typeof base === 'function' ? withLocale(loc, () => base(loc)) : base;
+  }
+
+  private fingerprint(base: MenuCommand[] | ((loc: Locale) => MenuCommand[])): string {
+    return JSON.stringify(typeof base === 'function' ? SUPPORTED_LOCALES.map((l) => withLocale(l, () => base(l))) : base);
+  }
+
   /** extensions: a new default list (plugin commands changed); re-sends the default and admin menus. */
-  async setBase(base: MenuCommand[]): Promise<void> {
-    if (JSON.stringify(base) === JSON.stringify(this.base)) return;
+  async setBase(base: MenuCommand[] | ((loc: Locale) => MenuCommand[])): Promise<void> {
+    // Compare with what was last sent: a live builder function returns the new list already.
+    const before = this.sent ?? this.fingerprint(this.base);
     this.base = base;
+    if (this.fingerprint(base) === before) return;
     this.shown.clear();
     await this.init();
   }
 
-  adminCommands(): MenuCommand[] {
-    const i = this.base.findIndex((c) => c.command === 'help');
-    const extra = { command: 'admin', description: '管理：使用者、配對碼、所有會話（僅限管理者）' };
-    return i < 0 ? [...this.base, extra] : [...this.base.slice(0, i), extra, ...this.base.slice(i)];
+  adminCommands(loc: Locale = getDefaultLocale()): MenuCommand[] {
+    const base = this.list(loc);
+    const i = base.findIndex((c) => c.command === 'help');
+    const extra = { command: 'admin', description: t('chat.tg.menu.admin', undefined, loc) };
+    return i < 0 ? [...base, extra] : [...base.slice(0, i), extra, ...base.slice(i)];
   }
 
+  /** Fingerprint of the lists last sent (setBase). */
+  private sent?: string;
+
   async init(): Promise<void> {
-    await this.bot.api.setMyCommands(this.base).catch((e) => warn('setMyCommands', e.message));
+    this.sent = this.fingerprint(this.base);
+    await this.bot.api.setMyCommands(this.list(getDefaultLocale())).catch((e) => warn('setMyCommands', e.message));
+    if (typeof this.base === 'function') {
+      // Users whose Telegram app language is zh* / en see that list (Telegram matches ISO 639-1 codes).
+      for (const loc of SUPPORTED_LOCALES) {
+        await this.bot.api.setMyCommands(this.list(loc), { language_code: loc === 'zh-TW' ? 'zh' : 'en' }).catch((e) => warn(`setMyCommands (${loc})`, e.message));
+      }
+    }
     // Demoted while the daemon was down: their private menu still lists /admin. Telegram keeps
     // menus across restarts, so drop non-admin scopes once (best effort, small lists only).
     const admins = new Set(this.admins());
@@ -866,7 +908,7 @@ export class CommandMenus {
     for (const uid of want) {
       if (this.shown.has(uid)) continue;
       try {
-        await this.bot.api.setMyCommands(this.adminCommands(), { scope: { type: 'chat', chat_id: uid } });
+        await this.bot.api.setMyCommands(this.adminCommands(this.localeOf(uid)), { scope: { type: 'chat', chat_id: uid } });
         this.shown.add(uid);
       } catch (e: any) {
         // e.g. the admin never opened a private chat with this bot yet: retried on the next refresh.
@@ -887,19 +929,19 @@ async function sendTermLink(bot: Bot, tx: Transport, manager: Manager, target: T
   try {
     link = await manager.termLink(target);
   } catch (e: any) {
-    await tx.send(target, escapeHtml(e instanceof UserError ? e.message : `錯誤：${e?.message || e}`));
+    await tx.send(target, escapeHtml(e instanceof UserError ? e.message : t('chat.tg.error', { msg: e?.message || e })));
     return;
   }
-  const html = `🖥 <b>可寫網頁終端</b>（${link.minutes} 分鐘內有效）\n<a href="${escapeHtml(link.url)}">開啟終端</a>\n<code>${escapeHtml(link.url)}</code>\n拿到連結的人都能操作這個會話，請勿轉傳。`;
+  const html = t('chat.tg.term.html', { minutes: link.minutes, url: escapeHtml(link.url) });
   if (isPrivate) {
     await tx.send(target, html);
     return;
   }
   try {
     await bot.api.sendMessage(userId, html, { parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
-    await tx.send(target, '已私訊你可寫終端連結。');
+    await tx.send(target, t('chat.tg.term.sentDm'));
   } catch {
-    await tx.send(target, '無法私訊你：請先私訊我一次（傳 /start），再回來用 /term。連結不會發在群組裡。');
+    await tx.send(target, t('chat.tg.term.cannotDm'));
   }
 }
 
@@ -915,7 +957,7 @@ async function downloadAttachments(bot: Bot, token: string, msg: NonNullable<Con
   if (msg.voice) files.push({ id: msg.voice.file_id, name: `voice-${msg.message_id}.ogg`, size: msg.voice.file_size });
   const out: string[] = [];
   for (const f of files) {
-    if (f.size && f.size > MAX_DOWNLOAD) throw new Error(`${f.name} 超過 20MB，Bot API 無法下載`);
+    if (f.size && f.size > MAX_DOWNLOAD) throw new Error(t('chat.tg.fileTooBig', { name: f.name }));
     const info = await bot.api.getFile(f.id);
     if (!info.file_path) throw new Error(`no file_path for ${f.name}`);
     const dir = path.join(paths.attachments, String(msg.chat.id));

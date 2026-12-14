@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { UsageDelta } from '../runners/types.js';
 import { appendPrivate, readNoFollow } from '../secure-fs.js';
+import { t } from '../i18n/index.js';
 
 /**
  * Usage ledger (aligned with botmux's): append-only daily JSONL files
@@ -327,7 +328,17 @@ export function fmtTokens(n: number): string {
 /** Plain-text table for `tgmux usage`. */
 export function formatSummary(s: UsageSummary): string {
   const est = s.rows.some((r) => r.estCostUsd !== undefined);
-  const head = ['', '回合', '會話', '輸入', '快取讀', '快取寫', '輸出', '費用 USD', ...(est ? ['估算 USD'] : [])];
+  const head = [
+    '',
+    t('integrations.usage.col.turns'),
+    t('integrations.usage.col.sessions'),
+    t('integrations.usage.col.input'),
+    t('integrations.usage.col.cacheRead'),
+    t('integrations.usage.col.cacheWrite'),
+    t('integrations.usage.col.output'),
+    t('integrations.usage.col.cost'),
+    ...(est ? [t('integrations.usage.col.estCost')] : []),
+  ];
   const line = (r: UsageRow) => [
     r.key,
     String(r.turns),
@@ -339,14 +350,14 @@ export function formatSummary(s: UsageSummary): string {
     r.costUsd !== undefined ? r.costUsd.toFixed(3) : '-',
     ...(est ? [r.estCostUsd !== undefined ? '≈' + r.estCostUsd.toFixed(3) : '-'] : []),
   ];
-  const table = [head, ...s.rows.map(line), line({ ...s.total, key: '合計' })];
+  const table = [head, ...s.rows.map(line), line({ ...s.total, key: t('integrations.usage.total') })];
   const width = head.map((_, i) => Math.max(...table.map((row) => displayWidth(row[i]))));
   const pad = (v: string, i: number) => (i === 0 ? v + ' '.repeat(width[i] - displayWidth(v)) : ' '.repeat(width[i] - displayWidth(v)) + v);
   const out = table.map((row) => row.map(pad).join('  ').trimEnd());
-  if (!s.rows.length) out.splice(1, 0, '（這段期間沒有用量紀錄）');
-  if (s.invalid) out.push(`另有 ${s.invalid} 行格式無效，未計入。`);
-  out.push('只計 CLI 回報的數字；沒有回報用量的 agent 不會出現（不估算 token）。');
-  if (est) out.push('「估算 USD」依你在設定 pricing 填的價目表計算，只用於 CLI 沒回報費用的回合，請自行核對價格。');
+  if (!s.rows.length) out.splice(1, 0, t('integrations.usage.empty'));
+  if (s.invalid) out.push(t('integrations.usage.invalid', { n: s.invalid }));
+  out.push(t('integrations.usage.reportedOnly'));
+  if (est) out.push(t('integrations.usage.estNote'));
   return out.join('\n');
 }
 
@@ -361,11 +372,13 @@ export function footerText(turn: UsageTotals | undefined, ctx?: { used?: number;
   const parts: string[] = [];
   if (turn && hasTokens(turn)) {
     const input = turn.inputTokens + turn.cacheReadTokens + turn.cacheWriteTokens;
-    parts.push(`輸入 ${fmtTokens(input)}`, `輸出 ${fmtTokens(turn.outputTokens)}`);
+    parts.push(t('integrations.usage.footer.input', { n: fmtTokens(input) }), t('integrations.usage.footer.output', { n: fmtTokens(turn.outputTokens) }));
   }
   if (ctx?.used) {
     parts.push(
-      ctx.window ? `上下文 ${fmtTokens(ctx.used)}/${fmtTokens(ctx.window)} (${Math.round((ctx.used / ctx.window) * 100)}%)` : `上下文 ${fmtTokens(ctx.used)}`,
+      ctx.window
+        ? t('integrations.usage.footer.context', { used: fmtTokens(ctx.used), window: fmtTokens(ctx.window), pct: Math.round((ctx.used / ctx.window) * 100) })
+        : t('integrations.usage.footer.contextUsed', { used: fmtTokens(ctx.used) }),
     );
   }
   return parts.join(' · ');

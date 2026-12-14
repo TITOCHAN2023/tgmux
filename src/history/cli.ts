@@ -2,6 +2,7 @@ import { audit } from '../audit.js';
 import { timingSafeEqualStr } from '../secure-fs.js';
 import type { SessionRec } from '../store.js';
 import { clampLimit, type HistoryBackend, type HistoryEvent, type HistoryQuery } from './types.js';
+import { t } from '../i18n/index.js';
 
 export type HistoryScope = 'session' | 'topic' | 'chat';
 
@@ -144,13 +145,13 @@ function fmtTime(ts: number): string {
 }
 
 export function formatEvents(events: HistoryEvent[]): string {
-  if (!events.length) return '（沒有符合的訊息）';
+  if (!events.length) return t('integrations.history.none');
   return events
     .map((e) => {
       const who = e.direction === 'out' ? 'bot' : e.sender.name || (e.sender.username ? '@' + e.sender.username : `user ${e.sender.id ?? '?'}`);
-      const att = e.attachments?.length ? `\n  [附件] ${e.attachments.join(', ')}` : '';
+      const att = e.attachments?.length ? `\n  ${t('integrations.history.attachments', { files: e.attachments.join(', ') })}` : '';
       const quote = e.replyTo
-        ? `\n  ↪ 回覆 msg ${e.replyTo.messageId}${e.replyTo.from ? `（${e.replyTo.from}）` : ''}${e.replyTo.text ? `：${e.replyTo.text.replace(/\s+/g, ' ').slice(0, 120)}` : ''}${e.replyTo.attachments?.length ? ` [附件 ${e.replyTo.attachments.length} 個]` : ''}`
+        ? `\n  ${t('integrations.history.replyTo', { id: e.replyTo.messageId })}${e.replyTo.from ? t('integrations.history.replyFrom', { from: e.replyTo.from }) : ''}${e.replyTo.text ? t('integrations.history.replyText', { text: e.replyTo.text.replace(/\s+/g, ' ').slice(0, 120) }) : ''}${e.replyTo.attachments?.length ? t('integrations.history.replyAttachments', { n: e.replyTo.attachments.length }) : ''}`
         : '';
       const topic = e.threadId ? ` #${e.threadId}` : '';
       return `[${fmtTime(e.ts)}${topic}] ${who}${e.messageId ? ` (msg ${e.messageId})` : ''}: ${e.text}${quote}${att}`;

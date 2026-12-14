@@ -6,6 +6,7 @@ import { UserError, type RunnerLaunchOptions } from '../manager.js';
 import { AdoptRunner } from '../runners/adopt.js';
 import type { Runner, RunnerEvents } from '../runners/types.js';
 import { promptOverride } from '../skills/prompts.js';
+import { t as tr } from '../i18n/index.js';
 
 /**
  * Wraps Manager.runnerFactory (no manager.ts changes) for launch-time integrations:
@@ -65,11 +66,11 @@ export class RunnerWrap {
 
       const lim = this.d.resources ?? {};
       if (lim.maxLiveRunners && lim.maxLiveRunners > 0 && this.liveCount() >= lim.maxLiveRunners) {
-        throw new UserError(`同時執行的 CLI 已達上限（${lim.maxLiveRunners}）；請先 /close 其他會話，或稍後再試。`);
+        throw new UserError(tr('integrations.runner.tooManyRunners', { max: lim.maxLiveRunners }));
       }
       if (lim.minFreeMemoryMB && lim.minFreeMemoryMB > 0) {
         const freeMB = Math.floor((this.d.freeMem ?? os.freemem)() / 1024 / 1024);
-        if (freeMB < lim.minFreeMemoryMB) throw new UserError(`主機可用記憶體只剩 ${freeMB} MB（下限 ${lim.minFreeMemoryMB} MB），暫不啟動新的 CLI。`);
+        if (freeMB < lim.minFreeMemoryMB) throw new UserError(tr('integrations.runner.lowMemory', { free: freeMB, min: lim.minFreeMemoryMB }));
       }
 
       const ext = spec as AgentSpec & { env?: Record<string, string>; wrapper?: string[] };

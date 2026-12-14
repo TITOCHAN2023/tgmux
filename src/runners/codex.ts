@@ -12,6 +12,7 @@ import { sandboxArgv } from './sandbox.js';
 import type { PermissionRequest, Runner, RunnerEvents, RunnerOptions } from './types.js';
 import { CodexUsage } from './usage.js';
 import { STOP_GRACE_MS, stopChild } from './child.js';
+import { t } from '../i18n/index.js';
 
 /** `codex app-server` flags from agent options (requestUserInput enables asking outside plan mode). */
 function appServerFlags(o: RunnerOptions): string[] {
@@ -161,14 +162,14 @@ abstract class CodexBase implements Runner {
     const title = isCmd ? `shell: ${shellCmd(p.command)}` : `edit files${p.reason ? ` (${p.reason})` : ''}`;
     const opts = v2
       ? [
-          { id: 'accept', label: '✅ 允許' },
-          { id: 'acceptForSession', label: '✅ 本會話都允許' },
-          { id: 'decline', label: '❌ 拒絕' },
+          { id: 'accept', label: t('core.runners.perm.allow') },
+          { id: 'acceptForSession', label: t('core.runners.perm.allowSession') },
+          { id: 'decline', label: t('core.runners.perm.reject') },
         ]
       : [
-          { id: 'approved', label: '✅ 允許' },
-          { id: 'approved_for_session', label: '✅ 本會話都允許' },
-          { id: 'denied', label: '❌ 拒絕' },
+          { id: 'approved', label: t('core.runners.perm.allow') },
+          { id: 'approved_for_session', label: t('core.runners.perm.allowSession') },
+          { id: 'denied', label: t('core.runners.perm.reject') },
         ];
     const id = `cx${this.nextApproval++}`;
     return new Promise((resolve) => {

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { scrubEnv } from '../env.js';
+import { t } from '../i18n/index.js';
 
 /**
  * `--if '<shell cmd>'`: a bash precondition run before a scheduled prompt. The task only
@@ -38,9 +39,9 @@ export interface PreconditionResult {
 
 export function validatePrecondition(cmd: string): string {
   const c = cmd.trim();
-  if (!c) throw new Error('--if 不能是空的');
-  if (c.length > MAX_IF_LENGTH) throw new Error(`--if 太長（上限 ${MAX_IF_LENGTH} 字）`);
-  if (c.includes('\0')) throw new Error('--if 不能包含 NUL 字元');
+  if (!c) throw new Error(t('automation.schedule.if.empty'));
+  if (c.length > MAX_IF_LENGTH) throw new Error(t('automation.schedule.if.tooLong', { max: MAX_IF_LENGTH }));
+  if (c.includes('\0')) throw new Error(t('automation.schedule.if.nul'));
   return c;
 }
 
@@ -48,7 +49,7 @@ export function runPrecondition(cmd: string, cwd: string, timeoutMs = DEFAULT_IF
   const t0 = Date.now();
   return new Promise((resolve) => {
     if (!fs.existsSync(cwd)) {
-      resolve({ pass: false, code: null, timedOut: false, error: `工作目錄不存在：${cwd}`, output: '', durationMs: 0 });
+      resolve({ pass: false, code: null, timedOut: false, error: t('automation.schedule.if.noCwd', { cwd }), output: '', durationMs: 0 });
       return;
     }
     let out = '';

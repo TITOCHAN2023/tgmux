@@ -666,3 +666,43 @@ test('/models: a bot named with capitals in config.json ("Work") gets its own de
   assert.equal(cfg.bots[0].defaultModel, 'opus');
   assert.equal(cfg.defaultModel, undefined);
 });
+
+// ---------------------------------------------------------------- i18n (en)
+test('i18n: chat features speak English in an en context (role, project card, whiteboard, feedback, grants, decide)', async () => {
+  const { withLocale } = await import('../src/i18n/index.ts');
+  const { fmtGrant, GRANT_MINUTES } = await import('../src/access/grants.ts');
+  const { pairReplyText } = await import('../src/pairing.ts');
+  const { feedbackRow } = await import('../src/feedback/store.ts');
+  const { parseOptions } = await import('../src/decide/service.ts');
+  const CJK = /[　-〿㐀-鿿＀-￯]/;
+  await withLocale('en', async () => {
+    const T = { chatId: -100777, bot: 'main' };
+    const roles = new RoleStore(tmp('roles'));
+    const help = roleCommand(roles, T, 'nope', 1);
+    assert.match(help, /Role \(persona\)/);
+    assert.doesNotMatch(help, CJK);
+    assert.match(roleCommand(roles, T, '', 1), /No role is set/);
+    assert.match(roleCommand(roles, T, 'team set be terse', 1), /Updated the bot default role/);
+
+    const ps = new ProjectStore(tmp('projects'));
+    const p = ps.init(-100777, { title: 'API', goal: 'split', controller: { bot: 'main' } });
+    ps.addTask(p, { title: 'db', bot: 'b2', status: 'blocked' });
+    const card = renderProject(ps.get(-100777)!);
+    assert.match(card, /<b>Goal<\/b>: split/);
+    assert.match(card, /1 blocked/);
+    assert.doesNotMatch(card, CJK);
+
+    const wb = new WhiteboardStore(tmp('wb'));
+    wb.setEnabled(true);
+    assert.match(wb.read(wb.create({ chatId: -100777 }).id).content, /^# Current state/);
+    assert.throws(() => runWhiteboard(wb, { action: 'bogus' }), /Unknown command: bogus/);
+
+    assert.deepEqual(feedbackRow('abcdef1234').map((b) => b.text), ['👍 Useful', '👌 Moved forward', '👎 Wrong']);
+    assert.equal(fmtGrant({ used: 1, quota: 3, at: 0, expiresAt: 2 * 3600_000 }, 0), '2/3 messages left, expires in 2 hours');
+    assert.equal(GRANT_MINUTES[0].label, '1 hour');
+    assert.match(pairReplyText({ ok: false, reason: 'rate-limited', retryInMs: 60_000 } as any, 1), /in 1 minute\./);
+    assert.throws(() => parseOptions(['A=x', 'a=y']), /Duplicate option key a/);
+  });
+  // zh-TW stays the default in tests
+  assert.equal(GRANT_MINUTES[0].label, '1 小時');
+});
