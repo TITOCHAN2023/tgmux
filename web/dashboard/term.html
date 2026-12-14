@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>tgmux 終端</title>
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/term.js" defer></script>
+</head>
+<body class="term-page">
+<header class="bar">
+  <span class="brand">tgmux</span>
+  <span id="title" class="muted">終端</span>
+  <span id="mode" class="badge">連線中…</span>
+  <span id="expiry" class="muted"></span>
+</header>
+<main class="term-main">
+  <pre id="screen" class="screen" tabindex="0" aria-label="終端畫面"></pre>
+  <p id="status" class="muted"></p>
+  <div id="controls" hidden>
+    <div class="keys" id="keys">
+      <button data-key="Escape">Esc</button>
+      <button data-key="Tab">Tab</button>
+      <button data-key="BTab">Shift+Tab</button>
+      <button data-key="Up">↑</button>
+      <button data-key="Down">↓</button>
+      <button data-key="Left">←</button>
+      <button data-key="Right">→</button>
+      <button data-key="BSpace">⌫</button>
+      <button data-key="C-c">Ctrl+C</button>
+      <button data-key="Enter">Enter</button>
+    </div>
+    <form id="input-form" class="input-row" autocomplete="off">
+      <textarea id="input" rows="1" placeholder="輸入文字（支援輸入法、多行）"></textarea>
+      <button type="button" id="put">上屏</button>
+      <button type="submit" id="submit" class="primary">送出</button>
+    </form>
+    <p class="muted small">點一下畫面後可以直接用鍵盤操作。「上屏」只放進輸入框不送出，「送出」會再按 Enter。</p>
+  </div>
+</main>
+</body>
+</html>

@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureHome, loadConfig, loadToken, paths, writeDefaultConfig } from './config.js';
 import { ConsoleTransport, readConsoleLines } from './console.js';
+import { startDashboard } from './dashboard/server.js';
+import { dashboardCommand } from './dashboard/cli.js';
 import { callIpc, serveIpc } from './ipc.js';
 import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
@@ -22,6 +24,7 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux list                 list active sessions
   tgmux attach <id-prefix>   attach to a tmux-mode session
   tgmux send [--file F]... [text]   (inside a session) push a message/file to the chat; text may come from stdin
+  tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -40,6 +43,8 @@ async function main(argv: string[]): Promise<number> {
       return list();
     case 'attach':
       return attach(rest[0]);
+    case 'dashboard':
+      return dashboardCommand(rest);
     default:
       process.stdout.write(USAGE);
       return cmd ? 1 : 0;
@@ -107,12 +112,16 @@ async function start(consoleMode: boolean): Promise<number> {
   const ipc = serveIpc(paths.sock, (req) => manager.onIpc(req));
   log(`ipc listening on ${paths.sock}`);
 
+  const dashboard = await startDashboard(cfg, manager);
+  if (dashboard) manager.setTermLinker((id) => dashboard.termLink(id, 'write'));
+
   let exiting = false;
   const shutdown = async (sig: string) => {
     if (exiting) return;
     exiting = true;
     log(`${sig}: shutting down`);
     ipc.close();
+    await dashboard?.close().catch(() => {});
     await stop().catch((e) => warn('shutdown', e?.message));
     try {
       if (Number(fs.readFileSync(paths.pid, 'utf8')) === process.pid) fs.unlinkSync(paths.pid);

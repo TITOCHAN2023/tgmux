@@ -1,0 +1,271 @@
+/**
+ * Dashboard authentication primitives. Pure functions over an explicit token
+ * string / file path, so they can be unit-tested without a daemon.
+ *
+ * Model (aligned with botmux `dashboard current|rotate`):
+ *  - One long-lived admin token in TGMUX_HOME/dashboard-token (0600).
+ *  - `/?token=<token>` logs in: the browser gets an HttpOnly, SameSite=Strict
+ *    cookie and is redirected to a URL without the token.
+ *  - The cookie, the CSRF token and terminal links are all HMACs keyed by the
+ *    admin token, so `tgmux dashboard rotate` invalidates every one of them.
+ *  - Writable terminal links carry their own per-session, expiring grant.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+
+export const COOKIE_NAME = 'tgmux_dash';
+export const CSRF_HEADER = 'x-tgmux-csrf';
+/** How long a browser login stays valid. */
+export const COOKIE_MAX_AGE_S = 30 * 24 * 3600;
+
+export function generateToken(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+/** Constant-time string compare (length leak only). */
+export function safeEqual(a: string | undefined, b: string | undefined): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ab.length !== bb.length) {
+    crypto.timingSafeEqual(ab, ab); // keep timing roughly uniform
+    return false;
+  }
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+function hmac(key: string, msg: string): string {
+  return crypto.createHmac('sha256', key).update(msg).digest('base64url');
+}
+
+// ---------------------------------------------------------------- token file
+
+export class UnsafeTokenFileError extends Error {}
+
+/** Read the token; null when absent/empty. Refuses symlinks and group/world-accessible files. */
+export function readTokenFile(file: string): string | null {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(file);
+  } catch (e: any) {
+    if (e?.code === 'ENOENT') return null;
+    throw e;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) throw new UnsafeTokenFileError(`${file} is not a regular file`);
+  if (st.mode & 0o077) throw new UnsafeTokenFileError(`${file} is accessible by other users; run: chmod 600 ${file}`);
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new UnsafeTokenFileError(`${file} is not owned by the current user`);
+  }
+  const t = fs.readFileSync(file, 'utf8').trim();
+  return t || null;
+}
+
+/** Atomically replace the token file (0600, never follows a symlink at the destination). */
+export function writeTokenFile(file: string, token: string): void {
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+  try {
+    fs.writeSync(fd, token + '\n');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+}
+
+export function loadOrCreateToken(file: string): string {
+  const existing = readTokenFile(file);
+  if (existing) return existing;
+  const t = generateToken();
+  writeTokenFile(file, t);
+  return t;
+}
+
+export function rotateToken(file: string): string {
+  readTokenFile(file); // fail closed on an unsafe existing file
+  const t = generateToken();
+  writeTokenFile(file, t);
+  return t;
+}
+
+/** Re-reads the token file only when it changed, so `rotate` from the CLI takes effect immediately. */
+export class TokenSource {
+  private cached: string | null = null;
+  private stamp = '';
+
+  constructor(readonly file: string) {}
+
+  current(): string | null {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(this.file);
+    } catch {
+      this.cached = null;
+      this.stamp = '';
+      return null;
+    }
+    const stamp = `${st.ino}:${st.mtimeMs}:${st.size}:${st.mode}`;
+    if (stamp !== this.stamp) {
+      try {
+        this.cached = readTokenFile(this.file);
+      } catch {
+        this.cached = null; // unsafe file: nobody gets in
+      }
+      this.stamp = stamp;
+    }
+    return this.cached;
+  }
+}
+
+// ---------------------------------------------------------------- browser session cookie
+
+/** Cookie value: `v1.<issuedAtSeconds>.<hmac>`. Stateless; dies with the token. */
+export function mintSessionCookie(token: string, now = Date.now()): string {
+  const iat = Math.floor(now / 1000);
+  return `v1.${iat}.${hmac(token, `session:${iat}`)}`;
+}
+
+export function verifySessionCookie(token: string | null, value: string | undefined, now = Date.now()): boolean {
+  if (!token || !value) return false;
+  const m = /^v1\.(\d{1,12})\.([A-Za-z0-9_-]{43})$/.exec(value);
+  if (!m) return false;
+  const iat = Number(m[1]);
+  const nowS = Math.floor(now / 1000);
+  if (iat > nowS + 60 || nowS - iat > COOKIE_MAX_AGE_S) return false;
+  return safeEqual(m[2], hmac(token, `session:${iat}`));
+}
+
+export function buildSetCookie(value: string, secure: boolean): string {
+  return `${COOKIE_NAME}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${COOKIE_MAX_AGE_S}${secure ? '; Secure' : ''}`;
+}
+
+export function buildClearCookie(secure: boolean): string {
+  return `${COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure ? '; Secure' : ''}`;
+}
+
+export function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (header || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    if (k && !(k in out)) out[k] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+/** CSRF token bound to one browser session (cookie) and the current admin token. */
+export function csrfFor(token: string, cookie: string): string {
+  return hmac(token, `csrf:${cookie}`);
+}
+
+export function verifyCsrf(token: string | null, cookie: string | undefined, presented: string | undefined): boolean {
+  if (!token || !cookie || !presented) return false;
+  return safeEqual(presented, csrfFor(token, cookie));
+}
+
+// ---------------------------------------------------------------- same-origin check
+
+type Headers = Record<string, string | string[] | undefined>;
+
+function first(v: string | string[] | undefined): string | undefined {
+  return Array.isArray(v) ? v[0] : v;
+}
+
+function originOf(url: string): string | undefined {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
+    return u.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when a state-changing browser request comes from our own pages.
+ * `Origin` must match this server (Host header, or a configured public URL);
+ * without `Origin`, `Sec-Fetch-Site: same-origin` is accepted. Neither → refuse.
+ */
+export function isSameOrigin(headers: Headers, extraOrigins: string[] = []): boolean {
+  const origin = first(headers.origin);
+  if (origin) {
+    const o = originOf(origin);
+    if (!o) return false; // includes "null"
+    const host = first(headers.host);
+    const allowed = new Set(extraOrigins.map(originOf).filter((x): x is string => !!x));
+    if (host) {
+      allowed.add(originOf(`http://${host}`) ?? '');
+      allowed.add(originOf(`https://${host}`) ?? '');
+    }
+    return allowed.has(o);
+  }
+  return first(headers['sec-fetch-site']) === 'same-origin';
+}
+
+/** WebSocket handshakes from browsers always carry Origin; a missing one is a non-browser client. */
+export function wsOriginAllowed(headers: Headers, extraOrigins: string[] = []): boolean {
+  if (first(headers.origin) === undefined) return true;
+  return isSameOrigin(headers, extraOrigins);
+}
+
+// ---------------------------------------------------------------- terminal grants
+
+export type TermScope = 'read' | 'write';
+
+export interface TermGrant {
+  sid: string;
+  scope: TermScope;
+  /** Expiry, ms since epoch. */
+  exp: number;
+  nonce: string;
+}
+
+/** `t1.<base64url(json)>.<hmac>`; keyed by the admin token so rotation revokes it. */
+export function mintTermGrant(token: string, sid: string, scope: TermScope, ttlMs: number, now = Date.now()): { grant: string; exp: number } {
+  const g: TermGrant = { sid, scope, exp: now + ttlMs, nonce: crypto.randomBytes(9).toString('base64url') };
+  const payload = Buffer.from(JSON.stringify(g)).toString('base64url');
+  return { grant: `t1.${payload}.${hmac(token, `term:${payload}`)}`, exp: g.exp };
+}
+
+export type GrantCheck = { ok: true; grant: TermGrant } | { ok: false; reason: 'malformed' | 'invalid' | 'expired' | 'session_mismatch' };
+
+export function verifyTermGrant(token: string | null, value: string | undefined, sid: string, now = Date.now()): GrantCheck {
+  if (!token || !value || value.length > 1024) return { ok: false, reason: 'malformed' };
+  const m = /^t1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(value);
+  if (!m) return { ok: false, reason: 'malformed' };
+  if (!safeEqual(m[2], hmac(token, `term:${m[1]}`))) return { ok: false, reason: 'invalid' };
+  let g: TermGrant;
+  try {
+    g = JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8'));
+  } catch {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (typeof g?.sid !== 'string' || (g.scope !== 'read' && g.scope !== 'write') || !Number.isSafeInteger(g.exp)) {
+    return { ok: false, reason: 'malformed' };
+  }
+  if (g.sid !== sid) return { ok: false, reason: 'session_mismatch' };
+  if (now >= g.exp) return { ok: false, reason: 'expired' };
+  return { ok: true, grant: g };
+}
+
+// ---------------------------------------------------------------- brute-force brake
+
+/** Fixed-window failure counter per key (remote address). */
+export class FailureLimiter {
+  private hits = new Map<string, { n: number; until: number }>();
+
+  constructor(private max = 10, private windowMs = 60_000) {}
+
+  blocked(key: string, now = Date.now()): boolean {
+    const h = this.hits.get(key);
+    return !!h && h.until > now && h.n >= this.max;
+  }
+
+  fail(key: string, now = Date.now()): void {
+    const h = this.hits.get(key);
+    if (!h || h.until <= now) this.hits.set(key, { n: 1, until: now + this.windowMs });
+    else h.n++;
+    if (this.hits.size > 10_000) for (const [k, v] of this.hits) if (v.until <= now) this.hits.delete(k);
+  }
+}

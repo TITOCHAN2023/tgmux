@@ -51,6 +51,7 @@ tgmux init          # 建立 ~/.tgmux/config.json
 | `extraArgs` | `[]` | 每次啟動 claude 時額外加上的參數 |
 | `idleMinutes` | `30` | stream 模式閒置多久就停掉行程（會話保留，下次會接續） |
 | `editIntervalMs` | `1500` | 串流訊息兩次編輯之間的最短間隔 |
+| `dashboard` | `{"enabled": true, "host": "127.0.0.1", "port": 7895}` | 管理後台；另可設 `publicUrl`（反向代理後的網址）、`termLinkMinutes`（可寫終端連結有效分鐘數，預設 60） |
 
 要走 proxy 的話，設定 `HTTPS_PROXY`（或 `TGMUX_PROXY`）。
 
@@ -62,6 +63,8 @@ scripts/run.sh           # 背景執行；已在跑就略過，適合放進 cron
 tgmux start --console    # 不連 Telegram，用終端模擬聊天，方便測試
 tgmux list               # 列出會話
 tgmux attach <id 前綴>    # 進入 tmux 模式的會話（離開時按 Ctrl-b d）
+tgmux dashboard          # 印出管理後台登入連結（第一行只有連結）
+tgmux dashboard rotate   # 換 token，舊連結、已登入的瀏覽器和終端連結全部失效
 ```
 
 cron 環境的 PATH 和 proxy 可以寫在 `~/.tgmux/env`，`run.sh` 啟動時會讀取。
@@ -76,9 +79,32 @@ cron 環境的 PATH 和 proxy 可以寫在 `~/.tgmux/env`，`run.sh` 啟動時�
 | `/cd <路徑>` | 切換工作目錄（會開新會話，因為 Claude 的歷史依目錄保存） |
 | `/mode stream\|tmux` | 切換執行模式 |
 | `/attach` | 顯示 tmux attach 指令 |
+| `/term` | 取得可寫網頁終端連結（一律私訊給你，不會發在群組） |
 | `/close` | 關閉會話 |
 
 其他以 `/` 開頭的訊息會原樣交給 Claude。
+
+## 管理後台與網頁終端
+
+daemon 啟動時會在 `127.0.0.1:7895` 開一個管理後台，可以看會話列表（agent、聊天／話題、目錄、狀態、attach 指令）、中斷回合、關閉會話，也能看設定（機敏欄位已遮蔽）、各 agent 的執行檔找不找得到，以及 daemon 最近的日誌。
+
+```bash
+tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽器開
+```
+
+- 第一次用帶 token 的連結開啟後，瀏覽器會記住登入（HttpOnly、SameSite=Strict 的 cookie，30 天），網址列的 token 會被去掉。
+- 只監聽本機。要從別台電腦開，用 SSH 轉發：`ssh -L 7895:127.0.0.1:7895 <主機>`；或放在有 TLS 的反向代理後面，並設定 `dashboard.publicUrl`。
+- 連結等於管理員密碼，不要貼到群組。外流時執行 `tgmux dashboard rotate`。
+
+**網頁終端**：tmux 型的 agent（`claude`、`codex`、`agy`、`opencode` 等 driver 為 `claude-tmux`、`codex-tmux`、`tui` 的）都有網頁終端。
+
+| | 唯讀 | 可寫 |
+|---|---|---|
+| 怎麼開 | 後台會話列表的「唯讀終端」 | 後台的「可寫終端」，或在聊天室傳 `/term` |
+| 憑證 | 後台登入 cookie | 每個會話各自的連結憑證，預設 60 分鐘過期 |
+| 能做什麼 | 看即時畫面 | 打字、按鍵（Esc、Tab、方向鍵、Ctrl+C…）、貼上多行文字 |
+
+可寫連結的憑證放在網址的 `#` 後面，瀏覽器不會把它送到伺服器，頁面載入後也會從網址列移除。拿到可寫連結的人都能操作那個會話，請勿轉傳。畫面用 `tmux capture-pane` 擷取後經 WebSocket 傳送，前端是純 HTML，不從外部 CDN 載入任何東西。
 
 ## 架構
 
@@ -95,7 +121,7 @@ Telegram ──long polling──▶ tg.ts ──▶ manager.ts ──▶ runner
 
 ## 安全
 
-bot 能在你的機器上執行指令，等於一個遠端 shell。`allowedUsers` 一定要設定，token 檔案要維持 600 權限。`permissionMode: bypassPermissions` 只建議在隔離環境使用。
+bot 能在你的機器上執行指令，等於一個遠端 shell。管理後台的 token（`~/.tgmux/dashboard-token`，權限 600）和可寫終端連結也一樣，只給自己用。`allowedUsers` 一定要設定，token 檔案要維持 600 權限。`permissionMode: bypassPermissions` 只建議在隔離環境使用。
 
 ## 開發
 

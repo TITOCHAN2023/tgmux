@@ -1,0 +1,219 @@
+'use strict';
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const sid = location.pathname.split('/').pop();
+  const store = `tgmux-term-${sid}`;
+
+  // The writable grant arrives in the URL fragment (never sent to the server, never logged).
+  // Move it to sessionStorage and drop it from the address bar / history.
+  const m = /(?:^#|&)k=([^&]+)/.exec(location.hash);
+  if (m) {
+    sessionStorage.setItem(store, decodeURIComponent(m[1]));
+    history.replaceState(null, '', location.pathname);
+  }
+  const grant = sessionStorage.getItem(store) || '';
+
+  // ------------------------------------------------------------ colours (light theme)
+  const BASE16 = ['#24292f', '#cf222e', '#116329', '#9a6700', '#0550ae', '#8250df', '#1b7c83', '#6e7781',
+    '#57606a', '#a40e26', '#1a7f37', '#7d4e00', '#0969da', '#a475f9', '#3192aa', '#8c959f'];
+  function color(c) {
+    if (typeof c === 'string') return c;
+    if (c < 16) return BASE16[c];
+    if (c < 232) {
+      const v = [0, 95, 135, 175, 215, 255];
+      const i = c - 16;
+      return `rgb(${v[Math.floor(i / 36)]},${v[Math.floor(i / 6) % 6]},${v[i % 6]})`;
+    }
+    const g = 8 + (c - 232) * 10;
+    return `rgb(${g},${g},${g})`;
+  }
+  const DEFAULT_FG = '#1f2328';
+  const DEFAULT_BG = '#ffffff';
+
+  function wide(cp) {
+    return (cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x3fffd);
+  }
+
+  function span(run, text, cursor) {
+    const s = document.createElement('span');
+    s.textContent = text;
+    let fg = run.fg !== undefined ? color(run.fg) : '';
+    let bg = run.bg !== undefined ? color(run.bg) : '';
+    if (run.inv) [fg, bg] = [bg || DEFAULT_BG, fg || DEFAULT_FG];
+    if (fg) s.style.color = fg;
+    if (bg) s.style.backgroundColor = bg;
+    const cls = ['b', 'd', 'i', 'u', 's'].filter((k) => run[k]);
+    if (cursor) cls.push('cur');
+    if (cls.length) s.className = cls.join(' ');
+    return s;
+  }
+
+  function renderLine(line, cx) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    let col = 0;
+    let placed = cx === undefined;
+    for (const run of line) {
+      if (placed) { row.append(span(run, run.t)); continue; }
+      const chars = Array.from(run.t);
+      let before = '';
+      let i = 0;
+      for (; i < chars.length; i++) {
+        const w = wide(chars[i].codePointAt(0)) ? 2 : 1;
+        if (col + w > cx) break;
+        col += w;
+        before += chars[i];
+      }
+      if (i >= chars.length) { row.append(span(run, run.t)); continue; }
+      if (before) row.append(span(run, before));
+      row.append(span(run, chars[i], true));
+      const after = chars.slice(i + 1).join('');
+      if (after) row.append(span(run, after));
+      placed = true;
+    }
+    if (!placed) {
+      row.append(document.createTextNode(' '.repeat(Math.max(0, cx - col))));
+      row.append(span({}, ' ', true));
+    }
+    return row;
+  }
+
+  const screen = $('screen');
+  let follow = true;
+  screen.addEventListener('scroll', () => {
+    follow = screen.scrollTop + screen.clientHeight >= screen.scrollHeight - 8;
+  });
+
+  function render(f) {
+    const frag = document.createDocumentFragment();
+    f.lines.forEach((line, y) => frag.append(renderLine(line, f.cursor && f.cursor.y === y ? f.cursor.x : undefined)));
+    screen.replaceChildren(frag);
+    if (follow) screen.scrollTop = screen.scrollHeight;
+  }
+
+  // ------------------------------------------------------------ connection
+  let ws;
+  let writable = false;
+  let exp = 0;
+  let closedFor = '';
+
+  const REASONS = {
+    unauthorized: '尚未登入。從管理後台開啟，或在聊天室用 /term 取得連結。',
+    invalid_link: '終端連結無效或已輪換。回聊天室用 /term 重新取得。',
+    expired: '連結已過期或登入已失效。回聊天室用 /term 重新取得。',
+    session_closed: '這個會話已關閉。',
+    no_terminal: '這個會話目前沒有運作中的 tmux 終端（CLI 可能已結束）。在聊天室傳一則訊息會重新啟動。',
+    auth_timeout: '連線逾時。',
+  };
+
+  function setMode(w, why) {
+    writable = w;
+    $('mode').textContent = w ? '可寫' : '唯讀';
+    $('mode').classList.toggle('writable', w);
+    $('controls').hidden = !w;
+    if (!w && why === 'expired') $('status').textContent = '可寫連結已過期，已切換為唯讀。';
+  }
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws/term/${sid}`);
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', k: grant || undefined }));
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'hello') {
+        $('title').textContent = `會話 ${msg.session}`;
+        exp = msg.exp || 0;
+        setMode(!!msg.writable);
+        $('status').textContent = '';
+      } else if (msg.type === 'frame') render(msg);
+      else if (msg.type === 'mode') setMode(!!msg.writable, msg.reason);
+      else if (msg.type === 'closed') closedFor = msg.reason;
+      else if (msg.type === 'error') $('status').textContent = msg.message;
+    };
+    ws.onclose = (ev) => {
+      setMode(false);
+      $('mode').textContent = '已中斷';
+      const reason = closedFor || ev.reason;
+      if (REASONS[reason]) {
+        $('status').textContent = REASONS[reason];
+        return;
+      }
+      $('status').textContent = '連線中斷，3 秒後重試…';
+      setTimeout(connect, 3000);
+    };
+  }
+
+  setInterval(() => {
+    if (!exp || !writable) { $('expiry').textContent = ''; return; }
+    const left = Math.max(0, Math.floor((exp - Date.now()) / 1000));
+    $('expiry').textContent = `可寫連結剩 ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  }, 1000);
+
+  // ------------------------------------------------------------ input
+  const send = (o) => writable && ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+
+  const KEYMAP = {
+    Enter: 'Enter', Backspace: 'BSpace', Escape: 'Escape', ArrowUp: 'Up', ArrowDown: 'Down',
+    ArrowLeft: 'Left', ArrowRight: 'Right', Home: 'Home', End: 'End', PageUp: 'PPage', PageDown: 'NPage',
+    Delete: 'DC', Insert: 'IC',
+  };
+
+  screen.addEventListener('keydown', (e) => {
+    if (!writable || e.isComposing || e.metaKey) return;
+    let key = null;
+    if (e.key === 'Tab') key = e.shiftKey ? 'BTab' : 'Tab';
+    else if (KEYMAP[e.key]) key = KEYMAP[e.key];
+    else if (/^F([1-9]|1[0-2])$/.test(e.key)) key = e.key;
+    else if (e.ctrlKey && !e.altKey && /^[a-z]$/i.test(e.key)) {
+      if (e.key.toLowerCase() === 'v') return; // let the paste event handle it
+      key = `C-${e.key.toLowerCase()}`;
+    } else if (e.altKey && !e.ctrlKey && /^[a-z0-9]$/i.test(e.key)) key = `M-${e.key}`;
+    if (key) {
+      e.preventDefault();
+      send({ type: 'keys', keys: [key] });
+    } else if (!e.ctrlKey && !e.altKey && e.key.length >= 1 && Array.from(e.key).length === 1) {
+      e.preventDefault();
+      if (e.key === ' ') send({ type: 'keys', keys: ['Space'] });
+      else send({ type: 'text', text: e.key });
+    }
+  });
+
+  screen.addEventListener('paste', (e) => {
+    if (!writable) return;
+    const t = e.clipboardData && e.clipboardData.getData('text');
+    if (t) {
+      e.preventDefault();
+      send({ type: 'paste', text: t });
+    }
+  });
+
+  for (const b of $('keys').querySelectorAll('button')) {
+    b.addEventListener('click', () => {
+      send({ type: 'keys', keys: [b.dataset.key] });
+      screen.focus();
+    });
+  }
+
+  const input = $('input');
+  function putInput(submit) {
+    const t = input.value;
+    if (t) send({ type: 'paste', text: t });
+    if (submit) setTimeout(() => send({ type: 'keys', keys: ['Enter'] }), t ? 150 : 0);
+    input.value = '';
+  }
+  $('put').addEventListener('click', () => putInput(false));
+  $('input-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    putInput(true);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      putInput(true);
+    }
+  });
+
+  connect();
+})();

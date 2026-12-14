@@ -150,6 +150,10 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
     const text = raw.replace(mentionRe, '').trim();
     const cmd = text.match(/^\/([a-z_]+)(?:@\w+)?\s*([\s\S]*)$/i);
+    if (cmd?.[1].toLowerCase() === 'term') {
+      await sendTermLink(bot, tx, manager, target, msg.chat.type === 'private', msg.from.id);
+      return;
+    }
     if (cmd) {
       try {
         const out = await manager.command(target, cmd[1].toLowerCase(), cmd[2].trim());
@@ -182,6 +186,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     { command: 'cd', description: '切換工作目錄' },
     { command: 'mode', description: '切換 stream / tmux 模式' },
     { command: 'attach', description: 'tmux attach 指令' },
+    { command: 'term', description: '可寫網頁終端連結（私訊）' },
     { command: 'close', description: '關閉會話' },
     { command: 'help', description: '說明' },
   ]).catch((e) => warn('setMyCommands', e.message));
@@ -194,6 +199,28 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     await bot.stop();
     await manager.shutdown();
   };
+}
+
+/** /term: the writable link is a credential, so it only ever goes to the requester's private chat. */
+async function sendTermLink(bot: Bot, tx: Transport, manager: Manager, target: Target, isPrivate: boolean, userId: number): Promise<void> {
+  let link: { url: string; minutes: number };
+  try {
+    link = await manager.termLink(target);
+  } catch (e: any) {
+    await tx.send(target, escapeHtml(e instanceof UserError ? e.message : `錯誤：${e?.message || e}`));
+    return;
+  }
+  const html = `🖥 <b>可寫網頁終端</b>（${link.minutes} 分鐘內有效）\n<a href="${escapeHtml(link.url)}">開啟終端</a>\n<code>${escapeHtml(link.url)}</code>\n拿到連結的人都能操作這個會話，請勿轉傳。`;
+  if (isPrivate) {
+    await tx.send(target, html);
+    return;
+  }
+  try {
+    await bot.api.sendMessage(userId, html, { parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
+    await tx.send(target, '已私訊你可寫終端連結。');
+  } catch {
+    await tx.send(target, '無法私訊你：請先私訊我一次（傳 /start），再回來用 /term。連結不會發在群組裡。');
+  }
 }
 
 async function downloadAttachments(bot: Bot, token: string, ctx: Context, agent?: HttpsProxyAgent<string>): Promise<string[]> {
