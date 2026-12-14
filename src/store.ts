@@ -62,6 +62,8 @@ export interface TurnState {
   /** Agent that ran the turn and how the reply streamed. */
   agent: string;
   stream: 'native' | 'edit';
+  /** sendmode: which `tgmux send` calls this turn made (restart recovery without a transcript). */
+  send?: import('./sendmode/turn.js').SendTurnSnapshot;
   /** Claude tmux: transcript and byte offset where the turn started (re-read after a restart). */
   transcript?: string;
   offset?: number;

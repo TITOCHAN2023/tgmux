@@ -298,6 +298,7 @@ const cfg: any = {
   extraArgs: [],
   idleMinutes: 30,
   editIntervalMs: 0,
+  replyMode: "observe",
   streamMode: 'edit',
   screenshot: { defaultMode: 'hidden' },
 };

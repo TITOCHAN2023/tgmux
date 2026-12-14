@@ -156,7 +156,7 @@ test('manager: closed sessions listed newest first; resumeById reopens in its ow
     permissionMode: 'default',
     extraArgs: [],
     idleMinutes: 30,
-    editIntervalMs: 0,
+    editIntervalMs: 0, replyMode: "observe",
   };
   const m = new Manager(cfg, store, tx, path.join(home, 'bin'));
   managers.push(m);

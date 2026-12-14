@@ -142,6 +142,15 @@ export interface Config {
   idleMinutes: number;
   /** Min interval between edits of one streaming message. */
   editIntervalMs: number;
+  /**
+   * How the agent's answer reaches Telegram (src/sendmode/).
+   * 'send' (default): the agent replies itself with `tgmux send --response-kind final` (botmux
+   *   parity). tgmux installs no hooks, reads no transcript and edits no CLI config; turn ends come
+   *   from the screen (tmux) or the protocol (headless). Claude gets tgmux's skills via --plugin-dir.
+   * 'observe': the old behaviour: tgmux streams the CLI's output into the reply (Claude hooks via
+   *   --settings, transcript / database / screen reading). Intrusive by design.
+   */
+  replyMode?: 'send' | 'observe';
   /** Show token in/out and context usage in the reply footer when the CLI reports them. Default true. */
   showUsageInFooter?: boolean;
   /**

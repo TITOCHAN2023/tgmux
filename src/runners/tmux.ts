@@ -13,7 +13,8 @@ export const ASK_HOOK_TIMEOUT_S = 35 * 60;
 export const PERM_HOOK_TIMEOUT_S = 16 * 60;
 
 const pexec = promisify(execFile);
-export const TMUX_SOCKET = 'tgmux';
+/** tmux server socket (-L). TGMUX_TMUX_SOCKET isolates test daemons from a running one. */
+export const TMUX_SOCKET = process.env.TGMUX_TMUX_SOCKET || 'tgmux';
 
 export function tmux(args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {

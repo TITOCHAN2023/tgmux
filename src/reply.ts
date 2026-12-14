@@ -209,6 +209,18 @@ export class ReplyStream {
     this.schedule();
   }
 
+  /** sendmode: the agent's `tgmux send --response-kind final` becomes the whole body (progress text is dropped). */
+  replaceText(md: string): void {
+    if (!this.running) return;
+    this.progress();
+    this.texts = md ? [md] : [];
+    this.newTextBlock = true;
+    this.setPhase('writing');
+  }
+
+  /** sendmode: `tgmux send --buttons` rows shown above 🔁 / 📸 on the finished reply. */
+  extraButtons?: Button[][];
+
   /** Next text starts a new paragraph (new assistant message / content block). */
   breakText(): void {
     this.newTextBlock = true;
@@ -388,11 +400,12 @@ export class ReplyStream {
       if (o.restartData && isStalled(this.model())) rows.push([{ text: '🔄 重啟 CLI', data: o.restartData }]);
       return rows.length ? rows : undefined;
     }
-    if (this.buttonsCleared) return undefined;
+    if (this.buttonsCleared) return this.extraButtons?.length ? this.extraButtons : undefined;
     const row: Button[] = [];
     if (o.retryData) row.push({ text: '🔁 重試', data: o.retryData });
     if (o.shotData) row.push({ text: '📸 截圖', data: o.shotData });
-    return row.length ? [row] : undefined;
+    const rows = [...(this.extraButtons ?? []), ...(row.length ? [row] : [])];
+    return rows.length ? rows : undefined;
   }
 
   private footer(): string {
