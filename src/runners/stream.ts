@@ -1,0 +1,144 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import crypto from 'node:crypto';
+import readline from 'node:readline';
+import { warn } from '../log.js';
+import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
+
+/**
+ * Runs `claude -p` with stream-json in and out, kept alive across turns.
+ * Structured events mean no terminal scraping and no idle heuristics.
+ */
+export class StreamRunner implements Runner {
+  readonly kind = 'stream' as const;
+  private proc?: ChildProcessWithoutNullStreams;
+  private stderrTail: string[] = [];
+  private inTurn = false;
+  private pendingInputs = new Map<string, unknown>();
+
+  constructor(private o: RunnerOptions, private ev: RunnerEvents) {}
+
+  async start(): Promise<void> {
+    const args = [
+      '-p',
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--verbose',
+      '--include-partial-messages',
+      '--permission-mode', this.o.permissionMode,
+      '--append-system-prompt', this.o.systemPrompt,
+      '--allowedTools', 'Bash(tgmux send:*)',
+      // Tool approvals come to us as control_request messages and are answered from Telegram buttons.
+      '--permission-prompt-tool', 'stdio',
+      ...(this.o.resumeId ? ['--resume', this.o.resumeId] : []),
+      ...this.o.extraArgs,
+    ];
+    const proc = spawn(this.o.claudeBin, args, { cwd: this.o.cwd, env: this.o.env, stdio: 'pipe' });
+    this.proc = proc;
+    proc.on('error', (e) => warn('claude spawn error', e.message));
+    readline.createInterface({ input: proc.stdout }).on('line', (l) => this.onLine(l));
+    readline.createInterface({ input: proc.stderr }).on('line', (l) => {
+      this.stderrTail.push(l);
+      if (this.stderrTail.length > 20) this.stderrTail.shift();
+    });
+    proc.on('exit', (code) => {
+      this.proc = undefined;
+      if (this.inTurn) {
+        this.inTurn = false;
+        this.ev.turnEnd({ ok: false, error: this.stderrTail.slice(-3).join(' ').slice(0, 300) || `claude exited (${code})` });
+      }
+      this.ev.exit(code, this.stderrTail.join('\n'));
+    });
+  }
+
+  private onLine(line: string): void {
+    let e: any;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (process.env.TGMUX_DEBUG) console.error('[claude]', line.slice(0, 300));
+    // Skip subagent traffic; only the top-level conversation goes to chat.
+    if (e.parent_tool_use_id) return;
+    switch (e.type) {
+      case 'system':
+        if (e.subtype === 'init' && e.session_id) this.ev.init(e.session_id);
+        break;
+      case 'stream_event': {
+        const se = e.event;
+        this.inTurn = true;
+        if (se?.type === 'content_block_start' && se.content_block?.type === 'text') this.ev.textBreak();
+        if (se?.type === 'content_block_delta' && se.delta?.type === 'text_delta') this.ev.text(se.delta.text);
+        break;
+      }
+      case 'assistant':
+        for (const b of e.message?.content || []) {
+          if (b.type === 'tool_use') this.ev.tool(summarizeTool(b.name, b.input));
+        }
+        break;
+      case 'control_request': {
+        const r = e.request || {};
+        if (r.subtype === 'can_use_tool') {
+          this.pendingInputs.set(e.request_id, r.input);
+          if (this.ev.permission) {
+            this.ev.permission({ id: e.request_id, tool: r.tool_name, summary: summarizeTool(r.tool_name, r.input) });
+          } else {
+            this.answerPermission(e.request_id, false);
+          }
+        } else {
+          this.write({ type: 'control_response', response: { subtype: 'error', request_id: e.request_id, error: `unsupported: ${r.subtype}` } });
+        }
+        break;
+      }
+      case 'result':
+        this.inTurn = false;
+        this.ev.turnEnd({
+          ok: e.subtype === 'success' && !e.is_error,
+          error: e.is_error || e.subtype !== 'success' ? String(e.result || e.subtype || 'error').slice(0, 300) : undefined,
+          costUsd: typeof e.total_cost_usd === 'number' ? e.total_cost_usd : undefined,
+        });
+        break;
+    }
+  }
+
+  private write(obj: unknown): void {
+    if (!this.proc) throw new Error('claude is not running');
+    this.proc.stdin.write(JSON.stringify(obj) + '\n');
+  }
+
+  async send(text: string): Promise<void> {
+    this.inTurn = true;
+    this.write({ type: 'user', message: { role: 'user', content: text } });
+  }
+
+  answerPermission(id: string, allow: boolean): void {
+    if (!this.pendingInputs.has(id) || !this.proc) return;
+    const input = this.pendingInputs.get(id);
+    this.pendingInputs.delete(id);
+    const response = allow ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user denied this from Telegram.' };
+    this.write({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
+  }
+
+  async interrupt(): Promise<boolean> {
+    if (!this.proc) return false;
+    this.write({ type: 'control_request', request_id: crypto.randomUUID(), request: { subtype: 'interrupt' } });
+    // If claude does not wrap up the turn on its own, kill it; the session is resumed on the next message.
+    setTimeout(() => {
+      if (this.inTurn && this.proc) this.proc.kill('SIGTERM');
+    }, 8000).unref();
+    return true;
+  }
+
+  async stop(): Promise<void> {
+    if (!this.proc) return;
+    const p = this.proc;
+    this.inTurn = false;
+    p.stdin.end();
+    p.kill('SIGTERM');
+    setTimeout(() => p.kill('SIGKILL'), 5000).unref();
+  }
+
+  alive(): boolean {
+    return !!this.proc && this.proc.exitCode === null;
+  }
+}

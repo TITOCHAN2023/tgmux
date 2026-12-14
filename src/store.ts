@@ -1,0 +1,132 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { paths, type Mode } from './config.js';
+
+export interface Target {
+  chatId: number;
+  /** Forum topic / private-chat topic id. Undefined for plain chats and the forum "General" topic. */
+  threadId?: number;
+}
+
+export interface SessionRec {
+  id: string;
+  key: string;
+  target: Target;
+  cwd: string;
+  mode: Mode;
+  /** Claude's own session id, used for --resume. */
+  cliSessionId?: string;
+  transcriptPath?: string;
+  /** Per-session secret for `tgmux send` / hook calls. Never sent to Telegram. */
+  secret: string;
+  status: 'active' | 'closed';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChatPrefs {
+  cwd?: string;
+  mode?: Mode;
+}
+
+interface State {
+  sessions: Record<string, SessionRec>;
+  /** conversation key -> active session id */
+  active: Record<string, string>;
+  prefs: Record<string, ChatPrefs>;
+}
+
+export function keyOf(t: Target): string {
+  return `${t.chatId}:${t.threadId ?? 0}`;
+}
+
+export class Store {
+  private s: State;
+  private timer?: NodeJS.Timeout;
+
+  constructor(private file = paths.state) {
+    this.s = { sessions: {}, active: {}, prefs: {} };
+    if (fs.existsSync(file)) {
+      this.s = { ...this.s, ...JSON.parse(fs.readFileSync(file, 'utf8')) };
+    }
+  }
+
+  activeFor(key: string): SessionRec | undefined {
+    const id = this.s.active[key];
+    const rec = id ? this.s.sessions[id] : undefined;
+    return rec && rec.status === 'active' ? rec : undefined;
+  }
+
+  get(id: string): SessionRec | undefined {
+    return this.s.sessions[id];
+  }
+
+  find(prefix: string): SessionRec | undefined {
+    return Object.values(this.s.sessions).find((r) => r.id.startsWith(prefix));
+  }
+
+  listActive(): SessionRec[] {
+    return Object.values(this.s.sessions).filter((r) => r.status === 'active');
+  }
+
+  create(target: Target, cwd: string, mode: Mode): SessionRec {
+    const now = Date.now();
+    const rec: SessionRec = {
+      id: crypto.randomUUID(),
+      key: keyOf(target),
+      target,
+      cwd,
+      mode,
+      secret: crypto.randomBytes(24).toString('hex'),
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+    const prev = this.activeFor(rec.key);
+    if (prev) prev.status = 'closed';
+    this.s.sessions[rec.id] = rec;
+    this.s.active[rec.key] = rec.id;
+    this.save();
+    return rec;
+  }
+
+  update(rec: SessionRec, patch: Partial<SessionRec>): void {
+    Object.assign(rec, patch, { updatedAt: Date.now() });
+    this.save();
+  }
+
+  close(rec: SessionRec): void {
+    rec.status = 'closed';
+    rec.updatedAt = Date.now();
+    if (this.s.active[rec.key] === rec.id) delete this.s.active[rec.key];
+    this.save();
+  }
+
+  prefs(key: string): ChatPrefs {
+    return (this.s.prefs[key] ||= {});
+  }
+
+  setPrefs(key: string, p: ChatPrefs): void {
+    this.s.prefs[key] = { ...this.prefs(key), ...p };
+    this.save();
+  }
+
+  /** Debounced atomic write. */
+  save(): void {
+    if (this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.flush();
+    }, 50);
+  }
+
+  flush(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.s, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, this.file);
+  }
+}

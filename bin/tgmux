@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+# Resolve the repo root through symlinks, then run the compiled CLI.
+SELF="$0"
+while [ -L "$SELF" ]; do
+  LINK=$(readlink "$SELF")
+  case "$LINK" in /*) SELF="$LINK" ;; *) SELF="$(dirname "$SELF")/$LINK" ;; esac
+done
+ROOT=$(cd "$(dirname "$SELF")/.." && pwd)
+exec "${TGMUX_NODE:-node}" "$ROOT/dist/cli.js" "$@"

@@ -1,0 +1,264 @@
+import { execFile, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { promisify } from 'node:util';
+import { log, warn } from '../log.js';
+import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
+
+const pexec = promisify(execFile);
+export const TMUX_SOCKET = 'tgmux';
+
+function tmux(args: string[], input?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile('tmux', ['-L', TMUX_SOCKET, ...args], { timeout: 10_000 }, (err, stdout) =>
+      err ? reject(err) : resolve(stdout),
+    );
+    if (input !== undefined) {
+      child.stdin?.end(input);
+    }
+  });
+}
+
+export function tmuxHasSession(name: string): boolean {
+  return spawnSync('tmux', ['-L', TMUX_SOCKET, 'has-session', '-t', `=${name}`]).status === 0;
+}
+
+export interface TmuxRunnerOptions extends RunnerOptions {
+  sessionName: string;
+  /** Command line (already shell-quoted) that runs `tgmux hook`. */
+  hookCommand: string;
+  /** Transcript path from an earlier run, for reattaching to a live tmux session. */
+  transcriptPath?: string;
+}
+
+/**
+ * Runs interactive `claude` inside tmux so a human can `tmux attach` to the real TUI.
+ * Input: bracketed paste + Enter. Output: tail Claude's JSONL transcript.
+ * Turn boundaries: Claude's own SessionStart / Stop hooks call back into tgmux.
+ */
+export class TmuxRunner implements Runner {
+  readonly kind = 'tmux' as const;
+  private ready = false;
+  private readyWaiters: Array<() => void> = [];
+  private transcript?: string;
+  private offset = 0;
+  private partial = '';
+  private pollTimer?: NodeJS.Timeout;
+  private liveTimer?: NodeJS.Timeout;
+  private dead = false;
+
+  constructor(private o: TmuxRunnerOptions, private ev: RunnerEvents) {}
+
+  private get target(): string {
+    return `=${this.o.sessionName}:`;
+  }
+
+  async start(): Promise<void> {
+    if (tmuxHasSession(this.o.sessionName)) {
+      log(`tmux: reattach ${this.o.sessionName}`);
+      if (this.o.transcriptPath) this.follow(this.o.transcriptPath, true);
+      this.markReady();
+    } else {
+      await this.spawn();
+    }
+    this.liveTimer = setInterval(() => {
+      if (!tmuxHasSession(this.o.sessionName)) this.onDead();
+    }, 5000);
+  }
+
+  private async spawn(): Promise<void> {
+    const hooks = {
+      hooks: {
+        SessionStart: [{ hooks: [{ type: 'command', command: `${this.o.hookCommand} session-start` }] }],
+        Stop: [{ hooks: [{ type: 'command', command: `${this.o.hookCommand} stop` }] }],
+        Notification: [{ hooks: [{ type: 'command', command: `${this.o.hookCommand} notification` }] }],
+      },
+    };
+    const claudeArgs = [
+      this.o.claudeBin,
+      '--permission-mode', this.o.permissionMode,
+      '--append-system-prompt', this.o.systemPrompt,
+      '--allowedTools', 'Bash(tgmux send:*)',
+      '--settings', JSON.stringify(hooks),
+      ...(this.o.resumeId ? ['--resume', this.o.resumeId] : []),
+      ...this.o.extraArgs,
+    ];
+    const envArgs: string[] = [];
+    for (const k of ['TGMUX_SESSION', 'TGMUX_SECRET', 'TGMUX_SOCK', 'PATH']) {
+      const v = this.o.env[k];
+      if (v !== undefined) envArgs.push('-e', `${k}=${v}`);
+    }
+    // Run the tmux server itself with the scrubbed env, so panes never inherit secrets.
+    await pexec(
+      'tmux',
+      ['-L', TMUX_SOCKET, 'new-session', '-d', '-s', this.o.sessionName, '-x', '110', '-y', '45', '-c', this.o.cwd, ...envArgs, '--', ...claudeArgs],
+      { env: this.o.env, timeout: 10_000 },
+    );
+    log(`tmux: started ${this.o.sessionName} in ${this.o.cwd}`);
+    void this.answerStartupPrompts();
+  }
+
+  /** Accept the one-time "trust this folder" dialog, which blocks SessionStart. */
+  private async answerStartupPrompts(): Promise<void> {
+    const until = Date.now() + 30_000;
+    while (!this.ready && !this.dead && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 700));
+      let screen = '';
+      try {
+        screen = await tmux(['capture-pane', '-p', '-t', this.target]);
+      } catch {
+        continue;
+      }
+      if (/trust (the files in )?this folder|Yes, I trust|Yes, proceed/i.test(screen)) {
+        log(`tmux: accepting folder trust prompt in ${this.o.sessionName}`);
+        await tmux(['send-keys', '-t', this.target, 'Enter']).catch(() => {});
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+  }
+
+  /** Called by the manager when `tgmux hook <event>` reports in. */
+  onHook(event: string, payload: { session_id?: string; transcript_path?: string; message?: string; notification_type?: string }): void {
+    if (event === 'notification') {
+      this.readNew();
+      if (payload.notification_type !== 'idle_prompt') this.ev.prompt?.(payload.message || 'Claude is waiting for input');
+      return;
+    }
+    if (payload.transcript_path && payload.transcript_path !== this.transcript) {
+      this.follow(payload.transcript_path, event === 'session-start');
+    }
+    if (event === 'session-start') {
+      if (payload.session_id) this.ev.init(payload.session_id, payload.transcript_path);
+      this.markReady();
+    } else if (event === 'stop') {
+      void this.drainThenEnd();
+    }
+  }
+
+  /** The Stop hook can fire before the last assistant entry is flushed; wait until the transcript is quiet. */
+  private async drainThenEnd(): Promise<void> {
+    const deadline = Date.now() + 6000;
+    let quietSince = Date.now();
+    let last = this.offset;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 250));
+      this.readNew();
+      if (this.offset !== last) {
+        last = this.offset;
+        quietSince = Date.now();
+      } else if (Date.now() - quietSince >= 1200) {
+        break;
+      }
+    }
+    this.ev.turnEnd({ ok: true });
+  }
+
+  private markReady(): void {
+    this.ready = true;
+    for (const w of this.readyWaiters.splice(0)) w();
+  }
+
+  private waitReady(ms: number): Promise<void> {
+    if (this.ready) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('claude did not become ready in tmux (check `tgmux attach`)')), ms);
+      this.readyWaiters.push(() => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+  }
+
+  private follow(file: string, fromEnd: boolean): void {
+    this.transcript = file;
+    this.partial = '';
+    this.offset = fromEnd && fs.existsSync(file) ? fs.statSync(file).size : 0;
+    if (!this.pollTimer) this.pollTimer = setInterval(() => this.readNew(), 400);
+  }
+
+  private readNew(): void {
+    const file = this.transcript;
+    if (!file || !fs.existsSync(file)) return;
+    const size = fs.statSync(file).size;
+    if (size < this.offset) this.offset = 0; // truncated / rewritten
+    if (size === this.offset) return;
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(size - this.offset);
+      fs.readSync(fd, buf, 0, buf.length, this.offset);
+      this.offset = size;
+      const text = this.partial + buf.toString('utf8');
+      const lines = text.split('\n');
+      this.partial = lines.pop() ?? '';
+      for (const l of lines) this.onEntry(l);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  private onEntry(line: string): void {
+    let e: any;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (e.type !== 'assistant' || e.isSidechain) return;
+    for (const b of e.message?.content || []) {
+      if (b.type === 'text' && b.text) {
+        this.ev.textBreak();
+        this.ev.text(b.text);
+      } else if (b.type === 'tool_use') {
+        this.ev.tool(summarizeTool(b.name, b.input));
+      }
+    }
+  }
+
+  async send(text: string): Promise<void> {
+    await this.waitReady(60_000);
+    const buf = `tgmux-${this.o.sessionName}`;
+    await tmux(['load-buffer', '-b', buf, '-'], text);
+    await tmux(['paste-buffer', '-p', '-d', '-b', buf, '-t', this.target]);
+    await new Promise((r) => setTimeout(r, 300));
+    await tmux(['send-keys', '-t', this.target, 'Enter']);
+  }
+
+  async capture(lines: number): Promise<string> {
+    const out = await tmux(['capture-pane', '-p', '-t', this.target]);
+    return out.replace(/\s+$/, '').split('\n').slice(-lines).join('\n');
+  }
+
+  async sendKeys(...keys: string[]): Promise<void> {
+    await tmux(['send-keys', '-t', this.target, ...keys]);
+  }
+
+  async interrupt(): Promise<boolean> {
+    await tmux(['send-keys', '-t', this.target, 'Escape']).catch((e) => warn('tmux interrupt', e.message));
+    return false;
+  }
+
+  async stop(): Promise<void> {
+    this.cleanup();
+    await tmux(['kill-session', '-t', `=${this.o.sessionName}`]).catch(() => {});
+  }
+
+  private onDead(): void {
+    if (this.dead) return;
+    this.cleanup();
+    this.ev.exit(null, 'tmux session ended');
+  }
+
+  private cleanup(): void {
+    this.dead = true;
+    clearInterval(this.pollTimer);
+    clearInterval(this.liveTimer);
+    this.pollTimer = this.liveTimer = undefined;
+  }
+
+  alive(): boolean {
+    return !this.dead && tmuxHasSession(this.o.sessionName);
+  }
+
+  attachCommand(): string {
+    return `tmux -L ${TMUX_SOCKET} attach -t ${this.o.sessionName}`;
+  }
+}

@@ -1,0 +1,240 @@
+import fs from 'node:fs';
+import https from 'node:https';
+import path from 'node:path';
+import { autoRetry } from '@grammyjs/auto-retry';
+import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy';
+import { HttpsProxyAgent } from 'https-proxy-agent';
+import type { Config } from './config.js';
+import { paths } from './config.js';
+import { log, warn } from './log.js';
+import { Manager, UserError } from './manager.js';
+import { escapeHtml } from './render.js';
+import type { Target } from './store.js';
+import type { SendOpts, Transport } from './transport.js';
+
+const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
+
+function proxyAgent(): HttpsProxyAgent<string> | undefined {
+  const p = process.env.TGMUX_PROXY || process.env.HTTPS_PROXY || process.env.https_proxy || process.env.ALL_PROXY;
+  return p && /^https?:/.test(p) ? new HttpsProxyAgent(p) : undefined;
+}
+
+function keyboard(opts?: SendOpts): InlineKeyboard | undefined {
+  if (!opts?.buttons) return undefined;
+  const kb = new InlineKeyboard();
+  opts.buttons.forEach((row, i) => {
+    if (i) kb.row();
+    for (const b of row) kb.text(b.text, b.data);
+  });
+  return kb;
+}
+
+function isParseError(e: unknown): boolean {
+  return e instanceof GrammyError && /can't parse entities|unsupported start tag|can't find end/i.test(e.description);
+}
+
+function isNotModified(e: unknown): boolean {
+  return e instanceof GrammyError && /message is not modified/i.test(e.description);
+}
+
+export class TelegramTransport implements Transport {
+  constructor(private bot: Bot) {}
+
+  private thread(t: Target) {
+    return t.threadId ? { message_thread_id: t.threadId } : {};
+  }
+
+  async send(t: Target, html: string, opts?: SendOpts): Promise<number> {
+    const base = {
+      ...this.thread(t),
+      reply_markup: keyboard(opts),
+      link_preview_options: { is_disabled: true },
+      ...(opts?.replyTo ? { reply_parameters: { message_id: opts.replyTo, allow_sending_without_reply: true } } : {}),
+    };
+    try {
+      const m = await this.bot.api.sendMessage(t.chatId, html, { ...base, parse_mode: 'HTML' });
+      return m.message_id;
+    } catch (e) {
+      if (!isParseError(e)) throw e;
+      const m = await this.bot.api.sendMessage(t.chatId, opts?.plain ?? html.replace(/<[^>]+>/g, ''), base);
+      return m.message_id;
+    }
+  }
+
+  async edit(t: Target, id: number, html: string, opts?: SendOpts): Promise<void> {
+    const base = { reply_markup: keyboard(opts), link_preview_options: { is_disabled: true } };
+    try {
+      await this.bot.api.editMessageText(t.chatId, id, html, { ...base, parse_mode: 'HTML' });
+    } catch (e) {
+      if (isNotModified(e)) return;
+      if (!isParseError(e)) throw e;
+      await this.bot.api
+        .editMessageText(t.chatId, id, opts?.plain ?? html.replace(/<[^>]+>/g, ''), base)
+        .catch((e2) => {
+          if (!isNotModified(e2)) throw e2;
+        });
+    }
+  }
+
+  async sendFile(t: Target, file: string, caption?: string): Promise<void> {
+    const input = new InputFile(fs.createReadStream(file), path.basename(file));
+    const extra = { ...this.thread(t), ...(caption ? { caption: caption.slice(0, 1000) } : {}) };
+    if (/\.(png|jpe?g|webp|gif)$/i.test(file) && fs.statSync(file).size < 10 * 1024 * 1024) {
+      await this.bot.api.sendPhoto(t.chatId, input, extra);
+    } else {
+      await this.bot.api.sendDocument(t.chatId, input, extra);
+    }
+  }
+
+  async typing(t: Target): Promise<void> {
+    await this.bot.api.sendChatAction(t.chatId, 'typing', this.thread(t));
+  }
+
+  async react(t: Target, id: number, emoji: string): Promise<void> {
+    await this.bot.api.setMessageReaction(t.chatId, id, [{ type: 'emoji', emoji: emoji as any }]);
+  }
+}
+
+/** Where a message belongs: the chat, plus the topic if it was posted inside one. */
+function targetOf(ctx: Context): Target | undefined {
+  const msg = ctx.message;
+  if (!msg) return undefined;
+  const threadId = msg.is_topic_message ? msg.message_thread_id : undefined;
+  return { chatId: msg.chat.id, threadId };
+}
+
+export async function runTelegram(cfg: Config, token: string, makeManager: (tx: Transport) => Manager): Promise<() => Promise<void>> {
+  const agent = proxyAgent();
+  const bot = new Bot(token, { client: { baseFetchConfig: agent ? { agent, compress: true } : { compress: true } } });
+  bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 30 }));
+  const tx = new TelegramTransport(bot);
+  const manager = makeManager(tx);
+
+  await bot.init();
+  const me = bot.botInfo;
+  log(`telegram: logged in as @${me.username}`);
+  const allowed = new Set(cfg.allowedUsers);
+  if (!allowed.size) warn('allowedUsers is empty: every message will be refused. Add your Telegram user id to config.json.');
+
+  const mentionRe = new RegExp(`@${me.username}\\b`, 'gi');
+
+  const addressed = (ctx: Context, text: string, target: Target): boolean => {
+    const msg = ctx.message!;
+    if (msg.chat.type === 'private') return true;
+    if (text.startsWith('/')) return true;
+    if (mentionRe.test(text)) return true;
+    mentionRe.lastIndex = 0;
+    if (msg.reply_to_message?.from?.id === me.id) return true;
+    // Inside a forum topic that already has a session, every message continues it.
+    return !!target.threadId && manager.hasSession(target);
+  };
+
+  bot.on('callback_query:data', async (ctx) => {
+    if (!allowed.has(ctx.from.id)) return ctx.answerCallbackQuery({ text: '未授權' });
+    return ctx.answerCallbackQuery({ text: await manager.onButton(ctx.callbackQuery.data) });
+  });
+
+  bot.on('message', async (ctx) => {
+    const msg = ctx.message;
+    const target = targetOf(ctx);
+    if (!target || !msg.from || msg.from.is_bot) return;
+    const raw = msg.text ?? msg.caption ?? '';
+    if (!addressed(ctx, raw, target)) return;
+    mentionRe.lastIndex = 0;
+
+    if (!allowed.has(msg.from.id)) {
+      log(`refused user ${msg.from.id} in chat ${msg.chat.id}`);
+      if (msg.chat.type === 'private') await ctx.reply(`未授權。你的 Telegram user id 是 ${msg.from.id}，請管理者加到 allowedUsers。`);
+      return;
+    }
+
+    const text = raw.replace(mentionRe, '').trim();
+    const cmd = text.match(/^\/([a-z_]+)(?:@\w+)?\s*([\s\S]*)$/i);
+    if (cmd) {
+      try {
+        const out = await manager.command(target, cmd[1].toLowerCase(), cmd[2].trim());
+        if (out !== undefined) await tx.send(target, out);
+        if (out !== undefined || ['stop'].includes(cmd[1].toLowerCase())) return;
+      } catch (e: any) {
+        await tx.send(target, escapeHtml(e instanceof UserError ? e.message : `錯誤：${e?.message || e}`));
+        return;
+      }
+      // Unknown command: pass through to Claude as-is (e.g. its own slash commands in tmux mode).
+    }
+
+    let attachments: string[] = [];
+    try {
+      attachments = await downloadAttachments(bot, token, ctx, agent);
+    } catch (e: any) {
+      await tx.send(target, escapeHtml(`附件下載失敗：${e?.message || e}`));
+      return;
+    }
+    // Do not block the update loop (the stop button must stay responsive while Claude starts).
+    void manager.onMessage({ target, text, messageId: msg.message_id, attachments }).catch((e) => warn('onMessage', e?.message || e));
+  });
+
+  bot.catch((err) => warn('telegram handler error', err.error instanceof Error ? err.error.message : err.error));
+
+  await bot.api.setMyCommands([
+    { command: 'new', description: '開新會話（可帶路徑）' },
+    { command: 'stop', description: '中斷目前回合' },
+    { command: 'status', description: '會話狀態' },
+    { command: 'cd', description: '切換工作目錄' },
+    { command: 'mode', description: '切換 stream / tmux 模式' },
+    { command: 'attach', description: 'tmux attach 指令' },
+    { command: 'close', description: '關閉會話' },
+    { command: 'help', description: '說明' },
+  ]).catch((e) => warn('setMyCommands', e.message));
+
+  await manager.restore();
+  // Long polling: no public endpoint or webhook needed.
+  void bot.start({ allowed_updates: ['message', 'callback_query'], onStart: () => log('telegram: polling') });
+
+  return async () => {
+    await bot.stop();
+    await manager.shutdown();
+  };
+}
+
+async function downloadAttachments(bot: Bot, token: string, ctx: Context, agent?: HttpsProxyAgent<string>): Promise<string[]> {
+  const msg = ctx.message!;
+  const files: { id: string; name: string; size?: number }[] = [];
+  if (msg.photo?.length) {
+    const p = msg.photo[msg.photo.length - 1];
+    files.push({ id: p.file_id, name: `photo-${msg.message_id}.jpg`, size: p.file_size });
+  }
+  if (msg.document) files.push({ id: msg.document.file_id, name: msg.document.file_name || `file-${msg.message_id}`, size: msg.document.file_size });
+  if (msg.video) files.push({ id: msg.video.file_id, name: msg.video.file_name || `video-${msg.message_id}.mp4`, size: msg.video.file_size });
+  if (msg.audio) files.push({ id: msg.audio.file_id, name: msg.audio.file_name || `audio-${msg.message_id}.mp3`, size: msg.audio.file_size });
+  if (msg.voice) files.push({ id: msg.voice.file_id, name: `voice-${msg.message_id}.ogg`, size: msg.voice.file_size });
+  const out: string[] = [];
+  for (const f of files) {
+    if (f.size && f.size > MAX_DOWNLOAD) throw new Error(`${f.name} 超過 20MB，Bot API 無法下載`);
+    const info = await bot.api.getFile(f.id);
+    if (!info.file_path) throw new Error(`no file_path for ${f.name}`);
+    const dir = path.join(paths.attachments, String(msg.chat.id));
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dest = path.join(dir, `${Date.now()}-${path.basename(f.name).replace(/[^\w.\-一-鿿]/g, '_')}`);
+    await download(`https://api.telegram.org/file/bot${token}/${info.file_path}`, dest, agent);
+    out.push(dest);
+  }
+  return out;
+}
+
+function download(url: string, dest: string, agent?: HttpsProxyAgent<string>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    https
+      .get(url, { agent }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          // Do not include the URL: it contains the bot token.
+          return reject(new Error(`download failed: HTTP ${res.statusCode}`));
+        }
+        const ws = fs.createWriteStream(dest, { mode: 0o600 });
+        res.pipe(ws);
+        ws.on('finish', () => resolve());
+        ws.on('error', reject);
+      })
+      .on('error', (e) => reject(new Error(`download failed: ${e.message}`)));
+  });
+}

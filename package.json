@@ -1,0 +1,25 @@
+{
+  "name": "tgmux",
+  "version": "0.1.0",
+  "description": "Bridge Telegram chats to AI coding CLIs (Claude Code): one topic, one CLI session, live streaming.",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "tgmux": "bin/tgmux" },
+  "scripts": {
+    "build": "tsc -p .",
+    "typecheck": "tsc -p . --noEmit",
+    "start": "node dist/cli.js start",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@grammyjs/auto-retry": "^2.0.2",
+    "grammy": "^1.48.0",
+    "https-proxy-agent": "^9.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}
