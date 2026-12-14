@@ -46,8 +46,6 @@ import { parseTime } from '../history/cli.js';
 import type { UsageGroupBy, UsageSummary } from '../usage/ledger.js';
 // ---- data
 import type { HistoryEvent } from '../history/types.js';
-import type { WorkflowEngine } from '../workflow/engine.js';
-import { listWorkflows } from '../workflow/spec.js';
 // ---- integrations (src/api/): pre-auth handler (bearer API, webhooks)
 import type { ApiHandler } from '../api/http.js';
 
@@ -68,8 +66,6 @@ export interface DashboardBackend {
   /** Usage ledger summary (read-only). */
   usageSummary?(q: { since?: number; until?: number; by: UsageGroupBy }): UsageSummary;
   // ---- data (read-only API routes; UI can live in its own tab file)
-  /** Workflows (src/workflow/): definitions and runs. */
-  workflows?: { dir: string; engine: WorkflowEngine };
   /** Full-text history search (local store). */
   historySearch?(q: { query?: string; chatId?: number; bot?: string; limit?: number }): Promise<HistoryEvent[]>;
   // ---- integrations (src/api/): runs before login/cookie checks — webhooks (token / HMAC) and the bearer-token API.
@@ -360,19 +356,6 @@ export class Dashboard {
         return this.json(res, 200, { runs: sb.runs(runs[1]), tz: sb.tz });
       }
       if (p === '/api/usage') return this.usage(res, url);
-      if (p === '/api/workflows') {
-        const wf = this.backend.workflows;
-        return wf ? this.json(res, 200, { dir: wf.dir, workflows: listWorkflows(wf.dir), runs: wf.engine.list(undefined, 50) }) : this.json(res, 404, { error: 'workflows unavailable' });
-      }
-      const wfRun = /^\/api\/workflows\/runs\/([0-9a-f]{4,8})$/.exec(p);
-      if (wfRun) {
-        const wf = this.backend.workflows;
-        try {
-          return wf ? this.json(res, 200, { run: wf.engine.get(wfRun[1]) }) : this.json(res, 404, { error: 'workflows unavailable' });
-        } catch (e: any) {
-          return this.json(res, 404, { error: e?.message || 'not found' });
-        }
-      }
       // Everything below shows configuration, message content or logs: admins only.
       const legacyAdmin = p === '/api/agents' || p === '/api/config' || p === '/api/history/search' || p === '/api/logs';
       if (legacyAdmin && !need('admin')) return this.json(res, 403, { error: '需要管理者權限' });

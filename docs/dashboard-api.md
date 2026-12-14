@@ -175,3 +175,17 @@ POST bodies are JSON. Errors: `ApiError` with a zh-TW message.
 - `POST /:key` `{ value: string | null }` (null = back to default) → `{ ok }`
 - `POST /reset-all`, `POST /rollback` `{ snapshot }`, `POST /import` `{ bundle }` → `{ ok }`
 - `GET /export` → bundle (JSON)
+
+### Workflows (Workflow) `/api/workflows`
+
+Registered by `src/workflow/api.ts` (`registerWorkflowRoutes`). Viewers get structure and progress;
+prompts, outputs, results, parameters, inputs and errors read `（僅管理者可見）`.
+
+- `GET ''` (viewer) → `{ dir?, workflows: [{ name, description?, version, nodes, params[], paramSpecs[{ name, default?, required?, description? }], gates, loops, mtime, error? }], runs: [{ id, workflow, status, startedAt, finishedAt?, target, via, version, nodes, done, attention?: 'gate'|'blocked', reason?, draft? }], drafts[] (admin), bots[] }`
+- `GET /runs/:id` (viewer) → `{ run }`: `{ id, workflow, def, target, params, input, status, startedAt, finishedAt?, startedBy, nodes: NodeRun[], events: [{ at, kind, node?, text? }], revisits, reason? }`; NodeRun `{ id, kind, loop?, status, attempt, iteration?, maxIterations?, output?, result?, choice?, error?, bot?, threadId?, gate?, block?, attempts: [{ n, iteration?, startedAt, finishedAt?, status, error?, prompt?, output?, sessionId?, bot? }] }`
+- `GET /runs/:id/nodes/:node` → `{ node, def, events }` (node log)
+- `POST /runs/:id/{cancel|retry|skip|accept|grant|approve|reject|edit|save}` `{ node?, option?, text?, name?, overwrite? }` → `{ message, run }`
+- `POST /start` `{ name, chatId, threadId?, bot?, params?, input? }` → `{ run }`
+- `POST /validate` `{ def, name? }` → `{ ok, def, summary }`
+- `GET /library/:name` → `{ name, raw, def?, summary?, error? }`; `POST /library/:name` `{ def, overwrite? }`; `POST /library/:name/clone` `{ to }`; `POST /library/:name/delete`
+- `POST /drafts/:id/{start|save|cancel}` `{ name?, overwrite? }`
