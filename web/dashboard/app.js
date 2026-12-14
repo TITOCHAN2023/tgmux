@@ -96,6 +96,7 @@
       );
       tb.append(el('tr', {},
         el('td', { class: 'mono' }, s.id.slice(0, 8), s.attach ? el('code', { class: 'attach', text: s.attach, title: '在主機上執行以進入 tmux' }) : null),
+        el('td', { text: s.title || '' }),
         el('td', { text: s.agent }),
         el('td', { class: 'mono', text: where }),
         el('td', { class: 'mono path', text: s.cwd }),
@@ -137,7 +138,34 @@
     if (atBottom) pre.scrollTop = pre.scrollHeight;
   }
 
-  const LOADERS = { sessions: loadSessions, agents: loadAgents, config: loadConfig, logs: loadLogs };
+  function fmtTok(n) {
+    if (n < 1000) return String(Math.round(n));
+    if (n < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}k`;
+    return `${(n / 1e6).toFixed(n < 1e7 ? 2 : 1)}M`;
+  }
+
+  async function loadUsage() {
+    const since = $('usage-since').value;
+    const by = $('usage-by').value;
+    const s = await api(`/api/usage?since=${encodeURIComponent(since)}&by=${encodeURIComponent(by)}`);
+    const tb = $('usage');
+    tb.replaceChildren();
+    const row = (r, cls) => el('tr', cls ? { class: cls } : {},
+      el('td', { class: 'mono', text: r.key }),
+      el('td', { text: String(r.turns) }),
+      el('td', { text: String(r.sessions) }),
+      el('td', { text: fmtTok(r.inputTokens) }),
+      el('td', { text: fmtTok(r.cacheReadTokens) }),
+      el('td', { text: fmtTok(r.cacheWriteTokens) }),
+      el('td', { text: fmtTok(r.outputTokens) }),
+      el('td', { text: r.costUsd != null ? r.costUsd.toFixed(3) : '-' }),
+    );
+    for (const r of s.rows) tb.append(row(r));
+    tb.append(row({ ...s.total, key: '合計' }, 'total'));
+    $('usage-meta').textContent = s.rows.length ? (s.invalid ? `${s.invalid} 行格式無效，未計入` : '') : '這段期間沒有用量紀錄';
+  }
+
+  const LOADERS = { sessions: loadSessions, usage: loadUsage, agents: loadAgents, config: loadConfig, logs: loadLogs };
 
   function route() {
     const tab = (location.hash || '#sessions').slice(1);
@@ -161,6 +189,7 @@
       showLogin();
     });
     $('logs-refresh').addEventListener('click', () => loadLogs());
+    for (const id of ['usage-since', 'usage-by']) $(id).addEventListener('change', () => loadUsage().catch((e) => showError(e.message)));
     window.addEventListener('hashchange', route);
     route();
   }

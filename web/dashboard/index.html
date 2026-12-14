@@ -13,6 +13,7 @@
   <span class="brand">tgmux</span>
   <nav id="nav" hidden>
     <a href="#sessions" data-tab="sessions">會話</a>
+    <a href="#usage" data-tab="usage">用量</a>
     <a href="#agents" data-tab="agents">Agents</a>
     <a href="#config" data-tab="config">設定</a>
     <a href="#logs" data-tab="logs">日誌</a>
@@ -30,11 +31,26 @@
     <div class="head"><h1>會話</h1><span id="sessions-meta" class="muted"></span></div>
     <div class="scroll">
       <table>
-        <thead><tr><th>會話</th><th>Agent</th><th>聊天 / 話題</th><th>工作目錄</th><th>狀態</th><th>建立</th><th>更新</th><th>操作</th></tr></thead>
+        <thead><tr><th>會話</th><th>名稱</th><th>Agent</th><th>聊天 / 話題</th><th>工作目錄</th><th>狀態</th><th>建立</th><th>更新</th><th>操作</th></tr></thead>
         <tbody id="sessions"></tbody>
       </table>
     </div>
     <p id="sessions-empty" class="muted" hidden>目前沒有進行中的會話。</p>
+  </section>
+
+  <section id="tab-usage" class="tab" hidden>
+    <div class="head"><h1>用量</h1>
+      <select id="usage-since"><option value="1d">近 24 小時</option><option value="7d" selected>近 7 天</option><option value="30d">近 30 天</option><option value="90d">近 90 天</option></select>
+      <select id="usage-by"><option value="day">依日期</option><option value="agent">依 Agent</option><option value="chat">依聊天</option><option value="session">依會話</option><option value="model">依模型</option></select>
+      <span id="usage-meta" class="muted"></span>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th></th><th>回合</th><th>會話</th><th>輸入</th><th>快取讀</th><th>快取寫</th><th>輸出</th><th>費用 USD</th></tr></thead>
+        <tbody id="usage"></tbody>
+      </table>
+    </div>
+    <p class="muted">只計 CLI 回報的數字，不從文字估算；沒有回報用量的 agent 不會出現。資料來源：<code>usage/usage-YYYY-MM-DD.jsonl</code>。</p>
   </section>
 
   <section id="tab-agents" class="tab" hidden>

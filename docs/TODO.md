@@ -9,7 +9,8 @@
 - ✅ 串流回覆（節流編輯、4096 字分段）、⏹ 停止、權限按鈕
 - ✅ 會話持久化；重啟後 tmux 接回、headless 用 resume 接續
 - ✅ `tgmux send`（文字和檔案），附件傳入
-- ⬜ `/fork`、`/sessions`、`/resume <id>`、`/retry`、`/rename`、`/restart`
+- ✅ `/fork`、`/sessions`、`/resume <id>`、`/retry`、`/rename`、`/restart`、`/cot`（關閉的會話保留紀錄；Claude `--fork-session`、Codex `thread/fork`，其他 CLI 用歷史摘要）
+- ⬜ `/rename` 同步 CLI 原生會話名稱；`/fork` 在來源會話忙碌時排隊（目前直接分叉）；`/forklist`
 - ⬜ 主動私訊發起人（需要對方先 /start）
 
 ## CLI 接入（tmux 優先）
@@ -32,7 +33,7 @@
 - ✅ Web Dashboard：會話列表、中斷、關閉、狀態、設定（遮蔽機敏欄位）、agents 執行檔檢查、日誌
 - ✅ Web 終端（tmux，唯讀和可寫兩種；可寫連結每個會話各自簽發、會過期）、`/term` 私訊連結
 - ✅ Dashboard 登入：token 和 cookie、CSRF 與同源檢查、輪換，對齊 botmux 的 dashboard current/rotate
-- ⬜ 後台查看已關閉的會話、恢復會話；多個 viewer 共用一份畫面擷取
+- ⬜ 後台查看已關閉的會話、恢復會話（聊天裡已可用 `/sessions`、`/resume`）；多個 viewer 共用一份畫面擷取
 - ⬜ 終端增量更新（目前每 400ms 擷取整個畫面，有變化才送）
 
 ## 安全與上下文（subagent C）
@@ -48,6 +49,7 @@
 ## 之後
 - ⬜ 定時任務（`/schedule`、`tgmux schedule`）
 - ⬜ 多 bot 同群協作（Bot API 10.0 起支援 bot-to-bot）、handoff
-- ⬜ Workflow、用量帳本（usage ledger）
+- ✅ 用量帳本（usage ledger，`~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`）、回覆結尾的 token 與上下文用量、`/usage`、`tgmux usage`、後台「用量」頁（各 runner 回報 `usage` 事件後生效）
+- ⬜ Workflow；用量依 provider／定價歸屬、預算上限
 - ⬜ 原生串流 sendMessageDraft、Rich Messages
 - ⬜ 沙箱（bwrap）
