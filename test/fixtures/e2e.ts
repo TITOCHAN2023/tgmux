@@ -13,6 +13,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import net from 'node:net';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TSX = path.join(ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs');
@@ -586,6 +587,33 @@ export class E2E {
 
   state(): any {
     return JSON.parse(fs.readFileSync(path.join(this.home, 'state.json'), 'utf8'));
+  }
+
+  /** Wait until no session has a turn running (a message sent right after a final can still join that turn). */
+  async idle(timeout = 30000): Promise<void> {
+    const host = fs.readFileSync(path.join(this.home, 'api', 'host.token'), 'utf8').trim();
+    const status = () =>
+      new Promise<any[]>((resolve, reject) => {
+        const c = net.createConnection(this.sock);
+        let buf = '';
+        c.setEncoding('utf8');
+        c.on('connect', () => c.write(JSON.stringify({ op: 'status', host }) + '\n'));
+        c.on('data', (d) => (buf += d));
+        c.on('end', () => {
+          try {
+            const r = JSON.parse(buf);
+            r.ok ? resolve(r.data) : reject(new Error(r.error));
+          } catch (e) {
+            reject(e);
+          }
+        });
+        c.on('error', reject);
+      });
+    await sleep(500);
+    for (const t0 = Date.now(); ; await sleep(250)) {
+      if (!(await status()).some((r) => r.busy)) return;
+      if (Date.now() - t0 > timeout) throw new Error('timeout waiting for all sessions to be idle');
+    }
   }
 
   tmux(args: string[]): string {

@@ -60,7 +60,7 @@ test('dashboard: token login sets a cookie; /api/me, /api/sessions, /api/overvie
 });
 
 test('trigger API: bearer token, sync trigger into a chat returns the agent\'s final; virtual session', async () => {
-  await sleep(3500);
+  await e.idle();
   const out = e.cli(['api', 'token', 'add', 'ci', '--bots', 'main']).out;
   const token = /tga_\S+/.exec(out)![0];
   const unauth = await e.http('POST', '/api/trigger', { body: { instruction: 'x' } });
@@ -85,7 +85,7 @@ test('trigger API: bearer token, sync trigger into a chat returns the agent\'s f
 });
 
 test('webhook: POST to the connector URL starts a turn in its chat', async () => {
-  await sleep(3500);
+  await e.idle();
   const out = e.cli(['webhook', 'add', 'alerts', '--chat-id', String(OWNER), '--instruction', 'echo via-webhook']).out;
   const p = /\/webhook\/\S+/.exec(out)![0];
   const after = e.lastId();
@@ -97,7 +97,7 @@ test('webhook: POST to the connector URL starts a turn in its chat', async () =>
 });
 
 test('restart mid-turn: SIGTERM exits fast and cleanly; the turn\'s final still reaches the chat after restart', async () => {
-  await sleep(4000);
+  await e.idle();
   const after = e.lastId();
   e.say('slow 8 after-restart');
   await waitFor(() => e.fakeLines().includes('msg slow 8 after-restart'));
@@ -133,7 +133,7 @@ test('host CLIs: skill vs skills both reachable; status and session-less schedul
 });
 
 test('SIGTERM with an in-flight sync trigger and an open dashboard connection still exits within a few seconds', async () => {
-  await sleep(4000);
+  await e.idle();
   const out = e.cli(['api', 'token', 'add', 'ci2', '--bots', 'main']).out;
   const token = /tga_\S+/.exec(out)![0];
   const pending = e

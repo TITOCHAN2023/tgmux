@@ -32,7 +32,7 @@ test('group: only addressed messages reach the CLI; reply in the group; reply-to
   e.say(at('echo grp-one'), { chat: PLAIN });
   const card = await e.waitMsg(/🟢 完成[\s\S]*grp-one/, { chat: PLAIN });
   assert.equal(card.kind, 'text', 'groups get an edited HTML card, not drafts');
-  await sleep(4000);
+  await e.idle();
   const after = e.lastId(PLAIN);
   e.say('echo via-reply', { chat: PLAIN, replyTo: { id: card.id, fromBot: true, text: 'grp-one' } });
   await e.waitMsg(/via-reply/, { chat: PLAIN, after });
@@ -51,7 +51,7 @@ test('stranger: request card → admin approves → message re-delivered; guests
   const refused = await e.cmd('/cd /tmp', /需要操作權/, { chat: PLAIN, from: STRANGER });
   assert.ok(refused);
   await e.cmd('/grant', /已放開整個群組/, { chat: PLAIN });
-  await sleep(3500);
+  await e.idle();
   const after = e.lastId(PLAIN);
   e.say(at('echo anyone-now'), { chat: PLAIN, from: 905 });
   await e.waitMsg(/anyone-now/, { chat: PLAIN, after });
@@ -62,7 +62,7 @@ test('/mention-mode never / always; /oncall bind / status / unbind', async () =>
   const m = await e.cmd('/mention-mode', /本群 @ 策略：<b>always<\/b>/, { chat: PLAIN });
   assert.ok(m);
   await e.cmd('/mention-mode never', /設為 <b>never<\/b>/, { chat: PLAIN });
-  await sleep(3500);
+  await e.idle();
   let after = e.lastId(PLAIN);
   e.say('echo no-at-needed', { chat: PLAIN });
   await e.waitMsg(/no-at-needed/, { chat: PLAIN, after });
@@ -70,7 +70,7 @@ test('/mention-mode never / always; /oncall bind / status / unbind', async () =>
 
   await e.cmd('/oncall bind /tmp', /已綁定 oncall：<code>\/tmp<\/code>/, { chat: PLAIN });
   await e.cmd('/oncall status', /已綁定 oncall|本群已綁定/, { chat: PLAIN });
-  await sleep(3500);
+  await e.idle();
   after = e.lastId(PLAIN);
   e.say(at('echo oncall-guest'), { chat: PLAIN, from: 906 });
   await e.waitMsg(/oncall-guest/, { chat: PLAIN, after });

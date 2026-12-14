@@ -34,7 +34,7 @@ test('/admin: users, promote / demote, sessions, kill; non-admins are refused', 
   await e.waitMsg(/🟢 完成[\s\S]*for-admin/);
   const s = await e.cmd('/admin sessions', /所有進行中的會話/);
   const id = /<code>([0-9a-f]{8})<\/code>/.exec(s.text)![1];
-  await sleep(3500);
+  await e.idle();
   const k = await e.cmd(`/admin kill ${id}`, /關閉|已關/);
   assert.ok(k);
   await e.cmd('/status', /還沒有會話/);
@@ -71,7 +71,7 @@ test('/model and /effort pickers, /modelpin, /models', async () => {
 });
 
 test('/role set, shown, injected into the prompt; /role clear', async () => {
-  await sleep(3500);
+  await e.idle();
   await e.cmd('/role set 你是嚴格的審查者', /已更新本群角色/);
   const r = await e.cmd('/role', /目前生效的角色/);
   assert.match(r.text, /嚴格的審查者/);
@@ -91,7 +91,7 @@ test('/relay moves a private session into a group; /quote offers topics', async 
   await sleep(1000);
   e.say('echo private-one');
   await e.waitMsg(/🟢 完成[\s\S]*private-one/);
-  await sleep(4000);
+  await e.idle();
   const r = await e.cmd('/relay', /轉到這裡/, { chat: G });
   await e.press(r, /私聊/);
   await e.waitMsg(/已把會話 <code>[0-9a-f]{8}<\/code>轉到這裡/, { chat: G });

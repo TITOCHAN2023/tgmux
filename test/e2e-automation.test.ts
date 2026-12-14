@@ -32,7 +32,7 @@ test('the agent finds tgmux on its PATH (tmux panes get the bin dir)', async () 
 });
 
 test('/schedule: add, list, run now (send-mode reply), pause / resume / remove; `/schedule add` alias', async () => {
-  await sleep(3500);
+  await e.idle();
   const add = await e.cmd('/schedule 每天9:00 echo sched-fired', /已建立定時任務 ([0-9a-f]{8})/);
   const id = /任務 ([0-9a-f]{8})/.exec(add.text)![1];
   const list = await e.cmd('/schedule list', new RegExp(id));
@@ -48,7 +48,7 @@ test('/schedule: add, list, run now (send-mode reply), pause / resume / remove; 
 });
 
 test('the agent creates a schedule with `tgmux schedule add` during its turn (IPC turn credentials)', async () => {
-  await sleep(4000);
+  await e.idle();
   e.say(`sh "$TG" schedule add 每天8:00 echo-from-agent && echo created`);
   const m = await e.waitMsg(/🟢 完成[\s\S]*created/, { timeout: 30000 });
   assert.ok(m);
@@ -64,7 +64,7 @@ test('message trigger: an unaddressed group message fires a schedule whose reply
 });
 
 test('/workflow: list, run (prompt step answered with tgmux send → next step), runs', async () => {
-  await sleep(4000);
+  await e.idle();
   const l = await e.cmd('/workflow list', /review/);
   assert.match(l.text, /2 個節點/);
   const after = e.lastId();
@@ -78,14 +78,14 @@ test('/workflow: list, run (prompt step answered with tgmux send → next step),
 });
 
 test('/workflow (DAG): approval gate → ✅ runs the gated node; ❌ on a second run skips it', async () => {
-  await sleep(4000);
+  await e.idle();
   let after = e.lastId();
   e.say('/workflow run ship v1');
   const card = await e.waitMsg(/announce/, { after, timeout: 40000, where: (m) => m.buttons.flat().some((b) => /✅/.test(b.text)) });
   assert.ok(e.fakeLines().includes('msg echo built-v1'), 'the agent node ran before the gate');
   await e.press(card, /✅/);
   await e.waitMsg(/^已上線：built-v1/, { after, timeout: 30000 });
-  await sleep(4000);
+  await e.idle();
   after = e.lastId();
   e.say('/workflow run ship v2');
   const card2 = await e.waitMsg(/announce/, { after, timeout: 40000, where: (m) => m.buttons.flat().some((b) => /❌/.test(b.text)) });

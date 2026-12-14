@@ -88,7 +88,7 @@ test('send mode: progress, auxiliary, buttons (press → new turn), file, image,
 });
 
 test('send mode: no final → one reminder pasted into the CLI, then the answer', async () => {
-  await sleep(4000);
+  await e.idle();
   const after = e.lastId();
   e.say('silent quietly');
   const m = await e.waitMsg(/🟢 完成[\s\S]*tgmux_reminder/, { after, timeout: 30000 });
@@ -97,7 +97,7 @@ test('send mode: no final → one reminder pasted into the CLI, then the answer'
 });
 
 test('a permission dialog in the TUI (bullet blinking) reaches the chat as buttons; pressing one answers it', async () => {
-  await sleep(4000);
+  await e.idle();
   const after = e.lastId();
   e.say('perm cleanup');
   const ask = await e.waitMsg(/等待確認[\s\S]*Do you want to proceed/, { after, timeout: 30000 });
@@ -107,7 +107,7 @@ test('a permission dialog in the TUI (bullet blinking) reaches the chat as butto
 });
 
 test('/stop interrupts a running turn; card says interrupted', async () => {
-  await sleep(4000);
+  await e.idle();
   const after = e.lastId();
   e.say('slow 30 never-sent');
   await waitFor(() => e.fakeLines().some((l) => l === 'msg slow 30 never-sent'));
@@ -121,7 +121,7 @@ test('/stop interrupts a running turn; card says interrupted', async () => {
 });
 
 test('/retry, /rename, /restart (resumes the CLI session), /cot, /usage', async () => {
-  await sleep(3500);
+  await e.idle();
   let after = e.lastId();
   e.say('echo again');
   await e.waitMsg(/🟢 完成[\s\S]*again/, { after });
@@ -160,7 +160,7 @@ test('/fork → new topic with a native fork; /forklist lists it', async () => {
 });
 
 test('/sessions, /close, /resume (button and id), /new, /cd, /agent', async () => {
-  await sleep(4000);
+  await e.idle();
   const cl = await e.cmd('/close', /已關閉會話 <code>([0-9a-f]{8})/);
   const id = /<code>([0-9a-f]{8})/.exec(cl.text)![1];
   const list = await e.cmd('/sessions', /最近關閉/);
