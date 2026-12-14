@@ -410,6 +410,15 @@ export async function waitFor<T>(fn: () => T | undefined | false | null, ms = 20
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** A TCP port nothing listens on right now (the kernel picks it; a fixed random range collides). */
+export async function freePort(): Promise<number> {
+  const s = net.createServer();
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()));
+  const port = (s.address() as net.AddressInfo).port;
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
 /** Environment without the variables that would leak a parent bridge or a real daemon into the test. */
 export function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -474,7 +483,7 @@ export class E2E {
     this.bot = this.tg.addBot('111111:AAAA', 'mainbot');
     for (const [name, [token, username]] of Object.entries(o.extraBots ?? {})) this.extra[name] = this.tg.addBot(token, username);
     const fake = this.writeFake();
-    this.dashPort = 20000 + Math.floor(Math.random() * 20000);
+    this.dashPort = await freePort();
     const cfg = {
       allowedUsers: [OWNER, FRIEND],
       admins: [OWNER],
@@ -488,8 +497,27 @@ export class E2E {
       ...(o.extraBots ? { bots: [{ name: 'main' }, ...Object.keys(o.extraBots).map((name) => ({ name }))] } : {}),
       ...o.config,
     };
-    fs.writeFileSync(path.join(this.home, 'config.json'), JSON.stringify(cfg, null, 2), { mode: 0o600 });
+    this.cfg = cfg;
+    this.writeConfig();
     await this.spawn();
+  }
+
+  private cfg: Record<string, any> = {};
+
+  /** Replace config.json (for a daemon set up by hand instead of start()). */
+  useConfig(cfg: Record<string, any>): void {
+    this.cfg = cfg;
+    if (cfg.dashboard?.port) this.dashPort = cfg.dashboard.port;
+    this.writeConfig();
+  }
+
+  private writeConfig(): void {
+    fs.writeFileSync(path.join(this.home, 'config.json'), JSON.stringify(this.cfg, null, 2), { mode: 0o600 });
+  }
+
+  /** The dashboard is on (the default) unless the test's config turned it off. */
+  private get dashboardOn(): boolean {
+    return this.cfg.dashboard?.enabled !== false;
   }
 
   env(): NodeJS.ProcessEnv {
@@ -510,7 +538,26 @@ export class E2E {
     });
   }
 
+  /**
+   * Start the daemon and wait until it polls, serves IPC and (when enabled) the dashboard listens.
+   * The dashboard port is picked free, but something else can take it before the daemon binds it:
+   * then the daemon runs on without a dashboard, so restart it on another free port (bounded).
+   */
   async spawn(args: string[] = ['start']): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      await this.spawnOnce(args);
+      if (!(args[0] === 'start' && this.dashboardOn)) return;
+      const r = await waitFor(() => (/dashboard listening on/.test(this.out) ? 'ok' : /dashboard failed to start/.test(this.out) ? 'failed' : undefined), 30000, `dashboard start; log:\n${this.out}`);
+      if (r === 'ok') return;
+      if (attempt >= 3 || !/EADDRINUSE/.test(this.out)) throw new Error(`dashboard did not start:\n${this.out}`);
+      await this.stop();
+      this.dashPort = await freePort();
+      this.cfg.dashboard = { ...this.cfg.dashboard, port: this.dashPort };
+      this.writeConfig();
+    }
+  }
+
+  private async spawnOnce(args: string[]): Promise<void> {
     this.out = '';
     const p = spawn(process.execPath, ['--import', TSX, path.join(ROOT, 'src', 'cli.ts'), ...args], { cwd: this.work, env: this.env(), stdio: ['ignore', 'pipe', 'pipe'] });
     this.proc = p;

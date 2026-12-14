@@ -1,6 +1,6 @@
 /**
  * Runner / reply-mode parity, round 2: codex-tmux in send mode (screen turn ends on a fake codex TUI,
- * isolated tmux server TGMUX_TMUX_SOCKET=tgmux-r2), turns across a daemon restart, collab / Claude
+ * isolated tmux server TGMUX_TMUX_SOCKET=tgmux-r2-<pid>), turns across a daemon restart, collab / Claude
  * background subtasks on the card, observe-mode delivery, send-mode usage hints.
  */
 import { after, test } from 'node:test';
@@ -12,7 +12,9 @@ import path from 'node:path';
 
 const home = fs.mkdtempSync(path.join('/tmp', 'r2-'));
 process.env.TGMUX_HOME = home;
-process.env.TGMUX_TMUX_SOCKET = 'tgmux-r2';
+// Per process: node --test runs files in parallel, and other checkouts may run the suite at the same time.
+const SOCK = `tgmux-r2-${process.pid}`;
+process.env.TGMUX_TMUX_SOCKET = SOCK;
 fs.mkdirSync(path.join(home, 'run'), { recursive: true });
 
 const { CodexSendRunner, CLAUDE_BACKGROUND, CODEX_READY, CODEX_BUSY, CODEX_PROMPT, sendModeRunner } = await import('../src/sendmode/runners.ts');
@@ -36,8 +38,9 @@ const hasTmux = (() => {
 
 after(() => {
   try {
-    execFileSync('tmux', ['-L', 'tgmux-r2', 'kill-server'], { stdio: 'ignore' });
+    execFileSync('tmux', ['-L', SOCK, 'kill-server'], { stdio: 'ignore' });
   } catch {}
+  fs.rmSync(path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid?.()}`, SOCK), { force: true });
   fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -59,7 +62,7 @@ function recorder() {
     tool: (s: string, id?: string) => log.push(`tool:${s}:${id}`),
     toolResult: (id: string, ok: boolean) => log.push(`result:${id}:${ok}`),
     thinking() {},
-    turnEnd: (i: any) => log.push(`turnEnd:${i.ok}`),
+    turnEnd: (i: any) => (log.push(`turnEnd:${i.ok}`), i.error && log.push(`turnError:${i.error}`)),
     exit: () => log.push('exit'),
     prompt: (m: string) => log.push(`prompt:${m}`),
     usage: (u: any) => log.push(`usage:${u.outputTokens}`),
@@ -108,6 +111,7 @@ test('codex-tmux send mode: first prompt of a fresh thread over the protocol, th
   await (r as any).screenReady;
   log.length = 0;
   fs.writeFileSync(path.join(state, 'turn-ms'), '4000');
+  fs.writeFileSync(path.join(state, 'helper-hold'), ''); // the helper outlives the turn until we say so
   const t0 = Date.now();
   r.turnStarted();
   await r.send('hello codex');
@@ -122,6 +126,7 @@ test('codex-tmux send mode: first prompt of a fresh thread over the protocol, th
   assert.ok(log.some((l) => l.startsWith('tool:collab: spawnAgent helper')), 'collab spawn is a subtask tool');
   assert.ok(!log.some((l) => l.startsWith('text:')), 'protocol text is not the reply in send mode');
   assert.ok(log.slice(end).includes('bg:1'), 'helper agent still running after the main turn');
+  fs.writeFileSync(path.join(state, 'helper-done'), '');
   await until(() => log.includes('bg:0'));
   assert.ok(log.includes('result:c2:true'), 'spawn finishes when its agent does');
   await r.stop();
@@ -131,6 +136,7 @@ test('codex-tmux send mode across a daemon restart: re-attach to the pane, keep 
   const state = fs.mkdtempSync(path.join(home, 'cx-'));
   fs.writeFileSync(path.join(state, 'turn-ms'), '1500');
   fs.writeFileSync(path.join(state, 'busy-s'), '4');
+  fs.writeFileSync(path.join(state, 'rollout'), 'th1\n'); // an existing thread: resumable
   const a = recorder();
   const r1 = new CodexSendRunner({ ...codexOpts(state, 'tgmux-r2cx2'), resumeId: 'th1' }, a.ev);
   await r1.start();
@@ -149,6 +155,47 @@ test('codex-tmux send mode across a daemon restart: re-attach to the pane, keep 
   assert.ok(b.log.includes('turnEnd:true'));
   assert.ok(!a.log.some((l) => l.startsWith('turnEnd')), 'the old runner never ended it');
   await r2.stop();
+});
+
+test('codex-tmux send mode: daemon restart during the first turn of a fresh thread (no rollout yet) rejoins the loaded thread; a dead app-server ends the turn with a /retry hint', { skip: !hasTmux, timeout: 90_000 }, async () => {
+  const state = fs.mkdtempSync(path.join(home, 'cx-'));
+  fs.writeFileSync(path.join(state, 'turn-ms'), '3000');
+  const a = recorder();
+  const r1 = new CodexSendRunner(codexOpts(state, 'tgmux-r2cx3'), a.ev);
+  await r1.start();
+  const t0 = Date.now();
+  r1.turnStarted();
+  await r1.send('first prompt');
+  await until(() => fs.existsSync(path.join(state, 'protocol-turns')));
+  // The daemon goes away mid-turn: the app-server (tmux) keeps the thread loaded, without a rollout.
+  (r1 as any).proto.closed = true;
+  (r1 as any).proto.rpc?.close?.();
+  const b = recorder();
+  const r2 = new CodexSendRunner({ ...codexOpts(state, 'tgmux-r2cx3'), resumeId: 'th1', resumeTurnAt: t0 }, b.ev);
+  (r2 as any).proto.detachedPollMs = 200;
+  await r2.start();
+  assert.deepEqual(b.log.filter((l) => l.startsWith('init:')), ['init:th1'], 'same thread, not a new one');
+  assert.equal(r2.proto.protocolBusy, true, 'the first turn is still open');
+  await until(() => b.log.some((l) => l.startsWith('turnEnd')));
+  assert.ok(b.log.includes('turnEnd:true'), b.log.join(' | '));
+  assert.ok(!a.log.some((l) => l.startsWith('turnEnd')), 'the old runner never ended it');
+  const server = fs.readFileSync(path.join(state, 'server.log'), 'utf8');
+  assert.equal(server.match(/<- thread\/start/g)?.length, 1, 'no second thread was started');
+  // Once the turn left a rollout: subscribed with a normal resume and the TUI window opened.
+  await until(() => !!(r2 as any).screen);
+  await r2.stop();
+
+  // Same restart, but the app-server is gone too: a new thread, and the open turn ends with a notice.
+  const c = recorder();
+  const state2 = fs.mkdtempSync(path.join(home, 'cx-'));
+  const r3 = new CodexSendRunner({ ...codexOpts(state2, 'tgmux-r2cx4'), resumeId: 'th-gone', resumeTurnAt: Date.now() - 2000 }, c.ev);
+  await r3.start();
+  await until(() => c.log.some((l) => l.startsWith('turnEnd')));
+  assert.ok(c.log.includes('turnEnd:false'));
+  const err = c.log.find((l) => l.startsWith('turnError:'))!;
+  assert.match(err, /\/retry/);
+  assert.match(err, /第一輪/);
+  await r3.stop();
 });
 
 test('codex (observe) restart replay: items of the turn in flight are replayed; an in-progress turn stays open, a finished one ends', async () => {
@@ -183,7 +230,7 @@ test('TUI turn across a restart: OSC 7501 done written while tgmux was down ends
   const name = 'tgmux-r2tui';
   const pipe = path.join(paths.run, `${name}.pipe`);
   // An agy-like TUI that already reported done (the daemon missed it).
-  execFileSync('tmux', ['-L', 'tgmux-r2', 'new-session', '-d', '-s', name, '-x', '80', '-y', '20', 'bash', '-c', 'echo "> "; sleep 60']);
+  execFileSync('tmux', ['-L', SOCK, 'new-session', '-d', '-s', name, '-x', '80', '-y', '20', 'bash', '-c', 'echo "> "; sleep 60']);
   fs.writeFileSync(pipe, '\x1b]7501;state=working\x07 output \x1b]7501;state=done\x07');
   const { log, ev } = recorder();
   const profile: any = { argv: () => ['true'], input: 'plain', osc7501: true };
@@ -283,12 +330,12 @@ test('send-mode usage: TUIs without the model proxy are listed (doctor, /usage);
 test('plain TUI input: lines starting with "-" are typed, not parsed as tmux flags (agy routing preamble)', { skip: !hasTmux, timeout: 30_000 }, async () => {
   const name = 'tgmux-r2plain';
   const out = path.join(home, 'plain.out');
-  execFileSync('tmux', ['-L', 'tgmux-r2', 'new-session', '-d', '-s', name, '-x', '100', '-y', '20', 'bash', '-c', `echo '> '; cat > ${out}`]);
+  execFileSync('tmux', ['-L', SOCK, 'new-session', '-d', '-s', name, '-x', '100', '-y', '20', 'bash', '-c', `echo '> '; cat > ${out}`]);
   const r: any = new TuiRunner({ command: ['x'], cwd: home, permissionMode: 'default', extraArgs: [], agentOptions: {}, systemPrompt: '', env: {}, sessionName: name } as any, { argv: () => [], input: 'plain', newlineKey: 'Enter' } as any, recorder().ev);
   r.ready = true;
   await r.send('- first: `tgmux send`\n-l -- second');
   await until(() => fs.existsSync(out) && fs.readFileSync(out, 'utf8').includes('second'));
   assert.equal(fs.readFileSync(out, 'utf8'), '- first: `tgmux send`\n-l -- second\n');
   r.cleanup();
-  execFileSync('tmux', ['-L', 'tgmux-r2', 'kill-session', '-t', `=${name}`]);
+  execFileSync('tmux', ['-L', SOCK, 'kill-session', '-t', `=${name}`]);
 });

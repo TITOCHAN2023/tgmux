@@ -8,6 +8,8 @@ export interface RpcTransport {
   onMessage(cb: (line: string) => void): void;
   onClose(cb: () => void): void;
   writable(): boolean;
+  /** Drop the connection (the peer keeps running). */
+  close?(): void;
 }
 
 export function stdioTransport(proc: ChildProcessWithoutNullStreams): RpcTransport {
@@ -27,6 +29,7 @@ export function wsTransport(ws: WebSocket): RpcTransport {
     onMessage: (cb) => void ws.on('message', (d) => cb(d.toString())),
     onClose: (cb) => void ws.on('close', cb),
     writable: () => ws.readyState === 1,
+    close: () => ws.terminate(),
   };
 }
 
@@ -74,6 +77,11 @@ export class RpcPeer {
         reject(e);
       }
     });
+  }
+
+  /** Drop the connection (e.g. a socket to an app-server that outlives the daemon). */
+  close(): void {
+    this.t.close?.();
   }
 
   notify(method: string, params?: unknown): void {

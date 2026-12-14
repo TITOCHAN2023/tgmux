@@ -10,8 +10,8 @@ Use Claude Code from Telegram. One private chat or one forum topic maps to one C
 
 - **The agent sends its own replies (default `replyMode: "send"`)**: as in botmux, the agent delivers its answer with `tgmux send --response-kind final`; tgmux writes no hooks, reads no transcripts and does not touch the CLI's config files. See "Reply modes" below
 - **Two run modes**
-  - `stream` (default): a long-lived `claude -p` process using stream-json. Structured events, no need to read the terminal screen.
-  - `tmux`: interactive Claude running inside tmux, so you can `tmux attach` and see the real TUI. Output comes from Claude's transcript; turn boundaries are reported by Claude's `SessionStart`, `Stop` and `Notification` hooks.
+  - `tmux` (default, agent `claude`): interactive Claude running inside tmux, so you can `tmux attach` and see the real TUI. In the default `send` mode the turn end is read from the screen; only `observe` mode reads Claude's transcript, with turn boundaries reported by the `SessionStart`, `Stop` and `Notification` hooks.
+  - `stream` (agent `claude-headless`): a long-lived `claude -p` process using stream-json. Structured events, no need to read the terminal screen.
 - Works in private chats and in forum supergroup topics; each topic is an independent session
 - Streaming replies: text updates live and is split automatically past 4096 characters; a status line sits above the reply (state, agent, elapsed time, current tool), with an expandable tool timeline (✓/✗) and thinking snippets below, and usage at the end
 - Terminal screenshots: tmux-type agents can send a color terminal screenshot with `/screenshot`; while a turn runs, a fresh screenshot is posted every 10 seconds by default and the old one deleted, so the latest screen is always at the bottom (matches botmux; turn off with `/display hidden`)
@@ -219,8 +219,8 @@ Admins only; everyone else is refused and the attempt goes to the audit log. Cha
 
 Same as botmux's default mode: users can't see the terminal in Telegram, so the agent has to run `tgmux send` itself to deliver its answer. tgmux **does not intrude on the CLI**:
 
-- It writes no hooks (no `--settings`, no global hook installed for agy, no OpenCode plugin loaded), does not read transcripts or the CLI's database as the reply, and does not modify user or global settings.
-- It only uses flags and environment variables that the CLI officially supports and that apply to this process alone: for Claude, `--append-system-prompt` (routing rules), `--plugin-dir` (tgmux's skills, placed in `$TGMUX_HOME/plugins/claude`), `--session-id` (tgmux assigns the session id itself and resumes with `--resume` after a restart, so no SessionStart hook is needed), `--allowedTools 'Bash(tgmux send:*)' …`, and `CLAUDE_ENV_FILE` (pointing to `$TGMUX_HOME/run/claude-env.sh`, so Claude's Bash tool can still find `tgmux` after a login shell resets PATH); for agy, `AGY_CLI_OSC7501` (a status signal the CLI emits itself).
+- It writes no hooks (no hook `--settings`, no global hook installed for agy, no OpenCode plugin loaded), does not read transcripts or the CLI's database as the reply, and does not modify user or global settings.
+- It only uses flags and environment variables that the CLI officially supports and that apply to this process alone: for Claude, `--append-system-prompt` (routing rules), `--plugin-dir` (tgmux's skills, placed in `$TGMUX_HOME/plugins/claude`), `--session-id` (tgmux assigns the session id itself and resumes with `--resume` after a restart, so no SessionStart hook is needed), `--allowedTools 'Bash(tgmux send:*)' …`, and `CLAUDE_ENV_FILE` (pointing to `$TGMUX_HOME/run/claude-env.sh`, so Claude's Bash tool can still find `tgmux` after a login shell resets PATH); for agy, `AGY_CLI_OSC7501` (a status signal the CLI emits itself) and `--settings '{"permissions":{"allow":["command(tgmux send)", …]}}'` (agy applies `--settings` to this session only and never saves it; without it agy asks before every `tgmux send`, even in `auto` mode; the allow list covers `tgmux send|history|skill|bots`; leave it out with agent option `"allowTgmux": false`, or pass your own `--settings` in `args`, which then replaces it).
 
 **`tgmux send`** (full reference: `tgmux skill show tgmux-send`)
 
@@ -249,7 +249,7 @@ tgmux send --response-kind final --buttons 'Apply|Not now' --mention-back 'Apply
 2. A `TGMUX_NOTHING_TO_SEND` line appeared on screen (the message was not addressed to it, or it already answered fully with a regular send) → silent end, and the status card is removed.
 3. Neither → a reminder is pasted into the CLI once, asking it to deliver with `tgmux send --response-kind final` or print the silent marker; if there is still neither, the chat receives an explanation and a terminal screenshot, and the turn ends.
 
-Permission prompts and menus (Claude's "Do you want to proceed?" and AskUserQuestion menus) are detected from the screen; Telegram shows matching number buttons, and pressing one sends the keystroke.
+Permission prompts and menus (Claude's "Do you want to proceed?" and AskUserQuestion menus, agy's approval dialogs) are detected from the screen (agy: its OSC 7501 `blocked` state); Telegram shows "🔐 <agent> is waiting for you: <what it asks>" with the CLI screen and matching number buttons, and pressing one sends the keystroke. For a menu without numbers (agy), the Enter button is labelled with the highlighted option.
 
 **Terminal-less (protocol) agents** (`claude-headless`, `codex`, `codex-headless`, ACP): they are protocol clients to begin with, so this is not intrusion, and tools and thinking are still shown on the status card from protocol events. The reply is still defined by the `tgmux send` final; if the agent doesn't send one, the protocol's own final text is used as a fallback (footer labeled "protocol final output"), and the reminder/explanation flow above applies only when the protocol has no text either.
 
@@ -314,7 +314,8 @@ Input 12k · Output 1.2k · Context 45k/200k (23%)
 - `replyMode: "send"` (default) does not depend on transcripts; see "Reply modes → Restart". The following describes `observe` mode behavior.
 - When the daemon receives SIGTERM, it first flushes pending edits; the turn in progress (reply message id or draft id, start time, position in Claude's transcript) is stored in `state.json`.
 - After a restart, Claude tmux sessions reattach to the same reply message (or the same draft) and re-read the transcript from the start of the turn (nothing missed, nothing duplicated), with elapsed seconds counted from the original start time. If Claude finished answering while the daemon was down and the Stop hook couldn't be delivered, the turn is wrapped up using the transcript's end-of-turn records (`stop_hook_summary` / `turn_duration`) or screen idleness.
-- codex (tmux) and screen-scraped TUIs currently cannot replay output produced while the daemon was down: after a restart that reply is marked "interrupted" with a note that the CLI is still running in the background, and you can check it with `/screenshot`. The processes of terminal-less agents exit with the daemon, so on shutdown the reply is simply marked interrupted.
+- codex (tmux) and the other tmux TUIs keep the open turn too, bound to the same reply: Codex replays the turn's items from `thread/resume` (and keeps following it if it is still running, or ends it as recorded); agy / OpenCode re-read their transcript / database from the turn's start; screen-scraped TUIs only pick up lines that appear after the reattach. A turn whose pane is gone is marked "interrupted". The processes of terminal-less agents exit with the daemon, so on shutdown the reply is simply marked interrupted.
+- Codex, first turn of a new conversation: Codex saves nothing resumable (no rollout) until that turn completes, so `thread/resume` fails after a restart. If the app-server in tmux is still running and still has the thread loaded, tgmux rejoins that thread (a metadata-only resume, or else it polls `thread/read` until the turn ends and then subscribes); if the app-server is gone too, a new conversation is started and the open reply ends with an error that says so; use /retry to send the message again. This applies in both reply modes.
 - `tgmux stop` / `tgmux restart` warn and wait (up to 60 seconds) when a turn is in progress; `--force` doesn't wait; you can check `busy` first with `tgmux status --json`.
 
 ## Rich Messages (`"streamMode": "rich"`)
@@ -952,4 +953,6 @@ npm run build && npm test
 ```
 
 The QA end-to-end suite (`test/e2e-*.test.ts`, `test/ext-e2e.test.ts`) starts the real daemon in a child process against a fake Telegram Bot API, a fake Claude TUI and an isolated tmux server, and checks what a user would see in the chat (messages, edits, buttons). The harness is `test/fixtures/e2e.ts`. It runs as part of `npm test`.
+
+`node --test` runs test files in parallel, and other checkouts on the same machine may run the suite at the same time, so tests never share fixed resources: every file gets its own tmux server (`test/fixtures/isolate.ts`, preloaded by `npm test`, gives each process `tgmux-test-<pid>` unless the file picks its own name; the e2e harness uses `tgmux-qa-<name>-<pid>`), ports come from the kernel (`listen(0)`; the daemon's dashboard port is picked free and the harness restarts the daemon on another one if it was taken meanwhile), and waits are conditions with generous upper bounds instead of fixed sleeps. Do not add fixed socket names, fixed ports or `tmux kill-server` on a shared name.
 

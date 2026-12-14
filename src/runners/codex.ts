@@ -69,9 +69,9 @@ abstract class CodexBase implements Runner {
   protected abstract kill(): void;
 
   async start(): Promise<void> {
-    const t = await this.connect();
-    t.onClose(() => this.onClosed());
-    this.rpc = new RpcPeer(t, { notify: (m, p) => this.onNotify(m, p), request: (m, p) => this.onRequest(m, p) }, false);
+    const transport = await this.connect();
+    transport.onClose(() => this.onClosed());
+    this.rpc = new RpcPeer(transport, { notify: (m, p) => this.onNotify(m, p), request: (m, p) => this.onRequest(m, p) }, false);
     await this.rpc.call('initialize', { clientInfo: { name: 'tgmux', version: '0.2.0' } });
     this.rpc.notify('initialized');
 
@@ -85,13 +85,21 @@ abstract class CodexBase implements Runner {
       ...(ao.reasoningEffort ? { config: { model_reasoning_effort: String(ao.reasoningEffort) } } : {}),
       developerInstructions: this.o.systemPrompt,
     };
+    this.common = common;
     let res: any;
+    let resumeFailed = false;
     if (this.o.resumeId) {
       try {
         res = await this.rpc.call('thread/resume', { threadId: this.o.resumeId, ...common });
         this.persisted = true;
       } catch (e: any) {
-        warn(`codex: resume ${this.o.resumeId} failed (${e.message}); starting a new thread`);
+        resumeFailed = true;
+        warn(`codex: resume ${this.o.resumeId} failed (${e.message})`);
+        // A fresh thread has no rollout until its first turn completes, so a restart during that
+        // turn cannot resume it. The app-server in tmux still has it loaded: rejoin it there.
+        if (this.reattached) res = await this.rejoinLoaded(this.o.resumeId);
+        if (res) resumeFailed = false;
+        else warn('codex: starting a new thread');
       }
     }
     if (!res && this.o.forkFrom) {
@@ -106,7 +114,103 @@ abstract class CodexBase implements Runner {
     this.threadId = res.thread.id;
     this.ev.init(this.threadId!);
     await this.afterThread();
-    if (this.o.resumeTurnAt && !this.screenTurns) await this.recoverTurn(res.thread, this.o.resumeTurnAt);
+    if (!this.o.resumeTurnAt || this.screenTurns) return;
+    if (resumeFailed) {
+      // The turn in flight belonged to a thread that is gone (first turn, app-server restarted too):
+      // say so instead of leaving the card spinning; the user can /retry into the new thread.
+      setTimeout(() => this.ev.turnEnd({ ok: false, error: t('core.runners.codex.firstTurnLost') }), 0);
+      return;
+    }
+    if (this.detached) {
+      // Rejoined without a subscription: follow the turn by polling the thread status.
+      if (res.thread?.status?.type === 'active') {
+        log('codex: first turn still running after restart; following it by polling');
+        this.inTurn = true;
+        this.detachedSince = this.o.resumeTurnAt;
+      } else setTimeout(() => void this.detachedTurnDone(this.o.resumeTurnAt!), 0);
+      return;
+    }
+    await this.recoverTurn(res.thread, this.o.resumeTurnAt);
+  }
+
+  /** thread/start | thread/resume parameters (also for re-subscribing a rejoined thread). */
+  private common: Record<string, unknown> = {};
+  /** connect() found the app-server already running (tmux kept it across a daemon restart). */
+  protected reattached = false;
+  /** Rejoined a loaded thread without a subscription: turn state comes from polling thread/read. */
+  private detached = false;
+  private detachedSince?: number;
+  private detachedTimer?: NodeJS.Timeout;
+  /** Poll cadence while detached (tests shorten it). */
+  detachedPollMs = 1000;
+
+  /**
+   * Resume failed but the app-server is the one that ran the thread: if the thread is still loaded,
+   * rejoin it. First a metadata-only resume (rejoins a running thread without reading a rollout);
+   * if the server refuses that too, adopt the id and follow the thread with thread/read until it
+   * has a rollout, then subscribe with a normal resume.
+   */
+  private async rejoinLoaded(id: string): Promise<any> {
+    const loaded: any = await this.rpc!.call('thread/loaded/list', {}).catch(() => undefined);
+    if (!Array.isArray(loaded?.data) || !loaded.data.includes(id)) return undefined;
+    try {
+      const r: any = await this.rpc!.call('thread/resume', { threadId: id, excludeTurns: true, ...this.common });
+      log(`codex: rejoined loaded thread ${id} (metadata-only resume)`);
+      return r;
+    } catch (e: any) {
+      log(`codex: metadata-only resume of ${id} refused (${e.message}); following it by polling`);
+    }
+    const r: any = await this.rpc!.call('thread/read', { threadId: id }).catch(() => undefined);
+    this.detached = true;
+    this.pollDetached();
+    return { thread: { ...(r?.thread ?? {}), id, status: r?.thread?.status ?? { type: 'idle' } } };
+  }
+
+  private pollDetached(): void {
+    clearTimeout(this.detachedTimer);
+    this.detachedTimer = setTimeout(() => void this.pollDetachedOnce(), this.detachedPollMs);
+    this.detachedTimer.unref?.();
+  }
+
+  private async pollDetachedOnce(): Promise<void> {
+    if (!this.detached || this.closed || !this.rpc) return;
+    const r: any = await this.rpc.call('thread/read', { threadId: this.threadId }).catch(() => undefined);
+    const active = r?.thread?.status?.type === 'active';
+    if (active && !this.inTurn) {
+      // A turn started that this connection is not subscribed to (typed into the TUI).
+      this.inTurn = true;
+      this.detachedSince = Date.now();
+    } else if (!active && r && this.inTurn) {
+      await this.detachedTurnDone(this.detachedSince ?? Date.now());
+    }
+    if (this.detached) this.pollDetached();
+  }
+
+  /** A turn followed by polling is over: subscribe now (the thread has a rollout), replay it, end it. */
+  private async detachedTurnDone(since: number): Promise<void> {
+    if (this.closed) return;
+    this.inTurn = false;
+    this.turnId = undefined;
+    this.detachedSince = undefined;
+    let thread: any;
+    try {
+      thread = (await this.rpc!.call('thread/resume', { threadId: this.threadId, ...this.common }))?.thread;
+      this.detached = false;
+      this.persisted = true;
+      clearTimeout(this.detachedTimer);
+      log(`codex: re-subscribed to thread ${this.threadId}`);
+    } catch (e: any) {
+      warn(`codex: re-subscribing ${this.threadId} failed (${e.message}); still polling`);
+    }
+    if (!Array.isArray(thread?.turns) || !thread.turns.length) {
+      const r: any = await this.rpc!.call('thread/read', { threadId: this.threadId, includeTurns: true }).catch(() => undefined);
+      thread = { ...(thread ?? {}), ...(r?.thread ?? {}) };
+    }
+    this.onTurnCompleted();
+    if (this.screenTurns) return;
+    // The thread is idle now: recoverTurn replays the turn's items and ends it as recorded.
+    await this.recoverTurn({ ...thread, status: { type: 'idle' } }, since);
+    this.drain();
   }
 
   /**
@@ -482,6 +586,7 @@ export class CodexTmuxRunner extends CodexBase {
         ...sandboxArgv([...this.o.command, 'app-server', ...appServerFlags(this.o), '--listen', `unix://${this.sock}`], { ...this.o, tty: true, runRw: [this.sockDir] })]);
       log(`tmux: started codex app-server in ${this.name}`);
     } else {
+      this.reattached = true;
       log(`tmux: reattach codex ${this.name}`);
     }
     const deadline = Date.now() + 20_000;

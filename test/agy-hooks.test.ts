@@ -31,3 +31,21 @@ test('agy hook command is guarded and execs', () => {
   assert.match(c, /exec '\/p\/node' '\/p\/it'\\''s\/cli.js' hook ask-agy/);
   assert.match(c, /cat >\/dev\/null 2>&1 \|\| :$/);
 });
+
+test('agy argv: per-process --settings allow list for tgmux commands (send mode too); nothing written; user --settings wins', async () => {
+  const { agyProfile, AGY_ALLOWED } = await import('../src/runners/tui.ts');
+  const { sendModeRunner } = await import('../src/sendmode/runners.ts');
+  const o: any = { command: ['agy'], cwd: '/w', permissionMode: 'default', extraArgs: [], agentOptions: { mode: 'auto' }, systemPrompt: '', env: {} };
+  const argv = agyProfile().argv(o);
+  const i = argv.indexOf('--settings');
+  assert.ok(i > 0, argv.join(' '));
+  assert.deepEqual(JSON.parse(argv[i + 1]), { permissions: { allow: AGY_ALLOWED } });
+  assert.ok(AGY_ALLOWED.includes('command(tgmux send)'));
+  assert.deepEqual(argv.slice(0, 3), ['agy', '--mode', 'auto']);
+  // send mode uses the same argv (observers stripped, flags kept)
+  const r: any = sendModeRunner({ driver: 'tui', command: ['agy'], options: { profile: 'agy' } } as any, { ...o, sessionName: 'x' }, {} as any);
+  assert.ok(r.p.argv(o).includes('--settings'));
+  // the user's own --settings (agy takes one) or allowTgmux: false: none of ours
+  assert.equal(agyProfile().argv({ ...o, agentOptions: { args: ['--settings', '{}'] } }).filter((a: string) => a === '--settings').length, 1);
+  assert.ok(!agyProfile().argv({ ...o, agentOptions: { allowTgmux: false } }).includes('--settings'));
+});

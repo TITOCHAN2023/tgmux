@@ -177,6 +177,10 @@ export const zhTW = {
   "core.manager.send.sandboxOnly": "沙箱裡的 agent 只能傳送工作目錄內的檔案：{file}",
   "core.manager.perm.title": "🔐 <b>{agent} 要求權限</b>",
   "core.manager.perm.esc": "Esc 取消",
+  "core.manager.prompt.title": "🔐 <b>{agent} 在等你確認：{message}</b>",
+  "core.manager.prompt.hint": "下面是 CLI 的畫面；按鈕會把對應的按鍵送進 CLI。",
+  "core.manager.prompt.enter": "⏎ Enter（選目前選項）",
+  "core.manager.prompt.enterOption": "⏎ {option}",
   "core.manager.exit.note": "CLI 結束 ({code})",
   "core.manager.exit.tmux": "<i>tmux 裡的 CLI 已結束；下一則訊息會接續原會話重新啟動。</i>",
   "core.manager.turn.cost": "累計 ${cost}",
@@ -374,6 +378,11 @@ export const zhTW = {
   'core.runners.perm.allowSession': '✅ 本會話都允許',
   // ---- src/runners/tui.ts
   'core.runners.tui.waitingConfirm': '等待確認',
+  'core.runners.tui.blockedPermission': '需要權限確認',
+  'core.runners.tui.blockedQuestion': '需要回答問題',
+  'core.runners.tui.blockedInput': '需要輸入',
+  // ---- src/runners/codex.ts
+  'core.runners.codex.firstTurnLost': '重啟後接不回進行中的這一輪：Codex 已不在，對話也還沒有可接續的紀錄（通常是新對話的第一輪還沒跑完）。已開新的對話；用 /retry 重送剛才的訊息。',
   // ---- src/runners/adopt.ts
   'core.runners.adopt.paneGone': '接入的 tmux pane {pane} 已不存在（CLI 可能已結束）；用 /detach 斷開，或 /adopt 重新選擇',
   'core.runners.adopt.paneClosed': '接入的 pane 已關閉',
@@ -619,6 +628,10 @@ export const en: Record<keyof typeof zhTW, string> = {
   "core.manager.send.sandboxOnly": "A sandboxed agent can only send files inside its working directory: {file}",
   "core.manager.perm.title": "🔐 <b>{agent} asks for permission</b>",
   "core.manager.perm.esc": "Esc cancel",
+  "core.manager.prompt.title": "🔐 <b>{agent} is waiting for you: {message}</b>",
+  "core.manager.prompt.hint": "The CLI screen is below; a button sends that key to the CLI.",
+  "core.manager.prompt.enter": "⏎ Enter (picks the highlighted option)",
+  "core.manager.prompt.enterOption": "⏎ {option}",
   "core.manager.exit.note": "CLI exited ({code})",
   "core.manager.exit.tmux": "<i>The CLI in tmux exited; the next message restarts it, resuming the session.</i>",
   "core.manager.turn.cost": "total ${cost}",
@@ -816,6 +829,11 @@ Send text, images or files and they go to the CLI.`,
   'core.runners.perm.allowSession': '✅ Allow for this session',
   // ---- src/runners/tui.ts
   'core.runners.tui.waitingConfirm': 'waiting for confirmation',
+  'core.runners.tui.blockedPermission': 'needs a permission decision',
+  'core.runners.tui.blockedQuestion': 'needs an answer to a question',
+  'core.runners.tui.blockedInput': 'needs input',
+  // ---- src/runners/codex.ts
+  'core.runners.codex.firstTurnLost': 'The turn in flight could not be picked up after the restart: Codex was gone and the conversation had nothing saved to resume yet (usually the first turn of a new conversation). A new conversation was started; use /retry to send the message again.',
   // ---- src/runners/adopt.ts
   'core.runners.adopt.paneGone': 'The adopted tmux pane {pane} no longer exists (the CLI may have exited); use /detach to disconnect, or /adopt to pick another',
   'core.runners.adopt.paneClosed': 'The adopted pane was closed',

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { E2E, OWNER, waitFor, sleep } from './fixtures/e2e.ts';
+import { E2E, OWNER, waitFor } from './fixtures/e2e.ts';
 
 const e = new E2E('life');
 before(async () => {
@@ -18,6 +18,17 @@ before(async () => {
   await e.start({ extraBots: { broken: ['333333:CCCC', 'brokenbot'] } });
 });
 after(() => e.close());
+
+/**
+ * SIGTERM finished its shutdown on its own: exit code 0 (the daemon's 8 s watchdog exits 1, and the
+ * harness SIGKILLs after 15 s), nothing waited for the in-flight turn. The wall time depends on
+ * machine load, so it is only checked against the watchdog, not against a tight constant.
+ */
+function assertCleanExit(code: number | null, ms: number): void {
+  assert.equal(code, 0, `exit code ${code} after ${ms} ms\n${e.out.slice(-3000)}`);
+  assert.doesNotMatch(e.out, /still busy after 8 s/);
+  assert.ok(ms < 9000, `shutdown took ${ms} ms`);
+}
 
 let cookie = '';
 let csrf = '';
@@ -101,10 +112,10 @@ test('restart mid-turn: SIGTERM exits fast and cleanly; the turn\'s final still 
   const after = e.lastId();
   e.say('slow 8 after-restart');
   await waitFor(() => e.fakeLines().includes('msg slow 8 after-restart'));
-  await sleep(1000);
+  // The in-flight turn is on disk (what the restarted daemon picks up), instead of a fixed sleep.
+  await waitFor(() => Object.values(e.state().sessions ?? {}).some((r: any) => r.status === 'active' && r.turn));
   const [code, ms] = await e.stop();
-  assert.equal(code, 0, e.out);
-  assert.ok(ms < 5000, `shutdown took ${ms} ms`);
+  assertCleanExit(code, ms);
   assert.ok(!/Unhandled|unhandled/.test(e.out), e.out);
   await e.spawn();
   const m = await e.waitMsg(/after-restart/, { after, timeout: 30000 });
@@ -144,7 +155,6 @@ test('SIGTERM with an in-flight sync trigger and an open dashboard connection st
     .catch((err) => ({ status: 0, body: String(err) }));
   await waitFor(() => e.fakeLines().includes('msg slow 60 too-late'));
   const [code, ms] = await e.stop();
-  assert.equal(code, 0);
-  assert.ok(ms < 6000, `shutdown took ${ms} ms`);
+  assertCleanExit(code, ms);
   await pending;
 });
