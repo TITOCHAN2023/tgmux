@@ -14,7 +14,10 @@
  * Ops that act on the chat (send, schedule, handoff, ask) need a valid turn/process token, or the
  * session secret while a turn is open / in grace (policy `ipc.sessionSecret`: grace | always | never).
  * Read-only ops (hook, history, bots) still accept the session secret at any time.
- * All tokens are dropped on /close and /restart, and live only in the daemon's memory.
+ * All tokens are dropped on /close and /restart. Only their sha256 hashes and expiry are
+ * persisted (run/turn/state.json, 0600), so an in-flight turn survives a daemon restart for at
+ * most `restartWindowMs`. tmux sessions also get a process token file (`session`) for hooks and
+ * read ops, replacing the long-lived secret in the pane env.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';

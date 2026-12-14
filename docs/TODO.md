@@ -12,8 +12,8 @@
 - ✅ `/fork`、`/sessions`、`/resume <id>`、`/retry`、`/rename`、`/restart`、`/cot`（關閉的會話保留紀錄；Claude `--fork-session`、Codex `thread/fork`，其他 CLI 用歷史摘要）
 - ✅ `/rename` 同步 CLI 原生會話名稱（Claude tmux 的 `/rename`、Codex `thread/name/set`；其他 CLI 只改 tgmux 名稱）；`/fork` 在來源會話忙碌時排隊；`/forklist`
 - ✅ 主動私訊發起人：`tgmux send --dm caller|<userId>`（只限發起人或管理者；對方沒 /start 過時回報清楚的錯誤）
-- ⬜ `/rename` 不帶名稱時讓 Claude 自己取名（botmux 的 bareRenamePassthrough）；Claude `/rename` 尚未在真機上驗證（付費 CLI）
-- ⬜ `/fork` 排隊在 daemon 重啟後不保留（botmux 也是請使用者重送）
+- ✅ `/rename` 不帶名稱時讓 Claude 自己取名（botmux 的 bareRenamePassthrough），從 transcript 的 `custom-title` 讀回並存成會話名稱（Claude 2.1.346 實測）
+- ✅ `/fork` 排隊存進 state.json（去重）；daemon 重啟後，進行中的 tmux 回合結束時執行，否則重啟時直接執行
 
 ## 一個需求一個空間（/g，subagent group）
 - ✅ Bot API 查證：10.5 沒有任何讓 bot 建群的方法（只有 createForumTopic、request_chat 按鈕讓使用者自己選群）
@@ -34,7 +34,9 @@
 - ✅ OpenCode 改用 SQLite bridge 讀輸出和用量（經 `sqlite3` 或 `python3`，都沒有時退回畫面差異）
 - 🚧 Cursor、Kimi、Copilot、Gemini 的 TUI profile 已加，未實測（本機沒有可用的 CLI）
 - ✅ Ask 轉發：Claude tmux（PreToolUse hook）、Claude stream-json（can_use_tool）、Codex（item/tool/requestUserInput）、agy（全域 hooks.json，需 `tgmux agy-hook install`）
-- ⬜ Ask 轉發：OpenCode（plugin）、Kimi／Cursor 的提問；Claude 的 PermissionRequest hook 轉成按鈕（目前靠 Notification + 畫面選項）
+- ✅ Claude 的 PermissionRequest hook 轉成「允許／一律允許（本會話）／拒絕」按鈕（2.1.346 實測 allow／deny／session 規則）；Notification + 畫面選項保留為後備
+- 🚧 Ask 轉發：OpenCode 用每會話外掛（`OPENCODE_CONFIG_CONTENT`，不動全域設定）；外掛載入已確認，真模型提問流程未跑通（模型 API 當時失敗）
+- ⬜ Kimi／Cursor 的提問：本機 cursor-agent 無法啟動、沒有 kimi，無法驗證，未實作
 - ✅ 每回合用量事件（Claude、Codex、ACP、agy、OpenCode）
 
 ## 顯示（subagent display）
@@ -73,16 +75,19 @@
 - 🚧 系統 keychain 後端 `tgmux secret backend keychain|file`：Linux libsecret（`secret-tool`，以假 CLI 測試）✅；macOS `security` 已實作未實測
 - ⬜ 歷史改用 SQLite（介面已抽出 `HistoryBackend`）、全文索引
 - ✅ 每回合輪換的 IPC 憑證（tmux：0600 token 檔；headless：每行程環境變數；對聊天室動作的指令只在回合中與寬限期有效；`/close`、`/restart` 作廢；`ipc.sessionSecret` 控制舊 secret）
-- ⬜ 每回合憑證：daemon 重啟後保留進行中回合的憑證；hook 也改用短期憑證後移除環境變數裡的長期 secret
+- ✅ 每回合憑證：daemon 重啟後保留進行中回合的憑證（只存雜湊與到期時間，0600；實測重啟後 `tgmux send` 成功）；hook 改用每次啟動輪換的行程憑證，新啟動的 CLI 環境變數不再帶長期 secret（`ipc.secretInEnv` 可回復舊行為）
 - ⬜ hub 速率限制、hub 端 TLS 直接支援、引用訊息（reply_to）存進紀錄
 
 ## 之後
 - ✅ 用量帳本（usage ledger，`~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`）、回覆結尾的 token 與上下文用量、`/usage`、`tgmux usage`、後台「用量」頁（Claude、Codex、ACP、agy、OpenCode 的 runner 都已回報 `usage`）
-- ⬜ Workflow；用量依 provider／定價歸屬、預算上限
+- ⬜ Workflow
+- ✅ 用量依自備價目表估算（`pricing`，帳本另存 `estCostUsd`，不內建價格）；每聊天／bot 每日預算，80% 提醒、100% 暫停新回合、管理者 `/budget override`
 - ✅ 原生串流 sendMessageDraft（私聊，`"streamMode": "draft"`，失敗自動退回編輯）
 - ✅ Rich Messages（Bot API 10.1 `sendRichMessage`／`sendRichMessageDraft`／`editMessageText` 的 `rich_message`）：`"streamMode": "rich"`，伺服器不支援或內容被拒時退回 HTML；只用假 Bot API 測過，尚未在真的 Telegram 上驗證顯示效果
 - ✅ 選用檔案沙箱（bwrap，`"sandbox": true`）：tmpfs 根目錄、私有家目錄、工作目錄與 CLI 狀態目錄可寫
-- ⬜ 沙箱：macOS（sandbox-exec）、網路限制、Codex 內建沙箱與 bwrap 巢狀時的相容性（未測 shell 指令）
+- ✅ 沙箱網路限制（`"sandbox": {"net": false}` → `--unshare-net`，預設不限制）；Codex 自己的沙箱在 bwrap 裡可巢狀運作（Linux 實測 `codex sandbox`）
+- 🚧 沙箱 macOS（sandbox-exec profile 已實作並測文字，未在真機上跑過）
+- ✅ Codex `collabAgentToolCall` 當成工具事件（`collab: …`），狀態列可計子 agent
 
 ## 自動化與多 bot（subagent automation）
 - ✅ 定時任務：`/schedule`、`tgmux schedule add|list|update|remove|pause|resume|run|done`；5 欄 cron（自寫解析器、依 `timezone`）、`every`、一次性（`30m`、ISO、`明天9:00`）、中文寫法；`--silent`、`--until-done`（`--deadline`、`--retry-every`）

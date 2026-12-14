@@ -13,15 +13,16 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 - 串流回覆：文字即時更新，超過 4096 字自動分段；回覆上方有狀態列（狀態、agent、經過時間、目前的工具），下面是可展開的工具時間軸（✓／✗）和思考片段，結尾顯示用量
 - 終端截圖：tmux 型 agent 可以 `/screenshot` 拿一張彩色終端截圖，或 `/display screenshot` 讓執行中持續更新同一張截圖（對齊 botmux 的截圖卡片）
 - 權限審批：Claude 要執行工具時，Telegram 會出現「允許／拒絕」按鈕（tmux 模式會轉發 TUI 上的選項）
-- 提問轉發：agent 問使用者問題（Claude AskUserQuestion、Codex request_user_input、Antigravity ask_question）時，Telegram 會出現選項按鈕，答案再交回 agent
+- 提問轉發：agent 問使用者問題（Claude AskUserQuestion、Codex request_user_input、Antigravity ask_question、OpenCode question）時，Telegram 會出現選項按鈕，答案再交回 agent；Claude 的權限確認變成「允許／一律允許／拒絕」按鈕
 - 用量：各 runner 每回合回報 token 用量（有的 CLI 也回報花費與 context 視窗）
-- 選用的檔案沙箱：單一 agent 設 `"sandbox": true` 就用 bubblewrap 隔離檔案系統（Linux）
+- 選用的檔案沙箱：單一 agent 設 `"sandbox": true` 就用 bubblewrap 隔離檔案系統（Linux），可選擇斷網；macOS 的 `sandbox-exec` 已實作但未實測
+- 定價與預算：自備價目表估算 CLI 沒回報的費用；每個聊天／bot 每日預算，80% 提醒、100% 暫停新回合（管理者 `/budget override`）
 - 「⏹ 停止」按鈕和 `/stop` 可以中斷目前回合，會話會保留
 - 圖片、檔案、語音：下載到本機後，把路徑交給 Claude
 - `tgmux send`：Claude 可以主動傳訊息或檔案回聊天室；`--dm caller` 私訊這個回合的發起人（或管理者）
 - 會話持久化：daemon 重啟後，stream 模式用 `--resume` 接續，tmux 模式直接接回還在跑的 tmux
 - 使用者白名單（`allowedUsers`）
-- 會話管理：`/sessions` 列出並恢復關閉的會話、`/resume`、`/retry`、`/rename`（同步 Claude／Codex 的會話名稱）、`/restart`、`/fork`（分叉到新話題，繼承上下文；來源忙碌時排隊）、`/forklist`
+- 會話管理：`/sessions` 列出並恢復關閉的會話、`/resume`、`/retry`、`/rename`（同步 Claude／Codex 的會話名稱；不帶名稱時讓 Claude 自己取名）、`/restart`、`/fork`（分叉到新話題，繼承上下文；來源忙碌時排隊）、`/forklist`
 - 管理者指令：`/admin users|pair|revoke|promote|demote|sessions|kill`，直接在 Telegram 管使用者和所有會話
 - 每回合輪換的 IPC 憑證：`tgmux send` 等指令只在回合進行中（和結束後的寬限期）能對聊天室動作
 - 用量帳本：每回合的 token 用量寫進 `~/.tgmux/usage/`，回覆結尾顯示輸入／輸出 token 與上下文用量，`/usage`、`tgmux usage`、後台「用量」頁可查
@@ -96,7 +97,9 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 | `groupContext` | `{"enabled": true, "maxMessages": 20, "maxChars": 4000}` | 群上下文共享：被叫到時，先補看上次發言後錯過的群組訊息（需要訊息紀錄開著） |
 | `workCalendar` | `~/.tgmux/work-calendar.json` | `--workdays` 用的假日清單檔，格式見「定時任務 → 工作日曆」 |
 | `dashboard` | `{"enabled": true, "host": "127.0.0.1", "port": 7895}` | 管理後台；另可設 `publicUrl`（反向代理後的網址）、`termLinkMinutes`（可寫終端連結有效分鐘數，預設 60） |
-| `ipc` | `{"turnGraceSeconds": 120, "sessionSecret": "grace"}` | 每回合 IPC 憑證：回合結束後憑證再有效幾秒；會話 secret 何時能對聊天室動作（`grace`：回合中與寬限期內、`always`：舊行為、`never`：只認每回合憑證）。見下方「安全」 |
+| `ipc` | `{"turnGraceSeconds": 120, "sessionSecret": "grace"}` | 每回合 IPC 憑證：回合結束後憑證再有效幾秒；會話 secret 何時能對聊天室動作（`grace`：回合中與寬限期內、`always`：舊行為、`never`：只認每回合憑證）；`secretInEnv: true` 讓 CLI 的環境變數裡繼續帶長期 secret（預設不帶）；`restartWindowMinutes`（預設 30）是 daemon 重啟後，重啟前進行中的回合憑證還能用多久，`0` 表示不保存。見下方「安全」 |
+| `pricing` | 無 | 價目表（行內物件或 JSON 檔路徑），CLI 沒回報費用時用來估算，見下方「定價與預算」 |
+| `budgets` | 無 | 每日預算：`{"chatDaily": {"usd": 5}, "botDaily": {"usd": 20, "tokens": 50000000}, "chats": {"<chatId>": {...}}, "bots": {"<bot 名稱>": {...}}, "warnAt": 0.8}` |
 
 要走 proxy 的話，設定 `HTTPS_PROXY`（或 `TGMUX_PROXY`）。
 
@@ -145,7 +148,7 @@ tgmux service uninstall
 | `/sessions` | 列出這個聊天（含所有話題）進行中和最近關閉的會話，已關閉的有「▶ 恢復」按鈕 |
 | `/resume [id]` | 恢復已關閉的會話：同一個 agent、目錄和 CLI 會話（tmux 型的會接回或用 resume 重新啟動）。不帶 id 時恢復這裡最近關閉的那個；這裡已經有會話時，不帶 id 的 `/resume` 會原樣交給 CLI。帶別的聊天的完整會話 id 時，會像 `/fork` 一樣複製一份到這裡 |
 | `/retry` | 重送這個會話的上一則訊息（10 秒冷卻；執行中要先 `/stop`） |
-| `/rename <名稱>` | 幫會話取名，顯示在 `/status`、`/sessions`、管理後台和 `tgmux list`。CLI 在跑時也同步它自己的會話名稱：Claude（tmux）送出 `/rename <名稱>`（回合進行中就等回合結束再送）、Codex 用 app-server 的 `thread/name/set`；其他 CLI 只改 tgmux 的名稱 |
+| `/rename <名稱>` | 幫會話取名，顯示在 `/status`、`/sessions`、管理後台和 `tgmux list`。CLI 在跑時也同步它自己的會話名稱：Claude（tmux）送出 `/rename <名稱>`（回合進行中就等回合結束再送）、Codex 用 app-server 的 `thread/name/set`；其他 CLI 只改 tgmux 的名稱。**不帶名稱**的 `/rename`（Claude tmux，閒置時）：把 `/rename` 原樣交給 Claude，Claude 依對話自己取名，tgmux 從 transcript 的 `custom-title` 讀回來存成會話名稱（對齊 botmux 的 bareRenamePassthrough）；其他 agent 只回用法 |
 | `/restart` | 重新啟動 CLI 行程，用 resume 接續原本的上下文 |
 | `/fork <任務>` | 分叉出新會話並把任務當第一則訊息。Claude 用 `--resume <id> --fork-session`、Codex 用 `thread/fork`，完整繼承上下文；其他 CLI 會附上原會話近期對話紀錄的摘要。Forum 超級群（bot 需有管理話題權限）和開了話題的私聊會建立新話題；其他聊天則由新會話取代目前會話（原會話可用 `/resume` 回去） |
 | `/forklist` | 列出從目前會話分叉出去的會話：狀態、繼承方式、話題連結（超級群） |
@@ -153,6 +156,7 @@ tgmux service uninstall
 | `/screenshot`（`/shot`） | 傳一張目前的終端截圖（tmux 型 agent） |
 | `/display screenshot\|hidden` | 這個會話的即時截圖開關（會保存）：開啟時，回合執行中會持續更新同一張截圖 |
 | `/usage` | 目前會話、這個聊天今天和近 7 天的 token 用量 |
+| `/budget` | 今日預算用了多少；管理者 `/budget override` 解除這個聊天今天的限制、`/budget clear` 恢復 |
 | `/schedule …` | 定時任務：`/schedule 每天9:00 內容` 新增（可加 `新話題`、`靜默`、`--workdays`、`--if '…'` 等選項），`/schedule list`、`/schedule runs <id>`、`/schedule update <id> --…`、`/schedule remove\|pause\|resume\|run <id>` 管理 |
 | `/bots` | 列出這個 daemon 的 bot 和它們在不在這個聊天室 |
 | `/g [名稱] [選項]`（`/group`） | 一個需求一個專屬空間（新話題或真群組），見下方「一個需求一個空間」 |
@@ -259,6 +263,9 @@ agent 提問時，聊天室會出現一則問題訊息，一次一題：
 | Claude（tmux） | tgmux 透過 `--settings` 加上 `PreToolUse` hook（只攔 `AskUserQuestion`），hook 等 Telegram 的答案，用 `updatedInput.answers` 交回；TUI 不會再畫選單 |
 | Claude（stream-json） | `can_use_tool` 控制請求，回 `allow` + `updatedInput.answers` |
 | Codex | app-server 的 `item/tool/requestUserInput` 請求，依題目 id 回答 |
+| Claude 權限確認（tmux） | 同一份 `--settings` 加上 `PermissionRequest` hook：Claude 要跳權限對話框時，Telegram 出現「✅ 允許／✅ 一律允許（這個會話）／❌ 拒絕」，結果用 hook 的 `decision` 交回（2.1.346 實測）。「一律允許」套用 Claude 自己提供的 `permission_suggestions`，但一律改成只在這個會話有效（`destination: "session"`），不寫進使用者或專案的設定檔；注意 Claude 的建議有時是「這個會話改成 acceptEdits 模式」。15 分鐘沒人按就拒絕。daemon 連不上或回合已結束時 hook 不輸出，Claude 照常顯示終端對話框，原本的 Notification＋畫面選項按鈕仍是後備。不想要的話 agent 設 `"options": {"permissionHook": false}` |
+| OpenCode（tmux） | tgmux 產生一個外掛 `~/.tgmux/run/opencode/tgmux-ask.js`，只透過這個 CLI 行程的 `OPENCODE_CONFIG_CONTENT` 載入（OpenCode 會和你的設定合併、外掛清單相加，不動 `~/.config/opencode`）。外掛收到 `question.asked` 就呼叫 `tgmux hook ask-opencode`，答案用 `/question/{id}/reply` 交回，「略過」用 `/reject`。外掛載入已用 `opencode debug config`（1.19.4）確認；**實際提問流程尚未用真模型跑通**（測試當下模型 API 失敗）。`"options": {"askPlugin": false}` 可關閉 |
+| Cursor、Kimi | 未支援。Cursor Agent 有 `preToolUse` hook 和 AskQuestion 工具，但本機的 `cursor-agent` 無法啟動（要求安裝 Cursor IDE），無法驗證；本機沒有 Kimi CLI |
 | Antigravity | agy 只讀全域的 `~/.gemini/config/hooks.json`（`--settings` 不接受 hooks），所以要手動執行一次 `tgmux agy-hook install`，它只新增一個名為 `"tgmux"` 的項目，其他項目不動；`tgmux agy-hook uninstall` 只移除這一項。hook 在 tgmux 會話以外不做任何事 |
 
 daemon 連不上時，hook 不輸出任何東西，CLI 會照常在終端自己問。
@@ -275,7 +282,10 @@ daemon 連不上時，hook 不輸出任何東西，CLI 會照常在終端自己�
 - 家目錄換成 `~/.tgmux/sandbox/home`（持久化的私有目錄），真正的家目錄裡只掛進：工作目錄（可寫）、這個 CLI 自己的狀態目錄（可寫，例如 `~/.claude`、`~/.codex`、`~/.gemini`）、PATH 上的工具與 node（唯讀）
 - `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.tgmux` 等一律不掛進去；工作目錄不能是家目錄本身
 - Claude 的 `~/.claude.json` 第一次會複製一份到私有家目錄，之後各自獨立
-- 只支援 Linux，需要 `bwrap` 和非特權 user namespace；不符合時開會話會直接報錯，`tgmux doctor` 也會檢查。網路不限制
+- 只支援 Linux，需要 `bwrap` 和非特權 user namespace；不符合時開會話會直接報錯，`tgmux doctor` 也會檢查
+- 網路預設不限制。`"sandbox": {"net": false}` 會加上 `--unshare-net`（只剩 loopback，DNS 也查不到）；tgmux 的 IPC 是 unix socket，不受影響。**多數 agent 要連網路才能呼叫模型 API，斷網就跑不起來**，只適合本機模型或不需要網路的工具，所以預設開著；啟動時 log 會警告
+- Codex 在 bwrap 裡：Codex 自己的沙箱（`workspace-write`）可以巢狀運作，已在 Linux 5.4 用 `codex sandbox`（0.163.0）實測：工作目錄可寫、私有家目錄被 Codex 擋成唯讀、seccomp 有啟用。巢狀需要主機允許非特權 user namespace 再巢狀一層；若你的主機不行，Codex 的指令會失敗，這時把該 agent 的 `"options": {"sandbox": "danger-full-access"}`，改由 bwrap 擋檔案系統
+- macOS：改用 `sandbox-exec` 和產生出來的 profile（家目錄裡只讀得到工作目錄、CLI 狀態目錄、PATH 工具；寫入只限工作目錄、狀態目錄、暫存目錄和 tgmux 的 run 目錄；`~/.ssh` 等和其他會話的憑證一律擋；`net: false` 擋對外 IP）。**只有 profile 文字有單元測試，沒在真的 Mac 上跑過**，`sandbox-exec` 也已被 Apple 標為 deprecated
 
 ```json
 { "agents": { "claude-box": { "driver": "claude-tmux", "command": ["claude"], "sandbox": true } } }
@@ -286,6 +296,12 @@ daemon 連不上時，hook 不輸出任何東西，CLI 會照常在終端自己�
 CLI 每回合回報的 token 用量（輸入、輸出、快取讀、快取寫，有的話還有費用和上下文用量）會寫進 `~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`（UTC 日期、只附加、權限 600），格式對齊 botmux 的 usage ledger：每行自帶 `recordId`、時間、會話／bot／聊天／話題、觸發的使用者 id、本回合增量和會話累計值；CLI 啟動時和第一次拿到 CLI 會話 id 時會寫一筆 `kind:"ownership"` 的零值標記。統計時依 `(bot, recordId)` 去重、排除標記，只加總增量欄位。
 
 只記錄 CLI 自己回報的數字，不從文字估算；不回報用量的 CLI 就不會有紀錄，回覆結尾也不顯示。
+
+### 定價與預算
+
+tgmux **不內建任何價格**。要估算 CLI 沒回報的費用，在 config 加上 `"pricing"`（行內物件，或 `"~/.tgmux/pricing.json"` 這種檔案路徑），格式見 [`docs/pricing.example.json`](docs/pricing.example.json)：單位是每 100 萬 token 的美元，`models` 依模型 id 比對（先完全相同，再用 `*` 萬用字元，越具體越優先），對不到再看 `agents`。範例檔裡的數字只是格式示意，**請自己到供應商的價目頁核對**。估出來的金額寫在帳本的 `estCostUsd`（附上對到的 `priceKey`），和 CLI 回報的 `costUsd` 分開；`tgmux usage` 會多一欄「估算 USD」。
+
+`"budgets"` 設每日上限（`usd` 和／或 `tokens`）：`chatDaily` 是每個聊天（含所有話題、各 bot 分開），`botDaily` 是整個 bot，`chats`／`bots` 可個別覆寫。花費＝CLI 回報的費用，沒有就用估算值；「今天」依 `timezone`。用到 `warnAt`（預設 80%）時聊天室收到一次提醒；到 100% 時目前回合會跑完，之後的新訊息（含定時任務）會被擋下並說明原因，隔天自動恢復，或由管理者在該聊天傳 `/budget override` 解除當天限制（記在記憶體，daemon 重啟就失效）。沒有回報用量也沒有價目表的 agent 不會被計入，預算擋不住它。
 
 ```bash
 tgmux usage                       # 近 7 天，依日期
@@ -602,9 +618,10 @@ bot 能在你的機器上執行指令，等於一個遠端 shell。`allowedUsers
 - **管理機敏資料**：`tgmux secret list`、`tgmux secret set bot-token`（從 stdin 讀取）、`tgmux secret rm <name>`。不提供印出明文的指令。
 - **主金鑰輪換**：`tgmux secret rekey` 用新金鑰重新加密全部機敏資料。過程中先備份（`secrets.json.rekey-backup`、`secrets.key.rekey-backup`，權限 600），寫入並驗證成功後才刪掉備份；中途失敗會還原，中途斷電時下次讀取會自動用備份裡的舊金鑰，再跑一次 `rekey` 就完成。用 `TGMUX_MASTER_KEY` 的話，先把新值放進 `TGMUX_NEW_MASTER_KEY` 再執行，成功後把 `TGMUX_MASTER_KEY` 換成新值。完成後 `tgmux restart`。
 - **系統 keychain**：`tgmux secret backend keychain` 把主金鑰搬進系統 keychain（Linux 用 libsecret 的 `secret-tool`，macOS 用 `security`），並刪掉 `secrets.key`；`tgmux secret backend file` 搬回檔案；`tgmux secret backend` 查看目前位置。keychain 通常要有已解鎖的桌面工作階段（D-Bus），無頭主機或 systemd 服務可能讀不到。macOS 的部分還沒在真機上測過。
+- **不再把長期 secret 放進 CLI 環境**：新啟動的 CLI 環境變數裡沒有 `TGMUX_SECRET`。tmux 型 agent 的 hook 和回合外的唯讀指令（`tgmux history`、`bots`）改用 `~/.tgmux/run/turn/<會話>/session` 裡的行程憑證（每次啟動／重新接上都換一組，`/close`、`/restart` 作廢）；headless 用 `TGMUX_TURN_TOKEN`。行程憑證任何時候都能讀，但對聊天室的動作一樣只在回合內與寬限期有效。daemon 只保存這些憑證的 SHA-256 雜湊和到期時間（`~/.tgmux/run/turn/state.json`，權限 600，沙箱裡看不到），所以 daemon 重啟時進行中的回合還能 `tgmux send`（最多 `ipc.restartWindowMinutes`）。**相容性**：升級前就在跑的 tmux 會話環境裡還有舊 secret，照舊可用（依 `ipc.sessionSecret`）；`/restart` 之後就換成新做法。需要舊行為（例如自己的腳本讀 `TGMUX_SECRET`）就設 `ipc.secretInEnv: true`
 - **每回合 IPC 憑證**：每個回合開始時 daemon 產生新的短期憑證。tmux 型 agent 從 `~/.tgmux/run/turn/<會話>/token`（權限 600，沙箱裡只看得到自己的）讀取，headless agent 從環境變數 `TGMUX_TURN_TOKEN` 取得（每個行程一組）。`tgmux send`、`schedule`、`handoff` 和提問轉發只在回合進行中與結束後的寬限期（預設 120 秒）有效；`/close`、`/restart` 立即作廢。舊會話的 secret 在回合期間仍可用（`ipc.sessionSecret`），設成 `never` 就只認每回合憑證。背景程式在回合結束後想發訊息會被拒絕並記進稽核日誌。
 - **稽核日誌**：`~/.tgmux/audit/YYYY-MM.jsonl`，記錄被拒絕的使用者、IPC 驗證失敗、會話建立／關閉、機敏資料寫入、歷史讀取、hub 驗證失敗等事件，token 類欄位會自動遮蔽。
-- 子行程拿不到 bot token；`tgmux send`、`tgmux history` 都要帶會話自己的 secret，只能存取自己的聊天室。
+- 子行程拿不到 bot token；`tgmux send`、`tgmux history` 都要帶會話自己的憑證，只能存取自己的聊天室。
 - **`/g` 真群組模式**：選用，會用你自己的 Telegram 帳號建群，session 等同帳號完整權限，只加密存在本機；有 Telegram 頻率限制與帳號風險，見上方「真群組模式」和 SECURITY.md。
 - **主動私訊**：`tgmux send --dm caller '內容'`（或 `--dm <userId>`）只能私訊這個回合的發起人或管理者。對方從沒私訊過 bot 時 Telegram 會拒絕（403），指令會回報「請對方先對 bot 傳 /start」，不會改發到群組。
 
