@@ -484,17 +484,40 @@ test('Manager: budgets warn, pause new turns at 100%, admin /budget override lif
   await assert.rejects(m.onMessage({ target: T, text: 'cron', auto: {} }), /budget exceeded/);
 });
 
-test('Codex collabAgentToolCall items become collab tool events with a result', async () => {
+test('Codex collabAgentToolCall: a spawned agent is a running subtask until it finishes; other collab tools are plain tools', async () => {
   const { CodexAppRunner, collabDesc } = await import('../src/runners/codex.ts');
+  const { isSubtask } = await import('../src/status.ts');
   const tools: [string, string | undefined][] = [];
   const results: [string | undefined, boolean][] = [];
-  const ev: any = { tool: (s: string, id?: string) => tools.push([s, id]), toolResult: (id: string | undefined, ok: boolean) => results.push([id, ok]), textBreak() {}, text() {} };
+  const bg: number[] = [];
+  const turns: any[] = [];
+  const ev: any = { tool: (s: string, id?: string) => tools.push([s, id]), toolResult: (id: string | undefined, ok: boolean) => results.push([id, ok]), textBreak() {}, text() {}, background: (n: number) => bg.push(n), turnEnd: (i: any) => turns.push(i), usage() {} };
   const r: any = new CodexAppRunner({ command: ['codex'], cwd: home, permissionMode: 'default', extraArgs: [], agentOptions: {}, systemPrompt: '', env: {} } as any, ev);
-  r.onNotify('item/started', { item: { type: 'collabAgentToolCall', id: 'c1', tool: 'spawnAgent', prompt: 'review\nthe diff', status: 'inProgress' } });
-  r.onNotify('item/completed', { item: { type: 'collabAgentToolCall', id: 'c1', tool: 'spawnAgent', status: 'completed' } });
-  r.onNotify('item/started', { item: { type: 'collabAgentToolCall', id: 'c2' } });
-  r.onNotify('item/completed', { item: { type: 'collabAgentToolCall', id: 'c2', status: 'failed' } });
-  assert.deepEqual(tools, [['collab: spawnAgent review the diff', 'c1'], ['collab: agent', 'c2']]);
+  r.threadId = 'main';
+  // Spawn without a known child thread: ends with its tool call.
+  r.onNotify('item/started', { threadId: 'main', item: { type: 'collabAgentToolCall', id: 'c1', tool: 'spawnAgent', prompt: 'review\nthe diff', status: 'inProgress', receiverThreadIds: [] } });
+  r.onNotify('item/completed', { threadId: 'main', item: { type: 'collabAgentToolCall', id: 'c1', tool: 'spawnAgent', status: 'completed', receiverThreadIds: [] } });
+  // Other collab tools are not subtasks.
+  r.onNotify('item/started', { threadId: 'main', item: { type: 'collabAgentToolCall', id: 'c2', tool: 'wait' } });
+  r.onNotify('item/completed', { threadId: 'main', item: { type: 'collabAgentToolCall', id: 'c2', tool: 'wait', status: 'failed' } });
+  assert.deepEqual(tools, [['collab: spawnAgent review the diff', 'c1'], ['🔧 agents.wait', 'c2']]);
+  assert.ok(isSubtask(tools[0][0]) && !isSubtask(tools[1][0]));
   assert.deepEqual(results, [['c1', true], ['c2', false]]);
   assert.equal(collabDesc({ tool: 'wait' }), 'wait');
+
+  // Spawn with a child thread: the subtask stays open while the child runs, also after the main turn.
+  r.onNotify('turn/started', { threadId: 'main', turn: { id: 't1' } });
+  r.onNotify('item/started', { threadId: 'main', item: { type: 'collabAgentToolCall', id: 'c3', tool: 'spawnAgent', prompt: 'tests', receiverThreadIds: ['kid'], agentsStates: {} } });
+  r.onNotify('item/completed', { threadId: 'main', item: { type: 'collabAgentToolCall', id: 'c3', tool: 'spawnAgent', status: 'completed', receiverThreadIds: ['kid'], agentsStates: { kid: { status: 'running', message: null } } } });
+  assert.equal(results.some(([id]) => id === 'c3'), false, 'spawn stays open while its agent runs');
+  assert.equal(r.runningAgents, 1);
+  r.onNotify('turn/completed', { threadId: 'main', turn: { id: 't1', status: 'completed' } });
+  assert.equal(turns.length, 1);
+  assert.equal(bg[bg.length - 1], 1, 'background reported after the main turn');
+  // The child's own notifications finish it.
+  r.onNotify('item/agentMessage/delta', { threadId: 'kid', delta: 'not ours' });
+  r.onNotify('turn/completed', { threadId: 'kid', turn: { id: 'k1', status: 'completed' } });
+  assert.deepEqual(results[results.length - 1], ['c3', true]);
+  assert.equal(r.runningAgents, 0);
+  assert.equal(bg[bg.length - 1], 0);
 });

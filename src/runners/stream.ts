@@ -6,6 +6,7 @@ import { claudeAnswerMap, claudeAskFromInput } from './ask.js';
 import { sandboxArgv } from './sandbox.js';
 import { summarizeTool, type AskRequest, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
 import { ClaudeStreamUsage } from './usage.js';
+import { ClaudeBackground } from './background.js';
 import { STOP_GRACE_MS, stopChild } from './child.js';
 import { t } from '../i18n/index.js';
 
@@ -23,6 +24,8 @@ export class StreamRunner implements Runner {
   private pendingInputs = new Map<string, unknown>();
   private pendingAsks = new Map<string, { requestId: string; input: any; req: AskRequest }>();
   private usage = new ClaudeStreamUsage();
+  /** Background agents / shells still running (status card after the main turn). */
+  private bg = new ClaudeBackground();
 
   constructor(private o: RunnerOptions, private ev: RunnerEvents) {}
 
@@ -71,6 +74,7 @@ export class StreamRunner implements Runner {
     if (process.env.TGMUX_DEBUG) console.error('[claude]', line.slice(0, 300));
     // Skip subagent traffic; only the top-level conversation goes to chat.
     if (e.parent_tool_use_id) return;
+    if (this.bg.observe(e)) this.ev.background?.(this.bg.count);
     switch (e.type) {
       case 'system':
         if (e.subtype === 'init' && e.session_id) this.ev.init(e.session_id);
@@ -126,6 +130,7 @@ export class StreamRunner implements Runner {
           error: e.is_error || e.subtype !== 'success' ? String(e.result || e.subtype || 'error').slice(0, 300) : undefined,
           costUsd: typeof e.total_cost_usd === 'number' ? e.total_cost_usd : undefined,
         });
+        if (this.bg.count) this.ev.background?.(this.bg.count);
         break;
       }
     }

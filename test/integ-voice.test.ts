@@ -224,7 +224,7 @@ test('AdoptRunner: send-keys line by line, idle by quiet screen, stop never touc
   await r.start();
   await r.send('line1\nline2');
   const keys = calls.filter((c) => c[0] === 'send-keys').map((c) => c.slice(3).join(' '));
-  assert.deepEqual(keys, ['-l line1', 'M-Enter', '-l line2', 'Enter']);
+  assert.deepEqual(keys, ['-l -- line1', 'M-Enter', '-l -- line2', 'Enter']);
   for (let i = 0; i < 100 && !ended; i++) await tick(10);
   assert.deepEqual(ended, { ok: true });
   assert.match(got.join('\n'), /answer 42/);

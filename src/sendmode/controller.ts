@@ -141,6 +141,8 @@ export class SendModeController {
   private lastFinal = new Map<string, { target: Target; id: number; html: string; keep?: Button[][] }>();
   private buttonSets = new Map<string, ButtonSet>();
   private progressN = 0;
+  /** ---- runners: observe mode, sessions whose running turn already sent a `final` via `tgmux send`. */
+  private observeFinals = new Set<string>();
 
   constructor(
     readonly mode: ReplyMode,
@@ -191,7 +193,10 @@ export class SendModeController {
 
   /** A Telegram (or automated) message starts a turn, or joins the running one. */
   beginTurn(live: SendLive, m: InboundInfo, joining: boolean): void {
-    if (!this.send) return;
+    if (!this.send) {
+      if (!joining) this.observeFinals.delete(live.rec.id);
+      return;
+    }
     const slash = /^\/[\w:-]+(\s|$)/.test(m.text.trim());
     const expectReply = !slash && !m.silent;
     const info = { sender: m.sender, replyTo: m.messageId, automated: m.automated };
@@ -307,8 +312,14 @@ export class SendModeController {
 
   /** Manager ended the turn (any reason): forget it. */
   onEndTurn(live: SendLive): void {
+    this.observeFinals.delete(live.rec.id);
     this.turns.get(live.rec.id)?.close();
     this.sentinelBase.delete(live.rec.id);
+  }
+
+  /** Observe mode: the running turn's final already went out through `tgmux send` (nothing else is forwarded). */
+  observeFinalSent(sessionId: string): boolean {
+    return !this.send && this.observeFinals.has(sessionId);
   }
 
   /** Final text of the turn that just ended (workflow output). */
@@ -418,6 +429,8 @@ export class SendModeController {
         open.toolResult(id, true);
       }
     }
+    // ---- runners: observe mode remembers a final sent during a running turn (botmux transcript delivery).
+    if (!this.send && kind === 'final' && req.dm === undefined && live.busy) this.observeFinals.add(rec.id);
     if (tok) this.buttonSets.set(tok, { sessionId: rec.id, target, labels, messageId: ids[ids.length - 1] ?? 0 });
     return {
       success: true,

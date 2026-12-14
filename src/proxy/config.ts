@@ -103,3 +103,22 @@ export function agentProtocols(opt: unknown, driver: string | undefined, profile
   if (profile === 'opencode') return ['anthropic', 'openai'];
   return ['anthropic', 'openai'];
 }
+
+/** The model proxy is on and this agent is pointed at it. */
+export function agentProxied(cfg: { modelProxy?: ModelProxyConfig; agents: Record<string, { driver?: string; options?: Record<string, unknown> }> }, agent: string): boolean {
+  const spec = cfg.agents[agent];
+  if (!spec || !cfg.modelProxy || cfg.modelProxy.enabled === false || cfg.modelProxy.accounting === 'off') return false;
+  return !!agentProtocols(spec.options?.modelProxy, spec.driver, spec.options?.profile as string | undefined)?.length;
+}
+
+/**
+ * Agents with no usage source: in replyMode "send" the tmux TUIs (Claude tmux, agy, OpenCode, other
+ * TUIs) read nothing of the CLI's own files, so usage comes only from the model proxy. Codex tmux
+ * (app-server protocol) and the headless drivers report it themselves.
+ */
+export function agentsWithoutUsage(cfg: { replyMode?: string; modelProxy?: ModelProxyConfig; agents: Record<string, { driver?: string; options?: Record<string, unknown> }> }): string[] {
+  if (cfg.replyMode === 'observe') return [];
+  return Object.entries(cfg.agents)
+    .filter(([name, s]) => (s.driver === 'claude-tmux' || s.driver === 'tui') && !agentProxied(cfg, name))
+    .map(([name]) => name);
+}

@@ -42,6 +42,17 @@ abstract class CodexBase implements Runner {
   private asks = new Map<string, { ask: CodexAsk; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private usage = new CodexUsage();
   protected closed = false;
+  /**
+   * Turn ends come from the screen (send mode, CodexSendRunner): protocol turn/completed only
+   * updates state; usage waits for flushUsage().
+   */
+  protected screenTurns = false;
+  /** Collab agents spawned by this thread: child thread id -> last known status. */
+  private agents = new Map<string, string>();
+  /** Child thread id -> the spawnAgent tool item still shown as running on the card. */
+  private spawnItems = new Map<string, string>();
+  private lastBackground = 0;
+  private replaying = false;
 
   constructor(protected o: RunnerOptions, protected ev: RunnerEvents) {}
 
@@ -49,6 +60,10 @@ abstract class CodexBase implements Runner {
   protected abstract connect(): Promise<RpcTransport>;
   /** Called once the thread id is known. */
   protected async afterThread(): Promise<void> {}
+  /** A protocol turn completed (tmux: the thread now has a rollout, so a `--remote` TUI can resume it). */
+  protected onTurnCompleted(): void {}
+  /** The thread was resumed or forked (it has a rollout), as opposed to started fresh. */
+  protected persisted = false;
   abstract stop(): Promise<void>;
   abstract alive(): boolean;
   protected abstract kill(): void;
@@ -74,6 +89,7 @@ abstract class CodexBase implements Runner {
     if (this.o.resumeId) {
       try {
         res = await this.rpc.call('thread/resume', { threadId: this.o.resumeId, ...common });
+        this.persisted = true;
       } catch (e: any) {
         warn(`codex: resume ${this.o.resumeId} failed (${e.message}); starting a new thread`);
       }
@@ -81,6 +97,7 @@ abstract class CodexBase implements Runner {
     if (!res && this.o.forkFrom) {
       try {
         res = await this.rpc.call('thread/fork', { threadId: this.o.forkFrom, ...common });
+        this.persisted = true;
       } catch (e: any) {
         warn(`codex: fork ${this.o.forkFrom} failed (${e.message}); starting a new thread`);
       }
@@ -89,6 +106,149 @@ abstract class CodexBase implements Runner {
     this.threadId = res.thread.id;
     this.ev.init(this.threadId!);
     await this.afterThread();
+    if (this.o.resumeTurnAt && !this.screenTurns) await this.recoverTurn(res.thread, this.o.resumeTurnAt);
+  }
+
+  /**
+   * Daemon restart in the middle of a turn: the app-server kept running (tmux). Replay the items of
+   * the turn(s) that started since `since` from the thread, then either keep the turn open (still in
+   * progress: later notifications continue it) or end it as the thread recorded.
+   */
+  private async recoverTurn(thread: any, since: number): Promise<void> {
+    let turns: any[] = Array.isArray(thread?.turns) ? thread.turns : [];
+    if (!turns.length) {
+      const r: any = await this.rpc!.call('thread/read', { threadId: this.threadId, includeTurns: true }).catch(() => undefined);
+      if (Array.isArray(r?.thread?.turns)) turns = r.thread.turns;
+    }
+    const mine = turns.filter((tu) => typeof tu?.startedAt !== 'number' || tu.startedAt * 1000 >= since - 10_000);
+    const last = mine[mine.length - 1];
+    for (const tu of mine) {
+      for (const it of Array.isArray(tu.items) ? tu.items : []) this.replayItem(it);
+    }
+    const active = thread?.status?.type === 'active';
+    if (last?.status === 'inProgress' || (!last && active)) {
+      log(`codex: turn in flight after restart (${last?.id ?? 'unknown id'}); following it`);
+      this.inTurn = true;
+      this.turnId = last?.id;
+      return;
+    }
+    const ok = !last || last.status === 'completed';
+    log(`codex: the turn in flight at restart ended while tgmux was down (${last?.status ?? 'not found'})`);
+    // After start() resolves, so the manager has the runner when the turn ends.
+    setTimeout(() => this.ev.turnEnd({ ok, error: ok ? undefined : last?.error?.message || last?.status }), 0);
+  }
+
+  /** One completed thread item as runner events (restart replay). */
+  private replayItem(it: any): void {
+    if (!it || typeof it !== 'object') return;
+    if (it.type === 'agentMessage' && typeof it.text === 'string' && it.text) {
+      this.ev.textBreak();
+      this.ev.text(it.text);
+      return;
+    }
+    // Collab agents of a replayed turn are not tracked: their later state is unknown.
+    this.replaying = true;
+    try {
+      this.itemStarted(it);
+      if (it.status && it.status !== 'inProgress') this.itemCompleted(it);
+    } finally {
+      this.replaying = false;
+    }
+  }
+
+  /** Usage of the turn so far (screen-ended turns). */
+  flushUsage(): void {
+    const u = this.usage.flush();
+    if (u) this.ev.usage?.(u);
+  }
+
+  /** The app-server reports a turn in progress on this thread. */
+  get protocolBusy(): boolean {
+    return this.inTurn;
+  }
+
+  /** Collab agents still running (pendingInit / running). */
+  get runningAgents(): number {
+    let n = 0;
+    for (const st of this.agents.values()) if (st === 'pendingInit' || st === 'running') n++;
+    return n;
+  }
+
+  /** Report the running collab agents when the count changed (the card shows them after the main turn). */
+  protected reportBackground(force = false): void {
+    const n = this.runningAgents;
+    if (!force && n === this.lastBackground) return;
+    this.lastBackground = n;
+    this.ev.background?.(n);
+  }
+
+  private setAgent(threadId: string, status: string): void {
+    if (!threadId || !status) return;
+    this.agents.set(threadId, status);
+    if (status !== 'pendingInit' && status !== 'running') {
+      const item = this.spawnItems.get(threadId);
+      if (item) {
+        this.spawnItems.delete(threadId);
+        this.ev.toolResult?.(item, status === 'completed' || status === 'shutdown');
+      }
+    }
+    this.reportBackground();
+  }
+
+  /** Notifications of a collab child thread (its own turns / status). */
+  private onChild(method: string, p: any): void {
+    const id = p.threadId as string;
+    if (method === 'turn/started') this.setAgent(id, 'running');
+    else if (method === 'turn/completed') this.setAgent(id, p.turn?.status === 'failed' ? 'errored' : 'completed');
+    else if (method === 'thread/status/changed') {
+      const ty = p.status?.type;
+      if (ty === 'active') this.setAgent(id, 'running');
+      else if (ty === 'idle') this.setAgent(id, 'completed');
+      else if (ty === 'systemError') this.setAgent(id, 'errored');
+      else if (ty === 'notLoaded') this.setAgent(id, 'shutdown');
+    } else if (method === 'thread/closed') this.setAgent(id, 'shutdown');
+  }
+
+  private itemStarted(it: any): void {
+    if (it.type === 'agentMessage') this.ev.textBreak();
+    else if (it.type === 'commandExecution') this.ev.tool(`🔧 shell: ${shellCmd(it.command)}`, it.id);
+    else if (it.type === 'fileChange') {
+      const files = (it.changes || []).map((c: any) => c.path).filter(Boolean);
+      this.ev.tool(`🔧 edit: ${files.join(', ').slice(0, 160) || 'files'}`, it.id);
+    } else if (it.type === 'mcpToolCall') this.ev.tool(`🔧 ${it.server ?? 'mcp'}.${it.tool ?? ''}`, it.id);
+    else if (it.type === 'webSearch') this.ev.tool(`🔧 web search: ${it.query ?? ''}`, it.id);
+    else if (it.type === 'collabAgentToolCall') {
+      // A spawned agent is a subtask (the status header counts "collab…" tools still open) until
+      // the agent itself finishes; the other collab tools (wait, sendInput, closeAgent…) are plain tools.
+      if (isSpawn(it)) {
+        this.ev.tool(`collab: ${collabDesc(it)}`, it.id);
+        this.trackSpawn(it);
+      } else this.ev.tool(`🔧 agents.${collabDesc(it)}`, it.id);
+    }
+  }
+
+  private trackSpawn(it: any): void {
+    if (this.replaying) return;
+    for (const tid of Array.isArray(it.receiverThreadIds) ? it.receiverThreadIds : []) {
+      if (typeof tid !== 'string' || this.spawnItems.has(tid) || this.agents.has(tid)) continue;
+      this.spawnItems.set(tid, it.id);
+      this.setAgent(tid, it.agentsStates?.[tid]?.status ?? 'running');
+    }
+  }
+
+  private itemCompleted(it: any): void {
+    if (!it.id || !['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'collabAgentToolCall'].includes(it.type)) return;
+    const failed = it.status === 'failed' || it.status === 'declined' || (typeof it.exitCode === 'number' && it.exitCode !== 0);
+    if (it.type === 'collabAgentToolCall') {
+      if (isSpawn(it)) this.trackSpawn(it);
+      for (const [tid, st] of Object.entries(it.agentsStates ?? {})) {
+        const status = (st as any)?.status;
+        if (typeof status === 'string' && !this.replaying && (this.agents.has(tid) || isSpawn(it))) this.setAgent(tid, status);
+      }
+      // A spawn stays open while its agent runs; a failed spawn, or one whose agent is unknown, ends here.
+      if (isSpawn(it) && !failed && [...this.spawnItems.values()].includes(it.id)) return;
+    }
+    this.ev.toolResult?.(it.id, !failed);
   }
 
   private onClosed(): void {
@@ -96,38 +256,26 @@ abstract class CodexBase implements Runner {
     this.closed = true;
     if (this.inTurn) {
       this.inTurn = false;
-      this.ev.turnEnd({ ok: false, error: 'codex connection closed' });
+      if (!this.screenTurns) this.ev.turnEnd({ ok: false, error: 'codex connection closed' });
     }
     this.ev.exit(null, 'codex app-server connection closed');
   }
 
   private onNotify(method: string, p: any): void {
-    if (p?.threadId && this.threadId && p.threadId !== this.threadId) return;
+    if (p?.threadId && this.threadId && p.threadId !== this.threadId) {
+      if (this.agents.has(p.threadId)) this.onChild(method, p);
+      return;
+    }
     switch (method) {
       case 'item/agentMessage/delta':
         this.ev.text(p.delta ?? '');
         break;
-      case 'item/started': {
-        const it = p.item || {};
-        if (it.type === 'agentMessage') this.ev.textBreak();
-        else if (it.type === 'commandExecution') this.ev.tool(`🔧 shell: ${shellCmd(it.command)}`, it.id);
-        else if (it.type === 'fileChange') {
-          const files = (it.changes || []).map((c: any) => c.path).filter(Boolean);
-          this.ev.tool(`🔧 edit: ${files.join(', ').slice(0, 160) || 'files'}`, it.id);
-        } else if (it.type === 'mcpToolCall') this.ev.tool(`🔧 ${it.server ?? 'mcp'}.${it.tool ?? ''}`, it.id);
-        else if (it.type === 'webSearch') this.ev.tool(`🔧 web search: ${it.query ?? ''}`, it.id);
-        // Collab (sub-agent) calls: the status header counts tools named "collab…".
-        else if (it.type === 'collabAgentToolCall') this.ev.tool(`collab: ${collabDesc(it)}`, it.id);
+      case 'item/started':
+        this.itemStarted(p.item || {});
         break;
-      }
-      case 'item/completed': {
-        const it = p.item || {};
-        if (it.id && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'collabAgentToolCall'].includes(it.type)) {
-          const failed = it.status === 'failed' || it.status === 'declined' || (typeof it.exitCode === 'number' && it.exitCode !== 0);
-          this.ev.toolResult?.(it.id, !failed);
-        }
+      case 'item/completed':
+        this.itemCompleted(p.item || {});
         break;
-      }
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
         if (p.delta) this.ev.thinking?.(p.delta);
@@ -141,12 +289,16 @@ abstract class CodexBase implements Runner {
         break;
       case 'turn/completed': {
         const t = p.turn || {};
-        const u = this.usage.flush();
-        if (u) this.ev.usage?.(u);
         this.inTurn = false;
         this.turnId = undefined;
+        this.onTurnCompleted();
+        // Send mode: the screen decides when the turn is over (and flushes usage then).
+        if (this.screenTurns) break;
+        const u = this.usage.flush();
+        if (u) this.ev.usage?.(u);
         const ok = t.status === 'completed';
         this.ev.turnEnd({ ok, error: ok ? undefined : t.error?.message || t.status });
+        if (this.runningAgents) this.reportBackground(true);
         this.drain();
         break;
       }
@@ -291,8 +443,21 @@ export class CodexAppRunner extends CodexBase {
 export class CodexTmuxRunner extends CodexBase {
   readonly persistent = true;
 
-  constructor(o: RunnerOptions & { sessionName: string }, ev: RunnerEvents) {
+  /**
+   * `screenTurns`: send mode (src/sendmode/runners.ts CodexSendRunner) types into the TUI and ends
+   * turns from the screen; `tuiFlags`: extra flags for the `codex resume --remote` window.
+   */
+  constructor(o: RunnerOptions & { sessionName: string }, ev: RunnerEvents, x: { screenTurns?: boolean; tuiFlags?: string[] } = {}) {
     super(o, ev);
+    this.screenTurns = !!x.screenTurns;
+    this.tuiFlags = x.tuiFlags ?? [];
+  }
+
+  private readonly tuiFlags: string[];
+
+  /** Send mode: turns end on the screen from now on (the TUI window is watched). */
+  useScreenTurns(on: boolean): void {
+    this.screenTurns = on;
   }
 
   private get name(): string {
@@ -331,11 +496,36 @@ export class CodexTmuxRunner extends CodexBase {
     }
   }
 
+  /**
+   * The `codex resume --remote` window. A fresh thread has no rollout until its first turn completes
+   * and the TUI cannot resume it before (codex 0.163: "no rollout found"), so it opens then.
+   */
   protected async afterThread(): Promise<void> {
+    if (this.persisted) await this.openTui();
+  }
+
+  protected onTurnCompleted(): void {
+    if (!this.tuiOpen) void this.openTui().catch((e) => warn('codex tui window', e?.message));
+  }
+
+  private tuiOpen = false;
+  /** Called once the `tui` window exists (CodexSendRunner attaches its screen watcher). */
+  onTui?: () => void;
+
+  get hasTui(): boolean {
+    return this.tuiOpen;
+  }
+
+  private async openTui(): Promise<void> {
+    if (this.tuiOpen || this.closed) return;
     const windows = await tmux(['list-windows', '-t', `=${this.name}`, '-F', '#{window_name}']).catch(() => '');
-    if (windows.split('\n').includes('tui')) return;
-    await tmux(['new-window', '-t', `=${this.name}:`, '-n', 'tui', '-c', this.o.cwd, ...tmuxEnvFlags(this.o.env), '--',
-      ...sandboxArgv([...this.o.command, 'resume', '--remote', `unix://${this.sock}`, this.threadId!], { ...this.o, tty: true, runRw: [this.sockDir] })]);
+    if (!windows.split('\n').includes('tui')) {
+      await tmux(['new-window', '-t', `=${this.name}:`, '-n', 'tui', '-c', this.o.cwd, ...tmuxEnvFlags(this.o.env), '--',
+        // No startup update dialog: nobody may be at the pane to answer it (botmux does the same).
+        ...sandboxArgv([...this.o.command, '-c', 'check_for_update_on_startup=false', 'resume', ...this.tuiFlags, '--remote', `unix://${this.sock}`, this.threadId!], { ...this.o, tty: true, runRw: [this.sockDir] })]);
+    }
+    this.tuiOpen = true;
+    this.onTui?.();
   }
 
   protected kill(): void {
@@ -366,6 +556,10 @@ function openWs(sock: string): Promise<WebSocket> {
     ws.once('open', () => resolve(ws));
     ws.once('error', reject);
   });
+}
+
+function isSpawn(it: any): boolean {
+  return it?.tool === 'spawnAgent' || it?.tool === 'spawn_agent';
 }
 
 /** One-line description of a Codex collabAgentToolCall item: its tool and a prompt snippet. */
