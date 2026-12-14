@@ -163,3 +163,47 @@ test('reply stream rich mode in private chats streams via sendRichMessageDraft',
   await r.finish('done');
   assert.match(tx.last().html, /partial \\\$5/);
 });
+
+test('telegram transport: rich sends use sendRichMessage / editMessageText rich_message; 404 marks rich unsupported', async () => {
+  const http = await import('node:http');
+  const { Bot } = await import('grammy');
+  const { TelegramTransport } = await import('../src/tg.ts');
+  const calls: { method: string; body: any }[] = [];
+  let richKnown = true;
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const method = /\/bot[^/]+\/(\w+)/.exec(req.url || '')![1];
+      const json = body ? JSON.parse(body) : {};
+      calls.push({ method, body: json });
+      if (!richKnown && /Rich/.test(method)) return res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: false, error_code: 404, description: 'Not Found' }));
+      const result = method === 'sendRichMessage' || method === 'sendMessage' ? { message_id: 9, date: 0, chat: { id: 5, type: 'private' } } : true;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  try {
+    const bot = new Bot('1:A', { client: { apiRoot: `http://127.0.0.1:${(server.address() as any).port}` } });
+    const tx = new TelegramTransport(bot);
+    richState.unsupported = false;
+    assert.equal(await tx.send({ chatId: 5, threadId: 3 }, '# hi', { rich: true, buttons: [[{ text: 'b', data: 'd' }]] }), 9);
+    assert.equal(calls[0].method, 'sendRichMessage');
+    assert.deepEqual(calls[0].body.rich_message, { markdown: '# hi' });
+    assert.equal(calls[0].body.message_thread_id, 3);
+    assert.ok(calls[0].body.reply_markup.inline_keyboard);
+    await tx.edit({ chatId: 5 }, 9, '# hi 2', { rich: true });
+    assert.equal(calls[1].method, 'editMessageText');
+    assert.deepEqual(calls[1].body.rich_message, { markdown: '# hi 2' });
+    assert.equal(calls[1].body.text, undefined);
+    await tx.richDraft({ chatId: 5 }, 7, 'part');
+    assert.equal(calls[2].method, 'sendRichMessageDraft');
+    richKnown = false;
+    await assert.rejects(tx.send({ chatId: 5 }, 'x', { rich: true }));
+    assert.equal(richState.unsupported, true);
+  } finally {
+    richState.unsupported = false;
+    server.closeAllConnections();
+    server.close();
+  }
+});

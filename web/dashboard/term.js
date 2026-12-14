@@ -111,7 +111,8 @@
       for (let i = 0; i < d.shift && rows.length; i++) rows[0].remove();
     }
     const dirty = new Set();
-    if (cursor) dirty.add(cursor.y);
+    // The old cursor row (it moved up with the shift).
+    if (cursor) dirty.add(cursor.y - (d.shift || 0));
     while (lines.length > d.n) {
       lines.pop();
       rows[rows.length - 1].remove();

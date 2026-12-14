@@ -88,7 +88,7 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 | `editIntervalMs` | `1500` | 串流訊息兩次編輯之間的最短間隔 |
 | `agents` | 內建清單 | 自訂或覆寫 agent：`{"id": {"driver": "tui", "command": ["opencode"], "options": {...}, "sandbox": false}}`，見下方「支援的 CLI」 |
 | `showUsageInFooter` | `true` | CLI 有回報用量時，在回覆結尾顯示輸入／輸出 token 和上下文用量 |
-| `streamMode` | `edit` | 私聊的串流方式：`edit` 反覆編輯回覆訊息；`draft` 用 Bot API 9.3 的 `sendMessageDraft` 串流文字（打字動畫），回合結束再送出完整訊息。群組一律用 `edit`；伺服器不支援時自動改回 `edit` |
+| `streamMode` | `edit` | 串流方式：`edit` 反覆編輯回覆訊息；`draft` 在私聊用 Bot API 9.3 的 `sendMessageDraft` 串流文字（打字動畫），回合結束再送出完整訊息（群組仍用 `edit`）；`rich` 用 Bot API 10.1 的 Rich Messages（`sendRichMessage`，私聊另外用 `sendRichMessageDraft` 串流），一則最多約 3 萬字、表格和標題原生顯示，見下方「Rich Messages」。伺服器不支援時自動改回 `edit` |
 | `screenshot` | 自動偵測 | 終端截圖：`fonts`（`mono`、`cjk`、`emoji` 字型檔路徑）、`fontSize`（預設 14）、`scale`（預設 1.5）、`intervalMs`（即時截圖間隔，預設 10000），見下方「回覆狀態列與終端截圖」 |
 | `timezone` | 主機時區 | 定時任務用的 IANA 時區（例如 `Asia/Taipei`）；環境變數 `TGMUX_TIMEZONE` 優先 |
 | `bots` | 無（單一 bot） | 多個 bot，見下方「多 bot 協作」；`tgmux setup --add-bot` 引導新增 |
@@ -161,7 +161,10 @@ tgmux service uninstall
 
 ### 管理者指令（`/admin`）
 
-只有 `admins` 裡的使用者能用，其他人會被拒絕並記進稽核日誌。修改會用跟配對相同的原子寫入存回 `config.json`（保留其他欄位），並且立即生效，不用重啟。
+只有管理者能用，其他人會被拒絕並記進稽核日誌。修改會用跟配對相同的原子寫入存回 `config.json`（保留其他欄位），並且立即生效，不用重啟。
+
+- **依 bot 分開的管理者**：`bots[].admins` 有寫的 bot 只認自己的名單（沒寫就用全域 `admins`）。在這種 bot 上 `/admin promote|demote` 改的是它自己的名單，`/admin sessions|kill` 也只看得到它自己的會話；`/admin revoke` 一律從所有名單移除。
+- **指令選單依身分顯示**：所有人看到一般指令；管理者在和 bot 的私聊裡另外看到 `/admin`（Telegram 的 `BotCommandScope`，`scope: chat`）。promote／demote／revoke 和第一位配對後會立即更新。群組裡的選單不分身分（Telegram 只能依「群組管理員」分，和 tgmux 的管理者不同），在群組照樣可以直接打 `/admin`。
 
 | 指令 | 作用 |
 |---|---|
@@ -169,7 +172,7 @@ tgmux service uninstall
 | `/admin pair` | 產生一次性配對碼，一律私訊給你（在群組裡用也不會把碼發在群組）；你還沒私訊過 bot 時會請你先傳 `/start` |
 | `/admin revoke <userId>` | 從 `allowedUsers`、`admins` 和每個 bot 的名單移除；下一則訊息起就被拒絕。不能移除自己，也不能移除最後一位管理者 |
 | `/admin promote <userId>` / `demote <userId>` | 設為／取消管理者（對方要先在 `allowedUsers`；最後一位管理者不能取消） |
-| `/admin sessions` | 所有聊天、所有 bot 的進行中會話 |
+| `/admin sessions` | 所有聊天、所有 bot 的進行中會話（有自己管理者名單的 bot 只列自己的） |
 | `/admin kill <id>` | 關閉任一聊天的會話（id 前綴，要唯一） |
 
 ## 回覆狀態列與終端截圖
@@ -177,7 +180,7 @@ tgmux service uninstall
 每個回合的回覆分成狀態列和內容：
 
 ```
-✍️ 回覆中 · claude · 1m05s
+🔵 回覆中 · claude · 1m05s · 🧩 子任務 1 個執行中
 ┃ …另外 12 個工具
 ┃ ✓ Read: src/reply.ts
 ┃ ✗ Bash: npm test
@@ -189,18 +192,33 @@ tgmux service uninstall
 輸入 12k · 輸出 1.2k · 上下文 45k/200k (23%)
 ```
 
-- 狀態：🟡 思考中、🔧 執行工具、✍️ 回覆中、⏸ 等待你的回應（權限或提問）、✅ 完成、✗ 出錯、⏹ 已中斷。經過時間會自動更新（私聊每 5 秒、群組每 10 秒）。
-- 工具結果（✓／✗）來自 Claude（stream-json 與 tmux transcript）、Codex、ACP；畫面擷取型的 TUI 只有工具名稱。思考片段來自 Claude 的 thinking、Codex 的 reasoning 摘要、ACP 的 thought。`/cot off` 會隱藏工具時間軸和思考片段。
+- 狀態（顏色沿用 botmux 卡片標題的配色）：🔵 思考中／執行工具／回覆中、🟡 等待你的回應（權限或提問）、🟢 完成、🔴 出錯、🟠 已中斷。經過時間會自動更新（私聊每 5 秒、群組每 10 秒）。
+- **長時間無進展**：執行中超過 2 分鐘沒有任何輸出、工具或思考事件（等你回應的時間不算），狀態改成「⚠️ 長時間無進展 · 最後動作 3m 前」，下面列出可以試的按鈕（📸 看畫面是否卡在確認提示、🖥 開終端、🔄 重啟 CLI、⏹ 停止後 🔁 重試），並多一顆 🔄 重啟 CLI（等同 `/restart`，保留上下文）。
+- **子任務數**：Claude 的 Task／Agent 工具（子 agent）還在跑時，狀態列顯示「🧩 子任務 N 個執行中」。Codex 的 collab agent 要等 runner 回報 collab 工具事件才會計入（目前 Codex runner 沒有轉出這類事件）。
+- 工具結果（✓／✗）來自 Claude（stream-json 與 tmux transcript）、Codex、ACP，以及畫面擷取型 TUI 的盡力判讀（見「支援的 CLI」）。思考片段來自 Claude 的 thinking、Codex 的 reasoning 摘要、ACP 的 thought、Gemini 畫面上的「⠏ 主題 (esc to cancel…)」。`/cot off` 會隱藏工具時間軸和思考片段。
 - 回覆很長時分成多則訊息，狀態列在最後一則的開頭；內容不會因為狀態列被截掉。
 - 執行中的按鈕：⏹ 停止、📸 截圖、🖥 終端（tmux 型 agent；🖥 走 `/term` 流程，連結一律私訊）。結束後：🔁 重試、📸 截圖。
 
 **終端截圖**（tmux 型 agent）：用 `tmux capture-pane -e` 擷取畫面，再用 `@napi-rs/canvas` 畫成 PNG（深色主題、16／256／全彩、粗體、中日韓字元佔兩格）。
 
 - `/screenshot` 傳一張截圖；結束後按 📸 也一樣。
+- 游標位置畫成方塊（`#{cursor_x},#{cursor_y}`，游標隱藏時不畫）；OSC 8 超連結畫成藍色底線文字（網址本身不會出現在圖上）。
+- 窗格在 copy mode 往上捲時，截的是捲動後看到的那一段（`#{scroll_position}`），說明文字會標「捲動檢視（往上 N 行）」。
+- 主機上沒有任何字型有的符號（例如 Claude Code 的 ⏵⏵、只有彩色 emoji 字型才有的 ⏺）會換成相近的舊字元（⏵→▶、⏴→◀、⏺→●、⎿→└、✻／✶→*…），不會出現豆腐方塊；有字型時維持原樣（用 `fc-list` 判斷，沒有 fontconfig 時一律替換）。
+- 無終端（遠端協定）型的 agent（`claude-headless`、`codex-headless`、各種 ACP）沒有畫面：`/screenshot`、📸、`/display` 會直接說明，不會假裝截圖失敗。
 - `/display screenshot` 打開即時截圖（每個會話各自保存）：回合執行中，同一張圖每 10 秒更新一次（`editMessageMedia`），你傳訊息或按按鈕後 1 秒再更新一次；畫面沒變就不更新，回合結束時更新最後一張並移除按鈕。執行中按 📸 會切換這個開關。
 - 同一個聊天室的截圖上傳至少相隔 3 秒。
 - `@napi-rs/canvas` 是選用相依套件（`npm install` 預設會裝，平台有預編譯檔）。沒裝或載入失敗時，截圖改成 `<pre>` 文字畫面。設 `TGMUX_NO_CANVAS=1` 可以強制用文字。
 - 字型不隨專案附帶。依序找：`config.json` 的 `screenshot.fonts`、環境變數 `TGMUX_FONT_MONO`／`TGMUX_FONT_CJK`／`TGMUX_FONT_EMOJI`、`~/.tgmux/fonts/`、常見系統路徑（DejaVu Sans Mono、Noto Sans CJK、Noto Color Emoji、macOS 的 Menlo／PingFang），最後用 `fc-match`。Debian／Ubuntu 可以裝 `fonts-dejavu-core fonts-noto-cjk fonts-noto-color-emoji`。
+
+## Rich Messages（`"streamMode": "rich"`）
+
+Bot API 10.1 新增 `sendRichMessage`／`sendRichMessageDraft`（grammY 1.48 已有型別），`editMessageText` 也能帶 `rich_message`。設定 `"streamMode": "rich"` 後：
+
+- 回覆用 Rich Markdown 傳送：agent 原本的 Markdown（標題、表格、清單、待辦清單）由 Telegram 原生顯示，一則訊息最多約 3 萬字，長回覆很少需要分段。狀態列仍在最上面。
+- 為了讓一般文字維持原樣，程式碼以外的 `$`（公式）、`||`（防雷）、`==`（標記）會被跳脫，不認得的 `<標籤>` 會轉成文字。
+- 私聊時內文用 `sendRichMessageDraft` 串流，結束後送出完整訊息；群組直接編輯同一則 rich 訊息。
+- 伺服器不認得這些方法（例如自架的舊版 Bot API server）時，那一則改用一般 HTML 重送，之後的回覆都直接用 HTML；內容被拒絕時只有那一則改回 HTML。
 
 ## 支援的 CLI
 
@@ -212,12 +230,14 @@ tgmux service uninstall
 | `codex` | app-server + tmux TUI | JSON-RPC | 已實測 |
 | `agy` | tmux TUI | transcript + OSC 7501 | 已實測 |
 | `opencode` | tmux TUI | OpenCode 的 SQLite（`opencode.db`）；沒有 `sqlite3` 或 `python3` 時改用畫面差異 | 已實測（SQLite 路徑，經 python3） |
-| `cursor` | tmux TUI（`cursor-agent --trust`） | 畫面差異 | 未實測 |
+| `cursor` | tmux TUI（`cursor-agent --trust`） | 畫面差異（工具 ✓／✗、思考：通用規則） | 未實測 |
 | `kimi` | tmux TUI（`PI_PROGRAM_STATUS=1`，OSC 7501） | 畫面差異 | 未實測 |
 | `copilot` | tmux TUI | 畫面差異 | 未實測 |
-| `gemini` | tmux TUI | 畫面差異 | 未實測 |
+| `gemini` | tmux TUI | 畫面差異（工具 ✓／✗、思考：Gemini 規則） | 未實測（以畫面樣本測試） |
 | `claude-headless` / `codex-headless` | stream-json / app-server stdio | 結構化事件 | 已實測 |
 | `agy-acp` / `opencode-acp` / `gemini-acp` / `qoder-acp` | ACP | 結構化事件 | agy 已實測 |
+
+**畫面擷取型 TUI 的工具與思考**（`generic`、`cursor`、`gemini` profile）：沒有 transcript 可讀，所以從每秒的畫面差異盡力判讀，規則刻意保守——一行要同時有狀態符號和已知的工具名稱才算工具，例如 Gemini 的「✓ ReadFile package.json」「x Shell npm test」（⊷／o／? 是執行中，之後變成 ✓ 或 x 時補上結果），通用規則只認「✓／✗ + Read／Write／Edit／Bash／Shell／Grep…」。一般的「- 清單」「x = 1」不會被當成工具。思考片段取自「⠏ 主題 (esc to cancel…)」和「Thinking: …」。認出來的這些行不會再出現在回覆內文裡。可以在 agent 的 `options` 加自己的規則：`toolPattern`（正規表示式，具名群組 `status`、`name`、`args`；status 是 ✓／ok／done 算成功、✗／x／fail／error 算失敗，其他算執行中）和 `thinkingPattern`（群組 `text` 或第一個群組）。
 
 TUI 類 agent 的 `options`：`model`（傳給 CLI 的模型參數）、`args`（額外參數陣列；全域 `extraArgs` 只給 Claude）、`readyPattern`（覆寫「輸入框就緒」的畫面規則）。cursor 的 `force`、kimi 的 `auto`、copilot 的 `allowAllTools`、gemini 的 `yolo` 會打開各自的「免審批」旗標，預設關閉。Codex 的 `requestUserInput: true` 會讓 app-server 在一般模式也能向使用者提問（`--enable default_mode_request_user_input`）。
 
@@ -272,6 +292,8 @@ tgmux usage --by chat --json      # --by day|agent|chat|session|model
 
 daemon 啟動時會在 `127.0.0.1:7895` 開一個管理後台，可以看會話列表（名稱、agent、聊天／話題、目錄、狀態、attach 指令）、中斷回合、關閉會話、依日期／agent／聊天／會話／模型查看 token 用量，也能看設定（機敏欄位已遮蔽）、各 agent 的執行檔找不找得到，以及 daemon 最近的日誌。
 
+「已關閉」分頁列出最近關閉的會話（名稱或最後一則訊息、agent、聊天／話題、關閉時間），按「恢復」就回到它原本的聊天或話題，接續同一個 CLI 會話（和聊天室 `/sessions` 的 ▶ 按鈕相同；那裡如果有進行中的會話會先被關閉，聊天室會收到通知）。
+
 ```bash
 tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽器開
 ```
@@ -288,7 +310,7 @@ tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽�
 | 憑證 | 後台登入 cookie | 每個會話各自的連結憑證，預設 60 分鐘過期 |
 | 能做什麼 | 看即時畫面 | 打字、按鍵（Esc、Tab、方向鍵、Ctrl+C…）、貼上多行文字 |
 
-可寫連結的憑證放在網址的 `#` 後面，瀏覽器不會把它送到伺服器，頁面載入後也會從網址列移除。拿到可寫連結的人都能操作那個會話，請勿轉傳。畫面用 `tmux capture-pane` 擷取後經 WebSocket 傳送，前端是純 HTML，不從外部 CDN 載入任何東西。
+可寫連結的憑證放在網址的 `#` 後面，瀏覽器不會把它送到伺服器，頁面載入後也會從網址列移除。拿到可寫連結的人都能操作那個會話，請勿轉傳。畫面用 `tmux capture-pane` 擷取後經 WebSocket 傳送，前端是純 HTML，不從外部 CDN 載入任何東西。同一個會話開幾個終端視窗都只共用一個擷取迴圈（每 400ms，沒人看就停）；第一次送完整畫面，之後只送有變的列（捲動時送「上移 N 列 + 新的列」），每 15 秒補一次完整畫面，前端對不上時會自動要求完整畫面。
 
 ## 定時任務
 
@@ -410,7 +432,7 @@ tgmux schedule update <id> --no-on-message
 ```
 
 - 每個 bot 的 token 存在加密 secret 裡：第一個 bot 沿用 `bot-token`，其他是 `bot-token-<name>`（可用 `tokenSecret` 改名），用 `tgmux secret set bot-token-codex` 寫入，或設環境變數 `TGMUX_BOT_TOKEN_CODEX`。
-- 每個 bot 可以有自己的 `allowedUsers`（沒寫就用全域的）。
+- 每個 bot 可以有自己的 `allowedUsers` 和 `admins`（沒寫就用全域的；見「管理者指令」）。
 - 會話、偏好（`/cd`、`/agent`）和訊息紀錄都按 bot 分開：同一個話題裡兩個 bot 各有各的會話。會話鍵是 `<bot>/<chatId>:<threadId>`；舊版單 bot 的狀態啟動時自動歸到第一個 bot。沒設定 `bots` 時這個 bot 叫 `main`，所以從單 bot 改成多 bot 時，第一個 bot 的 `name` 請用 `main`，既有會話才接得上。
 - `/sessions`、`/resume`、`/fork` 只看得到、恢復得了目前這個 bot 的會話；`/cot` 和 `/usage` 也是按 bot 計算。
 - 沒有 `bots` 欄位時行為和以前一樣。
@@ -456,7 +478,8 @@ Telegram ──long polling──▶ tg.ts ──▶ manager.ts ──▶ runner
                                   ipc.ts ◀─┴── `tgmux send` / `tgmux hook`  (unix socket + per-session secret + per-turn token)
 ```
 
-- `reply.ts` 加 `status.ts`：回覆的狀態列、工具時間軸、思考片段；`display.ts` 加 `screenshot.ts`：tmux 畫面截圖（PNG 或文字）。
+- `reply.ts` 加 `status.ts`：回覆的狀態列、工具時間軸、思考片段、長時間無進展、子任務數；`rich.ts`：Rich Messages；`display.ts` 加 `screenshot.ts`：tmux 畫面截圖（PNG 或文字，含游標、連結、copy mode、缺字替換）；`tui-scrape.ts`：畫面擷取型 TUI 的工具與思考判讀。
+- `dashboard/termhub.ts`：網頁終端共用擷取迴圈與逐列差異更新。
 
 - 會話鍵是 `<bot>/chatId:threadId`。狀態存在 `~/.tgmux/state.json`（權限 600）。
 - 子行程拿不到 bot token：`TGMUX_*`、`BOTMUX_*`、`CLAUDECODE*` 這些環境變數會先清掉。tmux 模式使用獨立的 socket（`tmux -L tgmux`）。

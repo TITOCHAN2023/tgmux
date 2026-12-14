@@ -380,7 +380,11 @@ export async function renderAnsiPng(ansi: string, opts: RenderOpts & ShotOptions
   const c = await loadCanvas();
   if (!c) return undefined;
   const families = registerFonts(c, detectFonts(opts.fonts));
-  const { grid, cols, rows } = layoutCells(ansi, opts);
+  const laid = layoutCells(ansi, opts);
+  const { grid, cols } = laid;
+  // Trailing blank rows are trimmed, but keep the row the cursor sits on.
+  const cy = opts.cursor?.y ?? -1;
+  const rows = cy >= laid.rows && cy < Math.min(MAX_ROWS, opts.rows ?? MAX_ROWS) ? cy + 1 : laid.rows;
   const scale = Math.max(1, Math.min(3, opts.scale ?? 1.5));
   const size = Math.max(8, Math.min(32, opts.fontSize ?? 14));
   const font = (bold: boolean) => `${bold ? 'bold ' : ''}${size}px ${families}`;
@@ -404,7 +408,7 @@ export async function renderAnsiPng(ansi: string, opts: RenderOpts & ShotOptions
   const cur = opts.cursor && opts.cursor.y >= 0 && opts.cursor.y < rows && opts.cursor.x >= 0 && opts.cursor.x < cols ? opts.cursor : undefined;
   let curDrawn = false;
   for (let y = 0; y < rows; y++) {
-    const row = grid[y];
+    const row = grid[y] ?? [];
     for (let x = 0; x < row.length; x++) {
       const cell = row[x];
       if (!cell) continue;
