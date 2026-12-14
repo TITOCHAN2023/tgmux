@@ -32,7 +32,7 @@ import {
   type ResponseKind,
   type SenderInfo,
 } from './prompts.js';
-import { SendTurn, type Verdict } from './turn.js';
+import { SendTurn, type SendTurnSnapshot, type Verdict } from './turn.js';
 
 export type ReplyMode = 'send' | 'observe';
 
@@ -62,6 +62,10 @@ export interface SendHost {
   /** tmux session name of a session (sentinel check). */
   paneName(rec: SessionRec): string;
   endTurn(live: SendLive, state: 'done' | 'error' | 'interrupted', note?: string): Promise<void>;
+  /** The final went into the status card: finish it now (final screenshot first, card last). */
+  finishCard(live: SendLive, card: ReplyStream): Promise<void>;
+  /** Persist the turn's send state into the in-flight turn record (restart recovery). */
+  saveSendState(live: SendLive, s: SendTurnSnapshot | undefined): void;
   /** One screenshot into the session's chat; '' when sent, else why not. */
   screenshot(rec: SessionRec): Promise<string>;
   /** A button press comes back as a message. */
@@ -119,7 +123,6 @@ interface ButtonSet {
   target: Target;
   labels: string[];
   messageId: number;
-  html: string;
 }
 
 const MAX_BUTTONS = 8;
@@ -236,11 +239,15 @@ export class SendModeController {
         t.close();
         await this.host.endTurn(live, 'done');
         return true;
-      case 'silent':
+      case 'silent': {
+        // botmux: deliberate silence posts nothing. The card is closed and removed where Telegram allows.
         t.close();
         if (card) card.bodyHint = '沒有需要回覆的內容';
         await this.host.endTurn(live, 'done');
+        const del = this.host.tx.deleteMessage?.bind(this.host.tx);
+        if (card && del) for (const id of card.snapshot().msgIds) await del(live.rec.target, id).catch(() => {});
         return true;
+      }
       case 'fallback': {
         // Headless protocol final text the agent did not send itself (documented fallback).
         await this.deliver(live, { kind: 'final', text: v.text, noMention: true }, 'fallback').catch((e) => warn('sendmode fallback', e?.message));
@@ -270,6 +277,17 @@ export class SendModeController {
         return true;
       }
     }
+  }
+
+  /** Store the open turn's sends with the in-flight turn record. */
+  persist(live: SendLive): void {
+    if (this.send) this.host.saveSendState(live, this.turns.get(live.rec.id)?.snapshot());
+  }
+
+  /** Daemon restart: continue the turn recorded in `s`. */
+  restoreTurn(live: SendLive, s: SendTurnSnapshot): void {
+    this.turn(live.rec.id).restore(s);
+    if (this.host.isTmux(live.rec)) this.sentinelBase.set(live.rec.id, this.sentinelCount(live.rec));
   }
 
   /** Manager ended the turn (any reason): forget it. */
@@ -329,128 +347,148 @@ export class SendModeController {
       if (st.size > this.host.maxUpload) throw new Error(`檔案超過 Telegram 上限 50MB：${f}`);
     }
     const target = req.dm !== undefined ? this.host.dmTarget(rec, req.dm) : rec.target;
-    const mentionHtml = this.mentions(rec, t, req, target);
+    const mentions = this.mentions(rec, t, req, target);
     const labels = (req.buttons ?? []).map((b) => b.trim()).filter(Boolean);
     if (labels.length > MAX_BUTTONS) throw new Error(`--buttons 最多 ${MAX_BUTTONS} 個`);
     if (labels.some((l) => l.length > 32)) throw new Error('--buttons 每個選項最多 32 字');
-
-    const isFinal = kind === 'final';
-    const finalTurn = isFinal && tracked;
-    // Footer and 🔁 / 📸 on the final of a tracked turn (botmux: footer signature on final only).
-    let footer = '';
-    let finalButtons: Button[] | undefined;
-    if (finalTurn && req.dm === undefined) {
-      const parts = [`✅ ${rec.agent}`, fmtElapsed(this.now() - t.startedAt)];
-      const u = this.host.showUsage() ? footerText(live.turnUsage, live.turnCtx) : '';
-      if (u) parts.push(u);
-      if (source === 'fallback') parts.push('協定最終輸出');
-      footer = `<i>${escapeHtml(parts.join(' · '))}</i>`;
-      finalButtons = [{ text: '🔁 重試', data: `retry:${rec.id}` }];
-      if (this.host.isTmux(rec)) finalButtons.push({ text: '📸 截圖', data: `shot:${rec.id}` });
-    }
     let tok: string | undefined;
     const userRows: Button[][] = [];
     if (labels.length) {
       tok = crypto.randomBytes(5).toString('hex');
+      const per = labels.length > 4 ? 2 : 4;
       const btns = labels.map((l, i) => ({ text: l, data: `sb:${tok}:${i}` }));
-      for (let i = 0; i < btns.length; i += labels.length > 4 ? 2 : 4) userRows.push(btns.slice(i, i + (labels.length > 4 ? 2 : 4)));
+      for (let i = 0; i < btns.length; i += per) userRows.push(btns.slice(i, i + per));
     }
 
+    // The turn's status card carries progress and the final (botmux unified reply card): in private
+    // chats it is the native draft, and the final becomes the persisted rich message with footer
+    // and 🔁 / 📸. Everything else (auxiliary, DMs, finals of queued follow-ups) is its own message.
+    const card = tracked && req.dm === undefined && live.reply?.running && !live.reply.isNull ? live.reply : undefined;
     const ids: number[] = [];
-    let btnMsg: { id: number; html: string } | undefined;
-    const replyTo = isFinal && req.dm === undefined ? t.info.replyTo : undefined;
-    let lastHtml = '';
-    if (text.trim()) {
-      const chunks = splitBody(text);
-      for (let i = 0; i < chunks.length; i++) {
-        const lastChunk = i === chunks.length - 1;
-        let html = mdToHtml(chunks[i]);
-        if (i === 0 && mentionHtml) html = `${mentionHtml}\n${html}`;
-        if (lastChunk && footer && !files.length) html = `${html}\n\n${footer}`;
-        const rows = lastChunk && !files.length ? [...userRows, ...(finalButtons ? [finalButtons] : [])] : lastChunk ? userRows : [];
-        const id = await this.host.tx.send(target, html, {
-          plain: i === 0 ? chunks[i] : undefined,
-          ...(rows.length ? { buttons: rows } : {}),
-          ...(i === 0 && replyTo ? { replyTo } : {}),
-        });
-        ids.push(id);
-        lastHtml = html;
-        if (lastChunk && userRows.length) btnMsg = { id, html };
-      }
-    } else if (mentionHtml) {
-      const id = await this.host.tx.send(target, mentionHtml, userRows.length ? { buttons: userRows } : {});
-      ids.push(id);
-      if (userRows.length) btnMsg = { id, html: mentionHtml };
-    }
-    for (const f of files) await this.host.tx.sendFile(target, f);
-    if (files.length && (footer || (!text.trim() && userRows.length && !mentionHtml))) {
-      // Attachments go after the text: footer / buttons ride on a short closing line.
-      const html = footer || '📎';
-      const rows = [...(text.trim() ? [] : userRows), ...(finalButtons ? [finalButtons] : [])];
-      const id = await this.host.tx.send(target, html, rows.length ? { buttons: rows } : {});
-      ids.push(id);
-      lastHtml = html;
-      if (!btnMsg && userRows.length && !text.trim()) btnMsg = { id, html };
-    }
-    const lastId = ids[ids.length - 1];
-    if (tok && btnMsg) this.buttonSets.set(tok, { sessionId: rec.id, target, labels, messageId: btnMsg.id, html: btnMsg.html });
-
-    // Turn bookkeeping.
-    const rec2 = tracked ? t.record(kind, text) : { hint: (this.send ? 'standalone' : kind) as ResponseKind | 'standalone', advanced: false };
-    const card = live.reply?.running ? live.reply : undefined;
-    if (finalTurn && finalButtons && lastId !== undefined) {
-      this.onNewCard(rec); // an older final (same session) loses its buttons
-      this.lastFinal.set(rec.id, { target, id: lastId, html: lastHtml, ...(userRows.length && !files.length ? { keep: userRows } : {}) });
-    }
-    if (card) {
-      if (finalTurn && !rec2.advanced) {
-        if (card instanceof StatusCard) card.bodyHint = '已用 tgmux send 回覆 ↓';
-        await card.finish('done');
-        card.clearButtons();
-      } else {
+    let hintKey: keyof typeof AFTER_SEND_HINT;
+    if (card && kind === 'final' && !t.pendingFollowups) {
+      const body = [mentions.map((m) => m.md).join(' '), text.trim() ? text : files.length ? '📎 附件如下' : ''].filter(Boolean).join('\n');
+      card.replaceText(body);
+      if (userRows.length) card.extraButtons = userRows;
+      hintKey = t.record('final', text).hint;
+      this.persist(live);
+      await this.host.finishCard(live, card);
+      ids.push(...card.snapshot().msgIds);
+      for (const f of files) await this.host.tx.sendFile(target, f);
+    } else if (card && kind === 'progress' && !files.length && !userRows.length && !mentions.length) {
+      card.breakText();
+      card.text(text);
+      card.breakText();
+      t.record('progress', text);
+      this.persist(live);
+      hintKey = 'unified';
+      ids.push(...card.snapshot().msgIds.slice(-1));
+    } else {
+      ids.push(...(await this.standalone(live, t, { kind, text, files, target, mentions, userRows, tracked, dm: req.dm !== undefined, source })));
+      const r = tracked ? t.record(kind, text) : { hint: (this.send ? 'standalone' : kind) as keyof typeof AFTER_SEND_HINT, advanced: false };
+      hintKey = r.hint;
+      if (tracked) this.persist(live);
+      const open = live.reply?.running ? live.reply : undefined;
+      if (open) {
         const id = `send-${++this.progressN}`;
-        const what = isFinal ? '最終答覆' : kind === 'auxiliary' ? '補充' : '進度';
-        card.tool(`💬 ${what}：${(text || files.map((f) => f.split('/').pop()).join(', ')).replace(/\s+/g, ' ').slice(0, 100)}`, id);
-        card.toolResult(id, true);
+        const what = kind === 'final' ? '最終答覆' : kind === 'auxiliary' ? '補充' : '訊息';
+        open.tool(`💬 ${what}：${(text || files.map((f) => f.split('/').pop()).join(', ')).replace(/\s+/g, ' ').slice(0, 100)}`, id);
+        open.toolResult(id, true);
       }
     }
+    if (tok) this.buttonSets.set(tok, { sessionId: rec.id, target, labels, messageId: ids[ids.length - 1] ?? 0 });
     return {
       success: true,
       ...(ids[0] !== undefined ? { messageId: ids[0] } : {}),
       messageIds: ids,
       responseKind: kind,
-      hint: AFTER_SEND_HINT[rec2.hint as keyof typeof AFTER_SEND_HINT] ?? '',
+      hint: AFTER_SEND_HINT[hintKey] ?? '',
       ...(req.dm !== undefined ? { dm: target.chatId } : {}),
     };
   }
 
-  /** `--mention` / `--mention-back` / `--no-mention` → HTML prefix. Groups must pick one (botmux rule). */
-  private mentions(rec: SessionRec, t: SendTurn, req: SendRequest, target: Target): string {
+  /** A send as its own Telegram message(s): Markdown → HTML, chunked; a tracked final gets footer and 🔁 / 📸. */
+  private async standalone(
+    live: SendLive,
+    t: SendTurn,
+    o: { kind: ResponseKind; text: string; files: string[]; target: Target; mentions: Mention[]; userRows: Button[][]; tracked: boolean; dm: boolean; source: 'agent' | 'fallback' },
+  ): Promise<number[]> {
+    const rec = live.rec;
+    const finalTurn = o.kind === 'final' && o.tracked && !o.dm;
+    let footer = '';
+    let finalButtons: Button[] | undefined;
+    if (finalTurn) {
+      const parts = [`✅ ${rec.agent}`, fmtElapsed(this.now() - t.startedAt)];
+      const u = this.host.showUsage() ? footerText(live.turnUsage, live.turnCtx) : '';
+      if (u) parts.push(u);
+      if (o.source === 'fallback') parts.push('協定最終輸出');
+      footer = `<i>${escapeHtml(parts.join(' · '))}</i>`;
+      finalButtons = [{ text: '🔁 重試', data: `retry:${rec.id}` }];
+      if (this.host.isTmux(rec)) finalButtons.push({ text: '📸 截圖', data: `shot:${rec.id}` });
+    }
+    const mentionHtml = o.mentions.map((m) => m.html).join(' ');
+    const replyTo = o.kind === 'final' && !o.dm ? t.info.replyTo : undefined;
+    const ids: number[] = [];
+    let lastHtml = '';
+    const tailRows = [...o.userRows, ...(finalButtons ? [finalButtons] : [])];
+    const chunks = o.text.trim() ? splitBody(o.text) : [];
+    if (!chunks.length && (mentionHtml || !o.files.length)) chunks.push('');
+    for (let i = 0; i < chunks.length; i++) {
+      const lastChunk = i === chunks.length - 1;
+      let html = chunks[i] ? mdToHtml(chunks[i]) : '';
+      if (i === 0 && mentionHtml) html = html ? `${mentionHtml}\n${html}` : mentionHtml;
+      if (lastChunk && footer && !o.files.length) html = html ? `${html}\n\n${footer}` : footer;
+      if (!html) continue;
+      const rows = lastChunk ? (o.files.length ? o.userRows : tailRows) : [];
+      const id = await this.host.tx.send(o.target, html, {
+        plain: chunks[i] || undefined,
+        ...(rows.length ? { buttons: rows } : {}),
+        ...(i === 0 && replyTo ? { replyTo } : {}),
+      });
+      ids.push(id);
+      lastHtml = html;
+    }
+    for (const f of o.files) await this.host.tx.sendFile(o.target, f);
+    if (o.files.length && (footer || (!ids.length && o.userRows.length))) {
+      const html = footer || '📎';
+      const rows = [...(ids.length ? [] : o.userRows), ...(finalButtons ? [finalButtons] : [])];
+      ids.push(await this.host.tx.send(o.target, html, rows.length ? { buttons: rows } : {}));
+      lastHtml = html;
+    }
+    if (finalTurn && ids.length) {
+      this.onNewCard(rec); // an older standalone final loses its buttons
+      this.lastFinal.set(rec.id, { target: o.target, id: ids[ids.length - 1], html: lastHtml, ...(o.userRows.length && !o.files.length ? { keep: o.userRows } : {}) });
+    }
+    return ids;
+  }
+
+  /** `--mention` / `--mention-back` / `--no-mention`. Groups must pick one (botmux rule). */
+  private mentions(rec: SessionRec, t: SendTurn, req: SendRequest, target: Target): Mention[] {
     const list = req.mention ?? [];
     const chosen = (list.length ? 1 : 0) + (req.mentionBack ? 1 : 0) + (req.noMention ? 1 : 0);
     if (req.noMention && (list.length || req.mentionBack)) throw new Error('--no-mention 不能和 --mention / --mention-back 一起用');
     if (!chosen && target.chatId < 0) {
       throw new Error('群組裡每條 tgmux send 必須三選一：--mention <user id|@username> / --mention-back / --no-mention');
     }
-    const out: string[] = [];
+    const out: Mention[] = [];
     if (req.mentionBack) {
       const s = t.open ? t.info.sender : undefined;
       const id = s?.id ?? (t.open && !t.info.automated ? this.host.live(rec.id)?.callerId : undefined);
       if (!id || t.info.automated) throw new Error('本輪沒有發訊者（例如定時任務），不能用 --mention-back；改用 --mention 指定收件人或 --no-mention');
-      out.push(userLink(id, s?.name || (s?.username ? `@${s.username}` : '使用者')));
+      out.push(userMention(id, s?.name || (s?.username ? `@${s.username}` : '使用者')));
     }
     for (const m of list) {
       const v = m.trim();
-      if (/^@\w{3,}$/.test(v)) out.push(escapeHtml(v));
+      if (/^@\w{3,}$/.test(v)) out.push({ html: escapeHtml(v), md: v });
       else {
         const mm = v.match(/^(\d{1,15})(?::(.+))?$/);
         if (!mm) throw new Error(`--mention 格式錯誤：${v}（用 Telegram user id、id:名字 或 @username）`);
         const id = Number(mm[1]);
         const known = t.info.sender?.id === id ? t.info.sender.name : undefined;
-        out.push(userLink(id, mm[2] || known || '使用者'));
+        out.push(userMention(id, mm[2] || known || '使用者'));
       }
     }
-    return out.join(' ');
+    return out;
   }
 
   // ------------------------------------------------------------- --buttons
@@ -462,7 +500,6 @@ export class SendModeController {
     const label = set.labels[Number(idx)];
     if (label === undefined) return '';
     this.buttonSets.delete(tok);
-    await this.host.tx.edit(set.target, set.messageId, `${set.html}\n\n<i>→ 已選：${escapeHtml(label)}</i>`).catch(() => {});
     const rec = this.host.live(set.sessionId)?.rec;
     const target = rec?.target ?? set.target;
     void this.host.deliver({ target, text: `（點了按鈕「${label}」）`, ...(userId ? { fromId: userId } : {}) }).catch((e) => warn('sendmode button', e?.message));
@@ -470,6 +507,12 @@ export class SendModeController {
   }
 }
 
-function userLink(id: number, name: string): string {
-  return `<a href="tg://user?id=${id}">${escapeHtml(name)}</a>`;
+interface Mention {
+  html: string;
+  md: string;
+}
+
+function userMention(id: number, name: string): Mention {
+  const md = name.replace(/[[\]()]/g, '');
+  return { html: `<a href="tg://user?id=${id}">${escapeHtml(name)}</a>`, md: `[${md || '使用者'}](tg://user?id=${id})` };
 }

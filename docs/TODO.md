@@ -8,6 +8,10 @@
 - ✅ 一個聊天或 Forum 話題對應一個會話；支援私聊、私聊話題、超級群話題
 - ✅ 串流回覆（節流編輯、4096 字分段）、⏹ 停止、權限按鈕
 - ✅ 會話持久化；重啟後 tmux 接回、headless 用 resume 接續
+- ✅ 回合跨 daemon 重啟：進行中的回合存進 state.json，Claude tmux 重啟後接回同一則回覆、從回合起點重讀 transcript，停機期間漏掉的 Stop hook 用 transcript 回合結束紀錄或畫面閒置補上；SIGTERM 先送出待送編輯；`tgmux stop|restart` 等執行中的回合（`--force`）、`tgmux status --json`
+- ⬜ codex-tmux／TUI 回合跨重啟：目前重啟後把回覆標成已中斷（無法重播停機期間的輸出）
+- ✅ 私聊原生串流（Bot API 10.3）：`sendRichMessageDraft` 草稿含狀態列與即時秒數、工具步驟、`<tg-thinking>`、回覆文字，`can_stop` 停止鍵對應 ⏹（`stopped_message_generation`），結束時 `sendRichMessage` 留存；每個聊天自動降級
+- ✅ 即時截圖對齊 botmux：tmux 型會話預設開啟，新圖貼上再刪舊圖，最終回覆排在最後一張截圖之後
 - ✅ `tgmux send`（文字和檔案），附件傳入
 - ✅ `/fork`、`/sessions`、`/resume <id>`、`/retry`、`/rename`、`/restart`、`/cot`（關閉的會話保留紀錄；Claude `--fork-session`、Codex `thread/fork`，其他 CLI 用歷史摘要）
 - ✅ `/rename` 同步 CLI 原生會話名稱（Claude tmux 的 `/rename`、Codex `thread/name/set`；其他 CLI 只改 tgmux 名稱）；`/fork` 在來源會話忙碌時排隊；`/forklist`

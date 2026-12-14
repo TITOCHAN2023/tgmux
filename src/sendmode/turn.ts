@@ -32,6 +32,17 @@ export interface TurnInfo {
   automated?: boolean;
 }
 
+/** What survives a daemon restart (store TurnState.send): the sends of the turn, not their text. */
+export interface SendTurnSnapshot {
+  startedAt: number;
+  expectReply: boolean;
+  finalSent: boolean;
+  sentAny: boolean;
+  reminded: boolean;
+  info: TurnInfo;
+  followups: TurnInfo[];
+}
+
 export class SendTurn {
   open = false;
   startedAt = 0;
@@ -145,6 +156,26 @@ export class SendTurn {
       return { kind: 'remind' };
     }
     return { kind: 'notice' };
+  }
+
+  snapshot(): SendTurnSnapshot | undefined {
+    if (!this.open) return undefined;
+    const { startedAt, expectReply, finalSent, sentAny, reminded, info } = this;
+    return { startedAt, expectReply, finalSent, sentAny, reminded, info, followups: [...this.followups] };
+  }
+
+  /** Continue a turn that was open when the daemon stopped. */
+  restore(s: SendTurnSnapshot): void {
+    this.open = true;
+    this.startedAt = s.startedAt;
+    this.expectReply = s.expectReply;
+    this.finalSent = s.finalSent;
+    this.sentAny = s.sentAny;
+    this.reminded = s.reminded;
+    this.info = s.info ?? {};
+    this.followups = [...(s.followups ?? [])];
+    this.protocolText = '';
+    this.finalText = '';
   }
 
   close(): void {

@@ -35,9 +35,10 @@ import { MessageTriggers, ObservingTransport, type ObservedMessage } from './sch
 import { GroupContext } from './group-context.js';
 import { introduceText } from './introduce.js';
 import { runTelegram } from './tg.js';
+import { decorateTransport } from './tx-chain.js';
 import { runDoctor } from './doctor.js';
 import { formatCode, mintPairingCode } from './pairing.js';
-import { printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
+import { daemonPid, printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
 import { runSetup } from './setup.js';
 import { runAskHook, runPermHook } from './ask-hook.js';
 import { agyHookInstalled, agyHooksPath, installAgyHook, uninstallAgyHook } from './runners/agy-hooks.js';
@@ -62,8 +63,9 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux init                 create ~/.tgmux/config.json
   tgmux start                run the daemon (foreground)
   tgmux start -d             run the daemon in the background (logs: $TGMUX_HOME/logs/tgmux.log)
-  tgmux stop | restart       stop / restart the background daemon
-  tgmux status               daemon status, keep-alive and active sessions
+  tgmux stop | restart [--force]
+                             stop / restart the background daemon (waits up to 60 s for running turns unless --force)
+  tgmux status [--json]      daemon status, keep-alive and active sessions (--json: machine-readable, with busy state)
   tgmux logs [-f] [-n N]     show (and follow) the daemon log
   tgmux service install [--systemd|--cron] [--dry-run]   keep the daemon alive (systemd --user, else cron)
   tgmux service uninstall
@@ -103,9 +105,9 @@ async function main(argv: string[]): Promise<number> {
       if (rest.includes('-d') || rest.includes('--daemon')) return startDaemon();
       return start(rest.includes('--console'));
     case 'stop':
-      return stopDaemon();
+      return stopDaemon({ force: rest.includes('--force') || rest.includes('-f') });
     case 'restart':
-      return restartDaemon();
+      return restartDaemon({ force: rest.includes('--force') || rest.includes('-f') });
     case 'logs':
       return logsCmd(rest);
     case 'setup':
@@ -143,6 +145,7 @@ async function main(argv: string[]): Promise<number> {
     case 'list':
       return list();
     case 'status':
+      if (rest.includes('--json')) return statusJson();
       if (!printDaemonStatus()) return 0;
       return list().catch((e) => {
         console.error(`會話：${e?.message || e}`);
@@ -260,15 +263,13 @@ async function start(consoleMode: boolean): Promise<number> {
   // Message triggers see what this daemon's bots post (outbound) and what they receive (inbound).
   let triggers: MessageTriggers | undefined;
   const observe = (m: ObservedMessage) => triggers?.observe(m);
-  const wrap = (name: string, tx: Transport) => {
-    let out: Transport = tx;
-    if (history) {
-      const r = new RecordingTransport(tx, { bot: historyBot(name), sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined });
-      recorders.push(r);
-      out = r;
-    }
-    return new ObservingTransport(out, name, observe);
-  };
+  const wrap = (name: string, tx: Transport) =>
+    decorateTransport(tx, {
+      name,
+      recorder: history ? { bot: historyBot(name), sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined } : undefined,
+      onRecorder: (r) => recorders.push(r),
+      observe,
+    });
   const recordInbound = (name: string, m: Omit<Parameters<typeof inboundEvent>[0], 'bot'> & { editedAt?: number; fetchQuoted?: () => Promise<string[]> }) => {
     const { editedAt, fetchQuoted, ...ev } = m;
     history?.record(inboundEvent({ ...ev, bot: historyBot(name), sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined, ...(editedAt ? { rev: editedAt } : {}) }));
@@ -642,6 +643,23 @@ function agyHookCmd(sub: string | undefined): number {
   }
   console.error('用法：tgmux agy-hook install|uninstall|status');
   return 1;
+}
+
+/** `tgmux status --json`: daemon pid and sessions with their busy state (check before restarting). */
+async function statusJson(): Promise<number> {
+  const pid = daemonPid();
+  let sessions: any[] | undefined;
+  let error: string | undefined;
+  if (pid) {
+    try {
+      sessions = await callIpc(paths.sock, { op: 'status' }, 5000);
+    } catch (e: any) {
+      error = e?.message || String(e);
+    }
+  }
+  const busy = (sessions ?? []).filter((r) => r.busy).map((r) => r.id);
+  console.log(JSON.stringify({ running: !!pid, pid: pid ?? null, busy: busy.length > 0, busySessions: busy, sessions: sessions ?? [], ...(error ? { error } : {}) }, null, 2));
+  return 0;
 }
 
 async function list(): Promise<number> {

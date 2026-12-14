@@ -45,7 +45,8 @@ export function noFinalNotice(agent: string, hasScreen: boolean): string {
 }
 
 /** Printed (stderr) after a successful `tgmux send` (botmux ai.send.after_success_*). */
-export const AFTER_SEND_HINT: Record<ResponseKind | 'advanced' | 'standalone', string> = {
+export const AFTER_SEND_HINT: Record<ResponseKind | 'advanced' | 'standalone' | 'unified', string> = {
+  unified: '進度已更新到本輪狀態卡（未標記 final）。完成時用 tgmux send --response-kind final 傳送完整答覆。',
   final: `最終答覆已成功傳送。若原任務已完成或已交代具體阻礙，讓最終回覆只輸出 ${SENTINEL}，勿重複傳送；後續補充用 tgmux send --response-kind auxiliary。`,
   progress: `進度訊息已傳送（未標記 final）。若這則已是對原請求的完整答覆，直接讓最終回覆只輸出 ${SENTINEL}，不要再發總結；若只是確認或階段進度，繼續原任務，完成或受阻時用 tgmux send --response-kind final 交付。`,
   auxiliary: '補充訊息已傳送。請確認原任務的最終答覆已成功交付；補充本身不代表任務完成，已交付的內容不要重發。',

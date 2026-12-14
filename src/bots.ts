@@ -3,7 +3,7 @@ import type { BotConfig, Config } from './config.js';
 import { expandHome, loadToken, secrets } from './config.js';
 import { escapeHtml, mdToHtml } from './render.js';
 import { botOf, type SessionRec, type Target } from './store.js';
-import type { PhotoOpts, SendOpts, Transport } from './transport.js';
+import type { DraftOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
 
 /**
  * Several Telegram bots in one daemon.
@@ -106,14 +106,18 @@ export class BotRouter implements Transport {
     const tx = this.of(t);
     return tx.editPhoto ? tx.editPhoto(t, id, png, opts) : Promise.reject(new Error('photos are not supported here'));
   }
-  draft(t: Target, draftId: number, html: string): Promise<void> {
+  draft(t: Target, draftId: number, html: string, opts?: DraftOpts): Promise<void> {
     const tx = this.of(t);
-    return tx.draft ? tx.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
+    return tx.draft ? tx.draft(t, draftId, html, opts) : Promise.reject(new Error('drafts are not supported here'));
   }
-  richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
+  richDraft(t: Target, draftId: number, markdown: string, opts?: DraftOpts): Promise<void> {
     const tx = this.of(t);
-    return tx.richDraft ? tx.richDraft(t, draftId, markdown) : Promise.reject(new Error('rich drafts are not supported here'));
+    return tx.richDraft ? tx.richDraft(t, draftId, markdown, opts) : Promise.reject(new Error('rich drafts are not supported here'));
+  }  deleteMessage(t: Target, id: number): Promise<void> {
+    const tx = this.of(t);
+    return tx.deleteMessage ? tx.deleteMessage(t, id) : Promise.reject(new Error('deleting messages is not supported here'));
   }
+
 }
 
 /** Runtime facts about a running bot. */
@@ -344,7 +348,16 @@ export class LabeledTransport implements Transport {
   }
   editPhoto(t: Target, id: number, png: Buffer, opts?: PhotoOpts): Promise<void> {
     return this.inner.editPhoto ? this.inner.editPhoto(t, id, png, opts) : Promise.reject(new Error('photos are not supported here'));
+  }  draft(t: Target, draftId: number, html: string, opts?: DraftOpts): Promise<void> {
+    return this.inner.draft ? this.inner.draft(t, draftId, html, opts) : Promise.reject(new Error('drafts are not supported here'));
   }
+  richDraft(t: Target, draftId: number, markdown: string, opts?: DraftOpts): Promise<void> {
+    return this.inner.richDraft ? this.inner.richDraft(t, draftId, markdown, opts) : Promise.reject(new Error('rich drafts are not supported here'));
+  }
+  deleteMessage(t: Target, messageId: number): Promise<void> {
+    return this.inner.deleteMessage ? this.inner.deleteMessage(t, messageId) : Promise.reject(new Error('deleting messages is not supported here'));
+  }
+
 }
 
 export function formatBots(rows: BotRow[]): string {

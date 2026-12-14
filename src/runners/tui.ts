@@ -419,6 +419,14 @@ export class TuiRunner implements Runner {
     setTimeout(() => this.locateTranscript(), 3000);
   }
 
+  /** A turn is in flight (a prompt was sent, or a daemon restart found one open): watch for its end. */
+  turnStarted(): void {
+    if (this.turn !== 'idle') return;
+    this.turn = 'submitted';
+    this.submittedAt = Date.now();
+    this.lastChange = Date.now();
+  }
+
   async interrupt(): Promise<boolean> {
     await tmux(['send-keys', '-t', this.target, 'Escape']).catch(() => {});
     if (this.p.osc7501) return true;
