@@ -1,0 +1,46 @@
+# tgmux 路線圖 / TODO
+
+目標：把 botmux 能搬到 Telegram 的能力都搬過來，做成開源專案。參考實作是 botmux（MIT）。
+
+狀態標記：✅ 完成　🚧 進行中　⬜ 未開始
+
+## 核心
+- ✅ 一個聊天或 Forum 話題對應一個會話；支援私聊、私聊話題、超級群話題
+- ✅ 串流回覆（節流編輯、4096 字分段）、⏹ 停止、權限按鈕
+- ✅ 會話持久化；重啟後 tmux 接回、headless 用 resume 接續
+- ✅ `tgmux send`（文字和檔案），附件傳入
+- ⬜ `/fork`、`/sessions`、`/resume <id>`、`/retry`、`/rename`、`/restart`
+- ⬜ 主動私訊發起人（需要對方先 /start）
+
+## CLI 接入（tmux 優先）
+- ✅ Claude Code：tmux TUI，用 hooks 和 transcript 取得輸出
+- ✅ Codex：app-server 走 unix socket，tmux 裡跑 `codex --remote` 當 TUI
+- ✅ Antigravity：tmux TUI，OSC 7501 判斷狀態、transcript 取得輸出
+- ✅ 通用 TUI：閒置偵測加畫面差異（OpenCode 等）
+- ✅ headless：Claude stream-json、Codex app-server stdio、ACP（agy、opencode、gemini、qoder）
+- ⬜ Cursor、Kimi、Copilot 等更多 profile；OpenCode 改用 SQLite bridge 讀輸出
+- ⬜ Ask 轉發（AskUserQuestion、Codex request_user_input、agy ask_question）
+
+## Onboarding（subagent A）
+- 🚧 `tgmux setup` 互動式引導：驗證 token、配對白名單、選預設 agent 和工作目錄
+- 🚧 `/pair <code>` 配對流程（對齊 botmux）
+- 🚧 `tgmux doctor`：檢查 node、tmux、各 CLI、網路、權限
+- 🚧 服務安裝：systemd user unit 或 cron 保活，加上 `tgmux start|stop|restart|status|logs`
+
+## 管理後台（subagent B）
+- 🚧 Web Dashboard：會話列表、關閉、狀態、設定、agents、日誌
+- 🚧 Web 終端（tmux，唯讀和可寫兩種連結）
+- 🚧 Dashboard 登入：token 和 cookie、輪換，對齊 botmux 的 dashboard current/rotate
+
+## 安全與上下文（subagent C）
+- 🚧 機敏資料加密存放（bot token 等），對齊 botmux 的做法
+- 🚧 訊息紀錄（Bot API 讀不到歷史，所以自己存）＋ `tgmux history`
+- 🚧 中心化 hub 服務：多台機器共用上下文（HTTP、bearer token、TLS 由反向代理處理）
+- 🚧 稽核日誌
+
+## 之後
+- ⬜ 定時任務（`/schedule`、`tgmux schedule`）
+- ⬜ 多 bot 同群協作（Bot API 10.0 起支援 bot-to-bot）、handoff
+- ⬜ Workflow、用量帳本（usage ledger）
+- ⬜ 原生串流 sendMessageDraft、Rich Messages
+- ⬜ 沙箱（bwrap）
