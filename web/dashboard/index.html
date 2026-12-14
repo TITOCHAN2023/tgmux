@@ -40,14 +40,63 @@
   </section>
 
   <section id="tab-schedules" class="tab" hidden>
-    <div class="head"><h1>定時任務</h1><span id="schedules-meta" class="muted"></span></div>
+    <div class="head"><h1>定時任務</h1><span id="schedules-meta" class="muted"></span><button id="sched-new" class="link">新增定時任務</button></div>
+    <form id="sched-form" class="form" hidden novalidate>
+      <h2 id="sched-form-title">新增定時任務</h2>
+      <div class="grid">
+        <label>Bot<select id="f-bot"></select></label>
+        <label>聊天 ID<input id="f-chat" inputmode="numeric" placeholder="-1001234567890"></label>
+        <label>話題 ID<input id="f-thread" inputmode="numeric" placeholder="選填"></label>
+        <label>名稱<input id="f-name" maxlength="100" placeholder="選填"></label>
+      </div>
+      <label>時間<input id="f-spec" placeholder="0 9 * * * ／ every 2h ／ 每天9:00 ／ 30m（只靠訊息觸發時留空）"></label>
+      <div id="f-preview" class="muted small"></div>
+      <label>內容（prompt）<textarea id="f-prompt" rows="4" maxlength="8000"></textarea></label>
+      <div class="checks">
+        <label><input type="checkbox" id="f-silent"> 靜默</label>
+        <label><input type="checkbox" id="f-newtopic"> 每次開新話題</label>
+        <label><input type="checkbox" id="f-workdays"> 只在工作日</label>
+        <label class="inline">日曆<input id="f-calendar" placeholder="default" size="10"></label>
+        <label class="create-only"><input type="checkbox" id="f-untildone"> 直到完成</label>
+        <label class="inline create-only">截止<input id="f-deadline" placeholder="7d ／ 2027-01-31" size="12"></label>
+      </div>
+      <div id="f-calendars" class="muted small"></div>
+      <div class="grid">
+        <label>前置條件（bash，exit 0 才執行）<input id="f-if" placeholder="test -f /srv/ready.flag"></label>
+        <label>前置條件逾時<input id="f-iftimeout" placeholder="30s"></label>
+        <label>Agent<select id="f-agent"></select></label>
+        <label>模型<input id="f-model" placeholder="跟隨 agent 設定"></label>
+        <label>連續失敗幾次通知建立者<input id="f-notify" inputmode="numeric" placeholder="3（0 = 不通知）"></label>
+        <label>建立者 Telegram user id<input id="f-creator" inputmode="numeric" placeholder="訊息觸發必填"></label>
+      </div>
+      <div class="grid">
+        <label>訊息觸發（正規表示式）<input id="f-onmsg" placeholder="部署失敗|deploy failed"></label>
+        <label>只看這個 bot<input id="f-frombot" placeholder="選填：bot 名稱或 @username"></label>
+        <label>每小時上限<input id="f-perhour" inputmode="numeric" placeholder="6"></label>
+        <label>合併時間<input id="f-debounce" placeholder="30s"></label>
+      </div>
+      <p class="muted small">前置條件在主機上以 daemon 的使用者身分、會話的工作目錄執行（不經沙箱），等同於讓這個任務在主機上跑任意指令。</p>
+      <p id="f-error" class="error" hidden></p>
+      <div class="buttons"><button type="submit" class="primary" id="f-save">儲存</button><button type="button" id="f-cancel">取消</button></div>
+    </form>
     <div class="scroll">
       <table>
         <thead><tr><th>ID</th><th>時間</th><th>內容</th><th>Bot · 聊天 / 話題</th><th>狀態</th><th>下次執行</th><th>帳本</th><th>操作</th></tr></thead>
         <tbody id="schedules"></tbody>
       </table>
     </div>
-    <p id="schedules-empty" class="muted" hidden>目前沒有定時任務。在 Telegram 用 <code>/schedule 每天9:00 內容</code> 新增。</p>
+    <p id="schedules-empty" class="muted" hidden>目前沒有定時任務。按「新增定時任務」，或在 Telegram 用 <code>/schedule 每天9:00 內容</code> 新增。</p>
+  </section>
+
+  <section id="tab-runs" class="tab" hidden>
+    <div class="head"><h1>執行紀錄</h1><span id="runs-meta" class="muted"></span><a href="#schedules">回定時任務</a></div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>開始</th><th>觸發</th><th>狀態</th><th>耗時</th><th>位置</th><th>說明</th><th>訊息</th></tr></thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </div>
+    <p id="runs-empty" class="muted" hidden>還沒有執行紀錄。</p>
   </section>
 
   <section id="tab-usage" class="tab" hidden>

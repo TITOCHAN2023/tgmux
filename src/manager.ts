@@ -47,6 +47,8 @@ interface Live {
   pendingForks?: { target: Target; task: string }[];
   /** /rename while busy: synced to the CLI's native session name when the turn ends. */
   pendingName?: string;
+  /** Automation: resolved when the current turn ends (schedule run history). */
+  turnWaiters?: ((state: 'done' | 'error' | 'interrupted') => void)[];
 }
 
 interface PendingAsk {
@@ -68,8 +70,21 @@ export interface InboundMessage {
   attachments?: string[];
   /** Telegram user id of the sender (usage attribution). */
   fromId?: number;
-  /** Automation (schedules / hand-offs): post this notice first; suppress the streamed reply when silent; throw on failure. */
-  auto?: { notice?: string; silent?: boolean };
+  /**
+   * Automation (schedules / hand-offs): post this notice first; suppress the streamed reply when silent; throw on failure.
+   * `agent` / `model` apply only when this message creates the session.
+   */
+  auto?: { notice?: string; silent?: boolean; agent?: string; model?: string };
+}
+
+/** What onMessage reports for automated messages (schedule run history). */
+export interface AutoResult {
+  sessionId: string;
+  noticeId?: number;
+  /** Resolves when the CLI turn ends. */
+  done: Promise<'done' | 'error' | 'interrupted'>;
+  /** E.g. an existing session kept its own agent. */
+  note?: string;
 }
 
 const SYSTEM_PROMPT = `You are talking to the user through Telegram via Tgmux.
@@ -81,7 +96,7 @@ To push an extra message or a file to the same chat, run:
 Files the user uploads are saved locally and their absolute paths are given in the message.
 To read earlier messages of this chat (Telegram bots cannot fetch history themselves), run:
   tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query text] [--json]
-Scheduled / recurring prompts for this chat: tgmux schedule add "<cron | every 2h | 30m | 每天9:00>" "<prompt>" [--until-done] (see tgmux schedule --help).
+Scheduled / recurring prompts for this chat: tgmux schedule add "<cron | every 2h | 30m | 每天9:00>" "<prompt>" [--until-done] [--workdays] [--if '<cmd>'] [--new-topic] [--on-message '<regex>'] (see tgmux schedule --help).
 Other bots of this daemon: tgmux bots lists them; tgmux handoff <bot> 'message' hands the next step to one in this chat/topic.
 Keep replies concise; long outputs are split into several Telegram messages.`;
 
@@ -127,14 +142,26 @@ export class Manager {
 
   // ---------------------------------------------------------------- inbound
 
-  async onMessage(m: InboundMessage): Promise<void> {
+  async onMessage(m: InboundMessage): Promise<AutoResult | void> {
     if (await this.answerByText(m)) return;
     const key = keyOf(m.target);
-    const rec = this.store.activeFor(key) ?? this.createSession(m.target);
+    const existing = this.store.activeFor(key);
+    const rec = existing ?? this.createSession(m.target, undefined, m.auto);
     const live = this.liveOf(rec);
     live.lastActive = Date.now();
+    // ---- automation: per-task agent/model only for a new session; turn-end promise for the run history
+    let autoNote: string | undefined;
+    if (existing && m.auto && ((m.auto.agent && m.auto.agent !== rec.agent) || (m.auto.model && m.auto.model !== rec.model))) {
+      autoNote = `沿用這裡已有的會話（${rec.agent}${rec.model ? ` / ${rec.model}` : ''}）；任務的 agent / 模型只在新開會話時生效`;
+    }
+    const done = m.auto ? new Promise<'done' | 'error' | 'interrupted'>((r) => (live.turnWaiters ??= []).push(r)) : undefined;
+    let noticeId: number | undefined;
+    // Group context (src/group-context.ts): what this bot missed since its last turn.
+    const missed = m.auto ? undefined : await this.promptPrefix?.(m).catch((e) => void warn('group context', e?.message));
+    this.turnSeen?.(m.target);
 
     let prompt = m.text.trim();
+    if (prompt && missed) prompt = `${missed}\n\n${prompt}`;
     if (m.attachments?.length) {
       prompt += `\n\n[User attached files]\n${m.attachments.map((p) => `- ${p}`).join('\n')}`;
     }
@@ -142,7 +169,7 @@ export class Manager {
     if (m.fromId) live.callerId = m.fromId;
     if (rec.lastPrompt !== prompt || (m.fromId && rec.callerId !== m.fromId)) this.store.update(rec, { lastPrompt: prompt, ...(m.fromId ? { callerId: m.fromId } : {}) });
 
-    if (m.auto?.notice) await this.tx.send(m.target, m.auto.notice).catch((e) => warn('auto notice', e?.message));
+    if (m.auto?.notice) noticeId = await this.tx.send(m.target, m.auto.notice).catch((e) => void warn('auto notice', e?.message));
     if (m.auto?.silent && !live.busy) {
       live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0 });
       live.busy = true;
@@ -166,6 +193,32 @@ export class Manager {
       await this.endTurn(live, 'error', e?.message || String(e));
       if (m.auto) throw e;
     }
+    if (m.auto && done) return { sessionId: rec.id, noticeId, done, ...(autoNote ? { note: autoNote } : {}) };
+  }
+
+  // ---- group context + automation hooks (src/group-context.ts, src/schedule/)
+  private promptPrefix?: (m: InboundMessage) => Promise<string | undefined>;
+  private turnSeen?: (t: Target) => void;
+
+  /** `prefix` returns text to put before a user's prompt (missed group messages); `seen` marks that the bot took a turn there. */
+  setGroupContext(prefix: (m: InboundMessage) => Promise<string | undefined>, seen: (t: Target) => void): void {
+    this.promptPrefix = prefix;
+    this.turnSeen = seen;
+  }
+
+  /** Telegram user who started the session's current turn (schedule creator for `tgmux schedule add`). */
+  callerOf(sessionId: string): number | undefined {
+    return this.live.get(sessionId)?.callerId;
+  }
+
+  /** Working directory a new message in `target` would use (schedule preconditions). */
+  cwdFor(target: Target): string {
+    return this.store.activeFor(keyOf(target))?.cwd ?? this.prefCwd(keyOf(target));
+  }
+
+  /** Agent id a message in `target` would use. */
+  agentFor(target: Target): string {
+    return this.store.activeFor(keyOf(target))?.agent ?? this.prefAgent(keyOf(target));
   }
 
   async command(target: Target, cmd: string, arg: string): Promise<string | undefined> {
@@ -1143,9 +1196,11 @@ export class Manager {
 
   // ---------------------------------------------------------------- internals
 
-  private createSession(target: Target, cwd?: string): SessionRec {
+  private createSession(target: Target, cwd?: string, over?: { agent?: string; model?: string }): SessionRec {
     const key = keyOf(target);
-    const rec = this.store.create(target, cwd ?? this.prefCwd(key), this.prefAgent(key));
+    const agent = over?.agent && this.cfg.agents[over.agent] ? over.agent : this.prefAgent(key);
+    const rec = this.store.create(target, cwd ?? this.prefCwd(key), agent);
+    if (over?.model) this.store.update(rec, { model: over.model });
     log(`session ${rec.id.slice(0, 8)} created for ${key} (${rec.agent}, ${rec.cwd})`);
     audit('session.create', { session: rec.id, chatId: target.chatId, threadId: target.threadId ?? 0, agent: rec.agent, cwd: rec.cwd });
     return rec;
@@ -1255,6 +1310,7 @@ export class Manager {
     live.lastActive = Date.now();
     void this.display.turnEnd(live.rec);
     this.creds.endTurn(live.rec.id);
+    for (const w of live.turnWaiters?.splice(0) ?? []) w(state);
     if (reply?.running) await reply.finish(state, note);
     void this.afterTurn(live).catch((e) => warn('after turn', e?.message));
   }
@@ -1281,12 +1337,15 @@ export class Manager {
     // /fork: until the forked CLI reports its own id, launch from the parent's id.
     const fork = rec.forkOf?.native && !rec.cliSessionId ? rec.forkOf.cliSessionId : undefined;
     const claudeFork = !!fork && isClaudeDriver(this.cfg.agents[rec.agent]?.driver);
+    // Per-session model (scheduled tasks with --model): agent option for most drivers, --model for Claude.
+    const modelArgs = rec.model && isClaudeDriver(this.cfg.agents[rec.agent]?.driver) ? ['--model', rec.model] : [];
+    const baseArgs = [...this.cfg.extraArgs, ...modelArgs];
     return {
       command: this.cfg.agents[rec.agent]?.command ?? [],
-      agentOptions: this.cfg.agents[rec.agent]?.options ?? {},
+      agentOptions: { ...(this.cfg.agents[rec.agent]?.options ?? {}), ...(rec.model ? { model: rec.model } : {}) },
       cwd: rec.cwd,
       permissionMode: this.cfg.permissionMode,
-      extraArgs: claudeFork ? [...this.cfg.extraArgs, '--fork-session'] : this.cfg.extraArgs,
+      extraArgs: claudeFork ? [...baseArgs, '--fork-session'] : baseArgs,
       resumeId: rec.cliSessionId ?? (claudeFork ? fork : undefined),
       forkFrom: claudeFork ? undefined : fork,
       systemPrompt: SYSTEM_PROMPT,
@@ -1583,5 +1642,7 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 /screenshot（/shot）傳一張終端截圖（tmux 型 agent）
 /display screenshot|hidden 執行中持續更新終端截圖／隱藏
 回覆上方是狀態列：狀態、agent、經過時間、目前的工具；按鈕可停止、截圖、開終端，結束後可重試
+/schedule 定時任務（/schedule list、/schedule runs &lt;id&gt;）
+/introduce 自我介紹（agent、怎麼叫我、同 daemon 的其他 bot）
 
 直接傳文字、圖片或檔案就會交給 CLI。`;

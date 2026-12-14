@@ -79,6 +79,25 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 const SESSION_ID_RE = /^[0-9a-f-]{36}$/;
+const MAX_FORM_BODY = 16 * 1024;
+
+function readBody(req: http.IncomingMessage, limit: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new Error('body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
 
 export class Dashboard {
   readonly settings: DashboardSettings;
@@ -206,7 +225,13 @@ export class Dashboard {
       if (p === '/api/sessions') return this.json(res, 200, { sessions: this.backend.listSessions() });
       if (p === '/api/schedules') {
         const sb = this.backend.schedules;
-        return sb ? this.json(res, 200, { schedules: sb.list(), tz: sb.tz }) : this.json(res, 404, { error: 'schedules unavailable' });
+        return sb ? this.json(res, 200, { schedules: sb.list(), tz: sb.tz, ...(sb.meta ? { meta: sb.meta() } : {}) }) : this.json(res, 404, { error: 'schedules unavailable' });
+      }
+      const runs = /^\/api\/schedules\/([0-9a-f]{8})\/runs$/.exec(p);
+      if (runs) {
+        const sb = this.backend.schedules;
+        if (!sb?.runs || !sb.has(runs[1])) return this.json(res, 404, { error: '找不到這個定時任務' });
+        return this.json(res, 200, { runs: sb.runs(runs[1]), tz: sb.tz });
       }
       if (p === '/api/agents') return this.json(res, 200, { agents: this.agents() });
       if (p === '/api/config') return this.json(res, 200, { config: redact(this.cfg), dashboard: this.publicSettings() });
@@ -223,7 +248,10 @@ export class Dashboard {
     if (!isSameOrigin(req.headers, this.origins())) return this.json(res, 403, { error: 'cross-origin request refused' });
     const csrf = req.headers[CSRF_HEADER];
     if (!verifyCsrf(this.tokens.current(), cookie, Array.isArray(csrf) ? csrf[0] : csrf)) return this.json(res, 403, { error: 'bad csrf token' });
-    if (Number(req.headers['content-length'] || 0) > 1024) return this.json(res, 413, { error: 'body too large' });
+    // Schedule create / edit / preview carry a JSON body; every other POST has none.
+    const withBody = p === '/api/schedules' || p === '/api/schedules/preview' || /^\/api\/schedules\/[0-9a-f]{8}\/update$/.test(p);
+    if (Number(req.headers['content-length'] || 0) > (withBody ? MAX_FORM_BODY : 1024)) return this.json(res, 413, { error: 'body too large' });
+    if (withBody) return this.scheduleWrite(req, res, p);
     req.resume();
 
     if (p === '/api/logout') {
@@ -261,6 +289,45 @@ export class Dashboard {
     log(`dashboard: writable terminal link for ${id.slice(0, 8)} from ${this.remote(req)}`);
     audit('dashboard.term_link', { session: id, remote: this.remote(req) });
     return this.json(res, 200, { path: link.url.slice(this.baseUrl().length), exp: link.exp });
+  }
+
+  /** POST /api/schedules (create), /api/schedules/preview, /api/schedules/:id/update — JSON bodies, after the same auth/CSRF checks. */
+  private async scheduleWrite(req: http.IncomingMessage, res: http.ServerResponse, p: string): Promise<void> {
+    const sb = this.backend.schedules;
+    if (!sb?.create || !sb.update || !sb.preview) {
+      req.resume();
+      return this.json(res, 404, { error: 'schedules unavailable' });
+    }
+    if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+      req.resume();
+      return this.json(res, 415, { error: 'expected application/json' });
+    }
+    let body: any;
+    try {
+      body = JSON.parse(await readBody(req, MAX_FORM_BODY));
+    } catch {
+      return this.json(res, 400, { error: 'bad JSON body' });
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return this.json(res, 400, { error: 'bad JSON body' });
+    try {
+      if (p === '/api/schedules/preview') {
+        return this.json(res, 200, { ...sb.preview(String(body.spec ?? ''), body.workdays ? (typeof body.calendar === 'string' && body.calendar.trim()) || true : undefined), tz: sb.tz });
+      }
+      if (p === '/api/schedules') {
+        const v = sb.create(body);
+        log(`dashboard: schedule create ${v.id} from ${this.remote(req)}`);
+        audit('dashboard.schedule', { id: v.id, action: 'create', remote: this.remote(req) });
+        return this.json(res, 200, { schedule: v });
+      }
+      const id = p.split('/')[3];
+      if (!sb.has(id)) return this.json(res, 404, { error: '找不到這個定時任務' });
+      const v = sb.update(id, body);
+      log(`dashboard: schedule update ${id} from ${this.remote(req)}`);
+      audit('dashboard.schedule', { id, action: 'update', remote: this.remote(req) });
+      return this.json(res, 200, { schedule: v });
+    } catch (e: any) {
+      return this.json(res, 400, { error: String(e?.message || e) });
+    }
   }
 
   private login(req: http.IncomingMessage, res: http.ServerResponse, url: URL, presented: string): void {

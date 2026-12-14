@@ -113,6 +113,12 @@ export class RecordingTransport implements Transport {
     return this.inner.draft ? this.inner.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
   }
 
+  /** Pass-through: forum topics for /fork and scheduled --new-topic runs. */
+  createTopic(chatId: number, name: string): Promise<number> {
+    if (!this.inner.createTopic) return Promise.reject(new Error('topics are not supported here'));
+    return this.inner.createTopic(chatId, name);
+  }
+
   /** Record edits still waiting for their debounce (call on shutdown). */
   flush(): void {
     for (const [key, p] of this.pendingEdits) {

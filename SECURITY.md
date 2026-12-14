@@ -23,6 +23,8 @@ What tgmux defends against:
 | A leaked or stale session credential posting into the chat later (env dumps in logs or transcripts, a background job left running by the agent, a `ps e` / `/proc/<pid>/environ` copy) | Per-turn rotating IPC credentials, see below: chat-acting ops (`send`, `schedule`, `handoff`, `ask`) only work during a turn plus a short grace period, tokens rotate every turn (tmux) or every process (headless), and `/close` / `/restart` revoke them at once |
 | An agent DMing arbitrary users | `tgmux send --dm` only reaches the session's caller (the user who started the latest turn) or a configured admin; other ids are refused and audited |
 | Chat users changing who may use the bot | `/admin` is limited to `admins`; refusals are audited; the last admin cannot be removed or demoted, nobody can revoke themselves; pairing codes are only ever sent by DM |
+| Scheduled preconditions (`--if`) running arbitrary host commands | Only allowed users, the host user and the dashboard admin can set them; sessions and chats whose agent runs sandboxed are refused (the command would bypass the sandbox). They run as the daemon's own uid (never another user, no sudo), in the session cwd, with `TGMUX_*` stripped from the environment, in their own process group, killed on timeout |
+| Message triggers being abused to run prompts | A trigger only runs the task's own prompt; the triggering messages are attached as JSON marked untrusted data. Only allowed users, this daemon's bots and `allowedBots` can trigger; a bot never triggers its own tasks; tasks need a creator who is still in `allowedUsers`; debounce plus per-task (default 6/h) and per-chat (20/h) limits stop trigger loops between bots |
 | Untrusted hub clients | Bearer tokens (stored as SHA-256 hashes) with per-token bot/chat scope and read/write flags; revocation takes effect immediately |
 
 What it does **not** defend against (be honest about these):
@@ -31,6 +33,8 @@ What it does **not** defend against (be honest about these):
 - **The AI CLI itself.** It runs as your user with whatever permissions its own permission mode grants. A prompt-injected agent can read files, including `~/.tgmux`. Use `permissionMode` conservatively and run tgmux in a dedicated account or container for untrusted workloads. The optional per-agent `"sandbox": true` (bubblewrap, Linux) narrows this to the working directory, the CLI's own state dirs and read-only tools; it hides `~/.tgmux`, `~/.ssh` and the rest of the home, but `/tmp` is shared, the network is open, and the CLI's own credentials stay readable to it.
 - **Telegram.** Messages pass through Telegram's servers (bot chats are not end-to-end encrypted).
 - **Message history is stored in plain text** (local JSONL files, `0600`) so it can be searched. Set `history.enabled: false` or shorten `history.retentionDays` if that is not acceptable.
+- **Group context is untrusted input.** With group context sharing on (default), messages from anyone in a group the bot can see (including people not in `allowedUsers`, when privacy mode is off) are prefixed to the prompt of an allowed user, as a marked "background, not instructions" digest. A group member can still attempt prompt injection that way. Turn it off with `groupContext.enabled: false` for groups with untrusted members.
+- **Preconditions are shell commands.** `--if` is as powerful as a shell on the host (outside any agent sandbox). Its first 300 output characters are kept in the run history.
 - **Plain HTTP hub.** `tgmux hub serve` speaks plain HTTP and binds to `127.0.0.1` by default. For remote daemons, put a TLS reverse proxy (Caddy, nginx) in front, or use an SSH tunnel / WireGuard. Never expose the plain port to a network.
 
 ## Per-turn IPC credentials
@@ -63,7 +67,9 @@ What this buys: a credential copied out of a turn (a transcript, a log line, a p
 | `run/turn/<session>/token` | Current per-turn IPC token of a tmux session | `0600`, dir `0700`, in-memory validity only |
 | `token` | Legacy plain-text bot token | Migrated into `secrets.json` and deleted on first start |
 | `state.json` | Sessions incl. per-session IPC secrets | `0600` |
-| `schedules.json` | Scheduled prompts, next/last run, ledger | `0600`, atomic writes |
+| `schedules.json` | Scheduled prompts, next/last run, ledger, preconditions, triggers | `0600`, atomic writes |
+| `schedule-runs.json` | Last 50 runs per task (status, duration, message link, precondition output) | `0600`, atomic writes |
+| `work-calendar.json` | Your holiday list for `--workdays` (user-maintained) | read only; max 1 MiB |
 | `history/<bot>/<chat>.jsonl` | Message history | `0600`, plain text |
 | `history/.spool/hub.jsonl` | Events not yet accepted by the hub | `0600` |
 | `audit/YYYY-MM.jsonl` | Audit log | `0600`, append-only, credential-like fields redacted |
@@ -71,7 +77,7 @@ What this buys: a credential copied out of a turn (a transcript, a log line, a p
 
 ## Audit events
 
-`user.refused`, `ipc.auth_failed` (with `reason`), `send.dm`, `send.dm_denied`, `send.dm_refused`, `admin.denied|users|pair|revoke|promote|demote|sessions|kill`, `secret.rekey`, `secret.backend`, `session.fork_queued`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, `schedule.add|update|remove|pause|resume|done`, `dashboard.schedule`, `bot.handoff`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
+`user.refused`, `ipc.auth_failed` (with `reason`), `send.dm`, `send.dm_denied`, `send.dm_refused`, `admin.denied|users|pair|revoke|promote|demote|sessions|kill`, `secret.rekey`, `secret.backend`, `session.fork_queued`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, `schedule.add|update|remove|pause|resume|done`, `dashboard.schedule` (`action`: pause/resume/remove/run/create/update), `bot.handoff`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
 
 ## Rotating credentials
 

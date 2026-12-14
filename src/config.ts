@@ -98,6 +98,10 @@ export interface Config {
   };
   /** IANA time zone for schedules (cron, "每天9:00", ISO times without offset). Default: host zone; env TGMUX_TIMEZONE wins. */
   timezone?: string;
+  /** Holiday list for `tgmux schedule --workdays` (format: src/schedule/calendar.ts). Default $TGMUX_HOME/work-calendar.json. */
+  workCalendar?: string;
+  /** Group context sharing: an addressed bot first sees what it missed in the group (src/group-context.ts). Default on. */
+  groupContext?: { enabled?: boolean; maxMessages?: number; maxChars?: number };
   /**
    * Several Telegram bots in one daemon (see src/bots.ts). Absent = one bot whose token
    * is the `bot-token` secret. The first entry is the primary bot.

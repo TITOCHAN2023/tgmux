@@ -42,6 +42,8 @@ export interface SessionRec {
   display?: 'hidden' | 'screenshot';
   /** Telegram user who started the latest turn (`tgmux send --dm caller`). */
   callerId?: number;
+  /** Model override for this session (scheduled task --model); passed to the CLI at launch. */
+  model?: string;
 }
 
 /** Chat-wide (all topics) preferences. */

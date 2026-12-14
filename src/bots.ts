@@ -119,6 +119,10 @@ export interface BotRuntime {
   username?: string;
   /** Can this bot post in the chat? undefined = unknown. */
   canPost?: (chatId: number) => Promise<boolean | undefined>;
+  /** getMe can_read_all_group_messages (false = Telegram privacy mode on). */
+  canReadAll?: boolean;
+  /** Admin of the chat (sees all messages even with privacy mode on)? */
+  isAdmin?: (chatId: number) => Promise<boolean | undefined>;
 }
 
 export interface BotRow {

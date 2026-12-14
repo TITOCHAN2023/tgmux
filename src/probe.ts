@@ -48,19 +48,20 @@ export function looksLikeToken(t: string): boolean {
 }
 
 export type TokenCheck =
-  | { ok: true; id: number; username: string }
+  | { ok: true; id: number; username: string; /** getMe can_read_all_group_messages (false = privacy mode on). */ canReadAll?: boolean }
   | { ok: false; kind: 'unauthorized' | 'network' | 'other'; error: string };
 
 /** getMe through the same proxy logic as the daemon. Never echoes the token. */
 export async function checkBotToken(token: string, timeoutSeconds = 15): Promise<TokenCheck> {
   const agent = proxyAgent();
+  const apiRoot = process.env.TGMUX_TELEGRAM_API?.replace(/\/+$/, '') || undefined;
   const bot = new Bot(token, {
-    client: { timeoutSeconds, baseFetchConfig: agent ? { agent, compress: true } : { compress: true } },
+    client: { apiRoot, timeoutSeconds, baseFetchConfig: agent ? { agent, compress: true } : { compress: true } },
   });
   const scrub = (s: string) => s.split(token).join('<token>');
   try {
     const me = await bot.api.getMe();
-    return { ok: true, id: me.id, username: me.username ?? '' };
+    return { ok: true, id: me.id, username: me.username ?? '', canReadAll: me.can_read_all_group_messages };
   } catch (e: any) {
     if (e instanceof GrammyError) {
       const kind = e.error_code === 401 || e.error_code === 404 ? 'unauthorized' : 'other';
