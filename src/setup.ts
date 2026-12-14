@@ -14,6 +14,7 @@ import { PRIVACY_HINT } from './introduce.js';
 import { formatCode, mintPairingCode, PAIR_TTL_MS } from './pairing.js';
 import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, type TokenCheck } from './probe.js';
 import { daemonPid, startDaemon } from './service.js';
+import { groupSetupStep, parseWorkspaceId } from './group/setup.js';
 
 export const PERMISSION_MODES: { id: string; desc: string }[] = [
   { id: 'default', desc: '每次要用工具都在 Telegram 問你（最安全）' },
@@ -37,6 +38,8 @@ export interface SetupFlags {
   help: boolean;
   /** `--add-bot [name]`: register another bot (token under secret bot-token-<name>, appended to `bots`). */
   addBot?: string | true;
+  /** `--workspace-chat <id>`: forum supergroup for /g topics (config group.workspaceChatId). */
+  workspaceChat?: number;
 }
 
 export function parseSetupArgs(argv: string[]): SetupFlags {
@@ -99,6 +102,9 @@ export function parseSetupArgs(argv: string[]): SetupFlags {
         } else f.addBot = true;
         break;
       }
+      case '--workspace-chat':
+        f.workspaceChat = parseWorkspaceId(val());
+        break;
       case '-h':
       case '--help':
         f.help = true;
@@ -124,6 +130,7 @@ export const SETUP_HELP = `tgmux setup — 互動式設定（token、預設 agen
     --skip-verify              不呼叫 Telegram getMe 驗證 token
     --no-pair                  不產生配對碼
     --start                    完成後在背景啟動 daemon
+    --workspace-chat <id>      /g 工作區：開啟話題的群組 id（-100…；bot 要是可管理話題的管理員）
 
 新增另一個 bot（同一個 daemon 跑多個 bot，各自的會話、偏好和紀錄分開）：
   tgmux setup --add-bot [名稱]                         互動式
@@ -504,6 +511,7 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
     patch.allowedUsers = users;
     patch.admins = cfg.admins.length ? cfg.admins : [users[0]];
   }
+  if (f.workspaceChat) patch.group = { ...(cfg.group ?? {}), workspaceChatId: f.workspaceChat };
   writeConfigPatch(patch);
   console.log(`✓ 已寫入 ${paths.config}`);
 
@@ -600,6 +608,13 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
     // 5. pairing
     const hasUsers = cfg.allowedUsers.length > 0 || !!f.allowedUsers?.length;
     if (f.pair && (!hasUsers || (await p.confirm('要產生配對碼，加入其他 Telegram 使用者嗎？', false)))) printPairing();
+
+    // 5b. /g workspace (src/group/)
+    const groupPatch = f.workspaceChat ? { group: { ...(cfg.group ?? {}), workspaceChatId: f.workspaceChat } } : await groupSetupStep(p, cfg);
+    if (groupPatch) {
+      writeConfigPatch(groupPatch);
+      console.log('✓ 已設定 /g 工作區');
+    }
 
     // 6. more bots
     if (await p.confirm('要再加一個 bot 嗎？（同一個 daemon 跑多個 bot，例如一個 Claude、一個 Codex）', false)) {

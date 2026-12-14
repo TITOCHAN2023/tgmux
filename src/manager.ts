@@ -1644,5 +1644,8 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 回覆上方是狀態列：狀態、agent、經過時間、目前的工具；按鈕可停止、截圖、開終端，結束後可重試
 /schedule 定時任務（/schedule list、/schedule runs &lt;id&gt;）
 /introduce 自我介紹（agent、怎麼叫我、同 daemon 的其他 bot）
+/g [名稱] 一個需求一個專屬空間（新話題或真群組；--start 直接開工、--agents、--dir、--branch）
+/t [標題]、/tw [標題] 在這個 Forum 群組開新話題（/tw 先建 git worktree）
+/reply-mode chat|topic|group 私聊裡每則新訊息怎麼開會話
 
 直接傳文字、圖片或檔案就會交給 CLI。`;

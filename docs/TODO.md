@@ -15,6 +15,16 @@
 - ⬜ `/rename` 不帶名稱時讓 Claude 自己取名（botmux 的 bareRenamePassthrough）；Claude `/rename` 尚未在真機上驗證（付費 CLI）
 - ⬜ `/fork` 排隊在 daemon 重啟後不保留（botmux 也是請使用者重送）
 
+## 一個需求一個空間（/g，subagent group）
+- ✅ Bot API 查證：10.5 沒有任何讓 bot 建群的方法（只有 createForumTopic、request_chat 按鈕讓使用者自己選群）
+- ✅ 話題後端（預設）：工作區 Forum 群組（`group.workspaceChatId`、`/workspace`）或目前的 Forum／私聊話題；t.me 回執、話題顏色、`editForumTopic` 改名；沒地方開時回覆設定步驟；`tgmux setup`／`tgmux doctor` 有對應步驟和檢查
+- ✅ 真群組後端（選用）：`tgmux group login|logout|status`（gramjs，session 加密存放），建超級群、加 bot 並設管理員、邀請連結；整個群一個會話（不用 @）
+- ✅ `--start`（來源標註、轉發引用訊息）、`--agents`（含 @ 提及、選出負責建立的 bot）、`--dir`、`--branch`（git worktree，安全檢查）、`groupCreation` 預設值、自動標題（一次性 CLI，haiku，清理環境變數、逾時、重試、退回前 20 字、沙箱時關閉、手動改名優先）
+- ✅ `/t`、`/tw`、私聊 `/reply-mode chat|topic|group`
+- ⬜ botmux 的 `--tag`／`--avatar`／`--card`／`--role-profile`、`/dismiss`、Dashboard 建群頁、`/invite all`
+- ⬜ 真群組模式：改用 Bot API 10.x 的 `request_chat`（KeyboardButtonRequestChat，使用者在選單裡自己建群、bot 自動成為管理員）當作不需要帳號登入的第三種方式
+- ⬜ 真群組模式未在真帳號上驗證（測試全用假 client）；gramjs（`telegram`）已封存，之後可換成維護中的分支 `teleproto`（程式已會自動嘗試載入）
+
 ## CLI 接入（tmux 優先）
 - ✅ Claude Code：tmux TUI，用 hooks 和 transcript 取得輸出
 - ✅ Codex：app-server 走 unix socket，tmux 裡跑 `codex --remote` 當 TUI

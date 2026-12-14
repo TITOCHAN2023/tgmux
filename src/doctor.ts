@@ -12,6 +12,8 @@ import { cronInstalled, daemonPid, systemdUserAvailable, unitName, unitPath } fr
 import { loadBotToken, resolveBots, type BotSpec } from './bots.js';
 import { PRIVACY_HINT } from './introduce.js';
 import { calendarFile, WorkCalendars } from './schedule/calendar.js';
+import { secrets } from './config.js';
+import { groupChecks } from './group/setup.js';
 
 export type Status = 'ok' | 'warn' | 'fail' | 'info';
 export interface Check {
@@ -212,6 +214,8 @@ export async function runDoctor(opts: { offline?: boolean } = {}): Promise<numbe
   }
 
   if (cfg) for (const c of await extraBotChecks(cfg, !!opts.offline)) print(c);
+  // ---- /g group creation (src/group/): workspace forum + real-group backend
+  if (cfg) for (const c of await groupChecks(cfg, { token, offline: !!opts.offline, store: secrets() })) print(c);
   if (cfg) {
     const c = calendarCheck(cfg);
     if (c) print(c);

@@ -14,6 +14,7 @@ import { handlePairMessage, PairLimiter } from './pairing.js';
 import { escapeHtml } from './render.js';
 import type { Target } from './store.js';
 import type { PhotoOpts, SendOpts, Transport } from './transport.js';
+import type { CommandMeta, RouteMessage } from './group/types.js';
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
 
@@ -155,8 +156,13 @@ export interface TelegramHooks {
   // ---- multi-bot / automation (src/bots.ts, src/schedule/)
   /** Which configured bot this is; its allowedUsers override the global list. */
   bot?: { name: string; allowedUsers?: number[]; allowedBots?: number[]; ownIds?: () => Set<number> };
-  /** Extra slash commands handled outside the Manager (e.g. /schedule); return HTML. */
-  commands?: Record<string, (target: Target, arg: string, userId: number) => Promise<string>>;
+  /** Extra slash commands handled outside the Manager (e.g. /schedule); return HTML ('' = already replied / nothing to say). */
+  commands?: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>>;
+  // ---- /g group creation (src/group/)
+  /** Extra "is this message for me" rule (a /g topic or real group: every message goes to the session). */
+  addressed?: (target: Target, rawText: string) => boolean;
+  /** Called before a non-command message reaches the Manager; true = consumed (private reply modes). Must not block. */
+  route?: (m: RouteMessage) => boolean;
   /** Called after login with the bot's identity and a membership probe. */
   onReady?: (info: {
     id: number;
@@ -166,9 +172,29 @@ export interface TelegramHooks {
     canReadAll?: boolean;
     /** Is the bot an admin of the chat (admins see every message even with privacy mode on)? */
     isAdmin?: (chatId: number) => Promise<boolean | undefined>;
+    /** Raw Bot API (grammY) for features outside the Transport, e.g. /g topics (src/group/). */
+    api?: Bot['api'];
   }) => void;
   /** false: the caller restores and shuts down the shared Manager itself (several bots). */
   lifecycle?: boolean;
+}
+
+/** /g: what command hooks get to know about the message (src/group/types.ts). */
+function commandMeta(msg: NonNullable<Context['message']>, raw: string): CommandMeta {
+  const r = msg.reply_to_message;
+  // In forums every topic message "replies" to the topic's first message; that is not a quote.
+  const quoted = r && !(msg.is_topic_message && r.message_id === msg.message_thread_id) && !r.forum_topic_created ? r : undefined;
+  const from = msg.from;
+  return {
+    messageId: msg.message_id,
+    chatType: msg.chat.type,
+    isForum: msg.chat.type === 'supergroup' ? !!msg.chat.is_forum : undefined,
+    chatTitle: 'title' in msg.chat ? msg.chat.title : undefined,
+    rawText: raw,
+    fromName: from ? [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username : undefined,
+    hasMedia: fileRefs(msg).length > 0,
+    ...(quoted ? { replyTo: { messageId: quoted.message_id, text: quoted.text ?? quoted.caption, hasMedia: fileRefs(quoted as any).length > 0, fromBot: !!quoted.from?.is_bot } } : {}),
+  };
 }
 
 /** Attachment refs for messages whose files were not downloaded. */
@@ -216,6 +242,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         return undefined;
       }
     },
+    api: bot.api,
   });
   const allowed = new Set(hooks.bot?.allowedUsers ?? cfg.allowedUsers);
   const allowedBots = new Set(hooks.bot?.allowedBots ?? []);
@@ -234,6 +261,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     if (mentionRe.test(text)) return true;
     mentionRe.lastIndex = 0;
     if (msg.reply_to_message?.from?.id === me.id) return true;
+    if (hooks.addressed?.(target, text)) return true; // /g: the whole topic / group is one session
     // Inside a forum topic that already has a session, every message continues it.
     return !!target.threadId && manager.hasSession(target);
   };
@@ -318,7 +346,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     const extra = cmd ? hooks.commands?.[cmd[1].toLowerCase()] : undefined;
     if (extra) {
       record(fileRefs(msg));
-      await tx.send(target, await extra(target, cmd![2].trim(), msg.from.id).catch((e) => escapeHtml(`錯誤：${e?.message || e}`)));
+      const out = await extra(target, cmd![2].trim(), msg.from.id, commandMeta(msg, raw)).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
+      if (out) await tx.send(target, out);
       return;
     }
     if (cmd) {
@@ -341,6 +370,15 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       record(fileRefs(msg));
       await tx.send(target, escapeHtml(`附件下載失敗：${e?.message || e}`));
       return;
+    }
+    // /g: private reply modes, auto-titles, rename notices (src/group/).
+    if (!cmd && hooks.route) {
+      const serviceTitle = msg.forum_topic_edited?.name ?? msg.new_chat_title;
+      const consumed = hooks.route({ target, text, rawText: raw, messageId: msg.message_id, fromId: msg.from.id, chatType: msg.chat.type, attachments, hasMedia: fileRefs(msg).length > 0, ...(serviceTitle !== undefined ? { serviceTitle } : {}) });
+      if (consumed) {
+        if (serviceTitle === undefined) record(attachments.length ? attachments : undefined);
+        return;
+      }
     }
     // Do not block the update loop (the stop button must stay responsive while Claude starts).
     void manager.onMessage({ target, text, messageId: msg.message_id, attachments, fromId: msg.from.id }).catch((e) => warn('onMessage', e?.message || e));
@@ -373,6 +411,14 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     ...(hooks.commands?.schedule ? [{ command: 'schedule', description: '定時任務（list / 新增 / 刪除）' }] : []),
     ...(hooks.commands?.bots ? [{ command: 'bots', description: '這個 daemon 的 bot' }] : []),
     ...(hooks.commands?.introduce ? [{ command: 'introduce', description: '自我介紹（agent、能力、怎麼叫我、其他 bot）' }] : []),
+    ...(hooks.commands?.g
+      ? [
+          { command: 'g', description: '一個需求一個專屬空間（新話題／新群組）' },
+          { command: 't', description: '在這個 Forum 群組開新話題和新會話' },
+          { command: 'tw', description: '同 /t，但先建 git worktree' },
+          { command: 'reply_mode', description: '私聊模式：chat / topic / group' },
+        ]
+      : []),
     { command: 'help', description: '說明' },
   ]).catch((e) => warn('setMyCommands', e.message));
 

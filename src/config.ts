@@ -4,6 +4,7 @@ import path from 'node:path';
 import { audit } from './audit.js';
 import { SecretStore } from './secrets.js';
 import { readPrivateFile } from './secure-fs.js';
+import type { GroupConfig, GroupCreationDefaults } from './group/types.js';
 
 /** How tgmux drives an agent CLI. */
 export type Driver =
@@ -62,6 +63,9 @@ export interface BotConfig {
    * never need it: their handoffs are delivered in-process.
    */
   allowedBots?: number[];
+  // ---- /g group creation (src/group/)
+  /** Defaults for /g from this bot: agents, autoStart, dir, backend, privateReplyMode. */
+  groupCreation?: GroupCreationDefaults;
 }
 
 /** Legacy `/mode` values. */
@@ -137,6 +141,8 @@ export interface Config {
    * "never" (turn tokens only).
    */
   ipc?: { turnGraceSeconds?: number; sessionSecret?: 'grace' | 'always' | 'never' };
+  // ---- /g group creation (src/group/types.ts): backend, workspace forum, auto-title, worktrees, MTProto
+  group?: GroupConfig;
 }
 
 export const HOME = process.env.TGMUX_HOME || path.join(os.homedir(), '.tgmux');

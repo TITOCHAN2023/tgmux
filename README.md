@@ -26,6 +26,7 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 - 每回合輪換的 IPC 憑證：`tgmux send` 等指令只在回合進行中（和結束後的寬限期）能對聊天室動作
 - 用量帳本：每回合的 token 用量寫進 `~/.tgmux/usage/`，回覆結尾顯示輸入／輸出 token 與上下文用量，`/usage`、`tgmux usage`、後台「用量」頁可查
 - 定時任務：`/schedule` 和 `tgmux schedule`（cron、`every 2h`、`30m`、`每天9:00`、`--until-done` 跟進）；工作日曆、Bash 前置條件、每次開新話題、按任務指定 agent／模型、連續失敗通知、執行紀錄；訊息觸發（群裡的訊息或其他 bot 的訊息觸發任務）；後台可新增、編輯、預覽
+- `/g`：一個需求一個專屬空間（新話題，或選用用你自己的帳號建真群組），整個空間是一個會話；`--start` 直接開工、`--agents` 帶上其他 bot、`--dir`／`--branch` 綁目錄和 git worktree、自動起標題；`/t`、`/tw`、私聊 `/reply-mode`
 - 一個 daemon 跑多個 bot，同一個群裡分工；`tgmux bots`、`tgmux handoff` 讓 bot 互相交接；群上下文共享（被叫到的 bot 先補看錯過的群組訊息）、`/introduce` 自我介紹
 
 ## 安裝
@@ -154,6 +155,10 @@ tgmux service uninstall
 | `/usage` | 目前會話、這個聊天今天和近 7 天的 token 用量 |
 | `/schedule …` | 定時任務：`/schedule 每天9:00 內容` 新增（可加 `新話題`、`靜默`、`--workdays`、`--if '…'` 等選項），`/schedule list`、`/schedule runs <id>`、`/schedule update <id> --…`、`/schedule remove\|pause\|resume\|run <id>` 管理 |
 | `/bots` | 列出這個 daemon 的 bot 和它們在不在這個聊天室 |
+| `/g [名稱] [選項]`（`/group`） | 一個需求一個專屬空間（新話題或真群組），見下方「一個需求一個空間」 |
+| `/t [標題]`、`/tw [標題]` | 在這個 Forum 群組開新話題和新會話；`/tw` 先建 git worktree |
+| `/reply-mode chat\|topic\|group` | 私聊裡每則新訊息怎麼開會話 |
+| `/workspace` | 管理者：把目前的 Forum 群組設為 `/g` 工作區 |
 | `/admin …` | 管理者專用（`admins`），見下方 |
 | `/introduce` | bot 自我介紹：用哪個 agent、能做什麼、怎麼叫它、同一個 daemon 的其他 bot；隱私模式開著時會提醒 |
 
@@ -398,6 +403,106 @@ tgmux schedule update <id> --no-on-message
 - 不寫時間只寫 `--on-message`，就是只靠訊息觸發的任務；暫停後訊息也不會觸發。一次性任務和 `--until-done` 任務不能設訊息觸發。
 - Telegram 的限制：群組裡的 bot 預設開著隱私模式，只收得到指令、@它 和回覆它的訊息，其他人的一般訊息收不到，也就無法觸發。要比對所有訊息，請在 @BotFather 關掉隱私模式，或把 bot 設為群組管理員（見下方「群上下文共享」）。同一個 daemon 的 bot 發的訊息不受影響，在 daemon 內部直接比對。
 
+## 一個需求一個空間：`/g`
+
+`/g <名稱>`（也可以寫 `/group`）幫一個需求開一個專屬空間，**整個空間就是一個 CLI 會話**，裡面不用 @ bot 就會回答。對齊 botmux 的「一鍵新建會話群」。
+
+Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法），所以 `/g` 有兩種後端，用法一樣：
+
+| | 話題模式（預設） | 真群組模式（選用） |
+|---|---|---|
+| 建出來的是 | Forum 超級群組裡的一個新話題 | 一個新的超級群組 |
+| 需要 | 一個開啟話題的「工作區」群組，bot 是可管理話題的管理員 | `tgmux group login`：用**你自己的 Telegram 帳號**建群 |
+| 其他 bot（`--agents`） | 已經在工作區裡的 bot | 自動加進新群並設為管理員 |
+| 回執 | 話題的 t.me 連結 | 加群邀請連結 |
+
+### 話題模式：設定工作區
+
+1. 在 Telegram 建一個群組 → 群組設定 → 開啟「話題（Topics）」
+2. 把 bot 加進去並設為管理員，至少勾選「管理話題」
+3. 在那個群組傳 `/workspace`（只有 `admins` 能用），或在 `config.json` 寫 `"group": { "workspaceChatId": -100… }`；`tgmux setup` 也會問，`tgmux setup -y --workspace-chat <id>` 可以腳本化
+
+`/g` 會開在哪裡：在 Forum 群組裡傳就開在那個群組；其他地方開在工作區；沒有工作區時，私聊會開私聊話題（要在 @BotFather 開 Threaded Mode）。都不行時會回覆上面三個步驟。`tgmux doctor` 會檢查工作區有沒有開話題、bot 有沒有管理話題權限。
+
+### 用法
+
+```text
+/g 卡片競態 bug                          開一個叫「卡片競態 bug」的話題，等你在裡面說需求
+/g                                      名稱先用「新會話 MM/DD HH:mm」，第一則訊息後自動起標題
+/g --start 排查購物車價格顯示錯誤          正文就是任務：建好就開工，標題自動產生
+（引用一則訊息）/g --start                 任務是被引用的那則訊息
+/g 支付重構 --agents codex --dir ~/pay --branch feat/refactor
+```
+
+| 選項 | 作用 |
+|---|---|
+| `--start` / `--no-start` | 正文當任務直接開工／只建不開工（覆蓋 `autoStart`） |
+| `--agents a,b` / `--no-agents` | 一起帶上這個 daemon 的其他 bot（名稱、@username 或 id）；在指令裡 @ 它們也一樣。沒 @ 誰的訊息由建立的 bot 回答，@ 誰就是誰接手 |
+| `--dir <路徑>` | 綁定工作目錄：空間裡每個 bot 開會話都用它 |
+| `--branch <分支>` | 從 `--dir`（或目前目錄）的倉庫建 git worktree 並綁定。會檢查：倉庫存在、分支名稱合法、分支沒有在別的 worktree 使用、目標路徑不存在（絕不覆蓋）。預設放在 `<倉庫>-worktrees/<分支>`，可用 `group.worktreeDir` 改 |
+| `--topic` / `--real` | 這次用話題／真群組 |
+| `--color <顏色>` | 話題圖示顏色：blue、yellow、purple、green、pink、red（預設輪流） |
+| `--` | 之後的內容都算名稱或任務 |
+
+- 選項只認第一行，第二行起原樣當任務；值有空白就加引號。缺值、重複的選項、找不到的 bot、不合法的分支都會在建立前報錯。
+- `--start` 時首輪輸入是你的原話加上來源（來源聊天、訊息 id、話題、被引用的訊息內容），不帶原會話的上下文；被引用的訊息和帶附件的指令訊息會轉發進新空間。
+- 回執回到你下指令的地方：話題連結或邀請連結（在群組裡下指令，連結就發在那個群組）。
+- 多個 bot 都在同一個群時，第一個被 @ 的 bot 負責建立；沒有 @ 時由 `bots` 裡排最前面、而且在這個群的 bot 負責。
+
+**自動標題**：沒給名稱時，用一次性、便宜的 CLI 呼叫產生不超過 20 字的標題並改話題名（真群組改群名），同時改 tgmux 的會話名稱。Claude 用 `claude -p --model haiku`（不載入工具、MCP，不存會話），Codex 用 `codex exec`，Antigravity、OpenCode、Gemini 用各自的單次模式；子行程的環境變數會先清掉 `TGMUX_*`、`BOTMUX_*`、`CLAUDECODE`、`CLAUDE_CODE_*`，有逾時。失敗會在之後的訊息重試（間隔至少 30 秒、2 分鐘，共三次），最後退回取前 20 字。agent 開了沙箱、`group.autoTitle.enabled: false`、或 CLI 沒有單次模式時，直接用前 20 字。有人手動改過話題名稱／群名後就不再自動改。
+
+```json
+"group": {
+  "backend": "topic",
+  "workspaceChatId": -1001234567890,
+  "iconColor": "auto",
+  "autoTitle": { "enabled": true, "maxLen": 20, "timeoutMs": 45000 },
+  "worktreeDir": "~/worktrees"
+}
+```
+
+`autoTitle.command` 可以換成任何單次指令（提示詞會接在最後一個參數）。
+
+**每個 bot 的預設值**（`bots[].groupCreation`，指令裡的選項優先）：
+
+```json
+{ "name": "main", "groupCreation": { "agents": ["codex"], "autoStart": true, "dir": "~/projects/app", "backend": "auto", "privateReplyMode": "chat" } }
+```
+
+### `/t`、`/tw`：在目前的 Forum 群組開話題
+
+- `/t <標題>`：在這個群組（或開了話題的私聊）開一個新話題和新會話，沿用目前的目錄和 agent；換行後寫任務就直接開工。不寫標題時先用「新會話 MM/DD HH:mm」，再自動起標題。
+- `/tw <標題>`：同上，但先從目前目錄的倉庫建一個 git worktree（`--branch` 指定分支，不指定時用 `tgmux/<MMDD-HHmm>-<標題>`）。
+- 也接受 `--dir`、`--branch`、`--color`。
+
+### 私聊模式：`/reply-mode`
+
+| 指令 | 效果 |
+|---|---|
+| `/reply-mode chat`（預設） | 整個私聊一個連續會話 |
+| `/reply-mode topic` | 每則頂層私聊訊息開一個私聊話題和獨立會話；在話題裡回覆就接著那個會話（需要 Threaded Mode，否則會提示並改用一般私聊） |
+| `/reply-mode group` | 每則頂層私聊訊息都像 `/g --start` 一樣開一個專屬空間並開工 |
+| `/reply-mode inherit` | 回到 bot 的預設（`groupCreation.privateReplyMode`） |
+
+Telegram 的指令不能有 `-`，所以選單裡是 `/reply_mode`；直接打 `/reply-mode` 也可以。
+
+### 真群組模式（選用，用你自己的帳號）
+
+```bash
+tgmux group login     # api_id / api_hash（https://my.telegram.org）、手機號碼、登入碼、兩步驟驗證密碼
+tgmux group status
+tgmux group logout    # 撤銷 Telegram 端的 session 並刪除本機副本
+```
+
+登入後設定 `"group": { "backend": "mtproto" }`（或 `"auto"`：有登入就用真群組），或每次用 `/g --real`。`/g` 會用你的帳號建一個超級群組（`channels.createChannel`，megagroup）、把 bot 加進去並設為管理員（看得到所有訊息，不受隱私模式影響；可改群名、管理話題、邀請人，不能加管理員）、匯出邀請連結回給你。tgmux 記錄哪些群是這樣建的，整個群就是一個會話。這個模式用 [gramjs](https://github.com/gram-js/gramjs)（npm 套件 `telegram`，選用相依，用到時才載入）。gramjs 只支援 SOCKS 或 MTProxy，不支援 HTTP proxy：需要時設 `group.mtproto.proxy`（`{ "ip", "port", "socksType": 5 }`）或 `group.mtproto.useWSS: true`。
+
+**風險，請先看完再開**：
+
+- 登入後的 session 等同**你帳號的完整權限**（能讀你所有聊天、用你的身分發訊息）。tgmux 只用它建群和加 bot，session 只以加密方式存在 secret store（`tg-user-session`），不寫日誌、不顯示；但同一個系統帳號下的程式（包括 AI CLI 本身）理論上都能解密，請不要在共用或不信任的主機上登入。
+- Telegram 對用戶帳號建群、邀請有頻率限制（flood wait），濫用或被檢舉可能讓帳號受限甚至被封；同一帳號能加入的群組數也有上限。tgmux 遇到限流會直接回報要等多久，不會自動重試。
+- 這是自動化操作個人帳號（userbot），使用前請自行確認符合 Telegram 的服務條款。預設關閉，只有你執行 `tgmux group login` 並設定 backend 後才會用。
+- 不用時執行 `tgmux group logout`，或到 Telegram 設定 → 裝置 結束名為 tgmux 的工作階段。
+
 ## 多 bot 協作
 
 一個 daemon 可以同時跑多個 Telegram bot，每個 bot 綁不同的預設 agent。把它們拉進同一個群，就能一個寫、一個審。
@@ -477,6 +582,7 @@ bot 能在你的機器上執行指令，等於一個遠端 shell。`allowedUsers
 - **每回合 IPC 憑證**：每個回合開始時 daemon 產生新的短期憑證。tmux 型 agent 從 `~/.tgmux/run/turn/<會話>/token`（權限 600，沙箱裡只看得到自己的）讀取，headless agent 從環境變數 `TGMUX_TURN_TOKEN` 取得（每個行程一組）。`tgmux send`、`schedule`、`handoff` 和提問轉發只在回合進行中與結束後的寬限期（預設 120 秒）有效；`/close`、`/restart` 立即作廢。舊會話的 secret 在回合期間仍可用（`ipc.sessionSecret`），設成 `never` 就只認每回合憑證。背景程式在回合結束後想發訊息會被拒絕並記進稽核日誌。
 - **稽核日誌**：`~/.tgmux/audit/YYYY-MM.jsonl`，記錄被拒絕的使用者、IPC 驗證失敗、會話建立／關閉、機敏資料寫入、歷史讀取、hub 驗證失敗等事件，token 類欄位會自動遮蔽。
 - 子行程拿不到 bot token；`tgmux send`、`tgmux history` 都要帶會話自己的 secret，只能存取自己的聊天室。
+- **`/g` 真群組模式**：選用，會用你自己的 Telegram 帳號建群，session 等同帳號完整權限，只加密存在本機；有 Telegram 頻率限制與帳號風險，見上方「真群組模式」和 SECURITY.md。
 - **主動私訊**：`tgmux send --dm caller '內容'`（或 `--dm <userId>`）只能私訊這個回合的發起人或管理者。對方從沒私訊過 bot 時 Telegram 會拒絕（403），指令會回報「請對方先對 bot 傳 /start」，不會改發到群組。
 
 ## 訊息紀錄與 `tgmux history`
