@@ -4,16 +4,24 @@ import { warn } from './log.js';
 import type { AskRequest } from './runners/types.js';
 import type { ScheduleIpcReq } from './schedule/commands.js';
 
+/** Session credentials: the long-lived secret, plus the per-turn token when the client has one (src/turn-cred.ts). */
+export interface SessionCred {
+  session: string;
+  secret: string;
+  turn?: string;
+}
+
 export type IpcRequest =
-  | { op: 'send'; session: string; secret: string; text?: string; files?: string[] }
-  | { op: 'hook'; session: string; secret: string; event: string; payload: Record<string, unknown> }
-  | { op: 'history'; session: string; secret: string; scope?: 'session' | 'topic' | 'chat'; limit?: number; since?: number; until?: number; query?: string }
-  | { op: 'ask'; session: string; secret: string; agent?: string; questions: AskRequest['questions']; timeoutMs?: number }
+  /** `dm`: a Telegram user id (the session's caller or an admin) instead of the session's chat. */
+  | ({ op: 'send'; text?: string; files?: string[]; dm?: number | 'caller' } & SessionCred)
+  | ({ op: 'hook'; event: string; payload: Record<string, unknown> } & SessionCred)
+  | ({ op: 'history'; scope?: 'session' | 'topic' | 'chat'; limit?: number; since?: number; until?: number; query?: string } & SessionCred)
+  | ({ op: 'ask'; agent?: string; questions: AskRequest['questions']; timeoutMs?: number } & SessionCred)
   | { op: 'status' }
   // ---- automation / multi-bot
-  | ScheduleIpcReq
-  | { op: 'bots'; session: string; secret: string }
-  | { op: 'handoff'; session: string; secret: string; bot: string; text: string };
+  | (ScheduleIpcReq & { turn?: string })
+  | ({ op: 'bots' } & SessionCred)
+  | ({ op: 'handoff'; bot: string; text: string } & SessionCred);
 
 export type IpcHandler = (req: IpcRequest) => Promise<unknown>;
 

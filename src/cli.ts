@@ -18,7 +18,7 @@ import { historyCmd, hubCmd, secretCmd } from './security-cli.js';
 import { botOf, keyOf, setPrimaryBot, Store, type Target } from './store.js';
 import type { Transport } from './transport.js';
 import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots } from './bots.js';
-import { authSession } from './ipc-auth.js';
+import { sessionAuthFromEnv } from './turn-cred.js';
 import { escapeHtml } from './render.js';
 import { handleScheduleIpc, telegramSchedule } from './schedule/commands.js';
 import { dashboardSchedules, scheduleTimeZone } from './schedule/index.js';
@@ -53,7 +53,8 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux start --console      run against this terminal instead of Telegram (for testing)
   tgmux list                 list active sessions
   tgmux attach <id-prefix>   attach to a tmux-mode session
-  tgmux send [--file F]... [text]   (inside a session) push a message/file to the chat; text may come from stdin
+  tgmux send [--file F]... [--dm <userId|caller>] [text]
+                             (inside a session) push a message/file to the chat (or DM the caller / an admin); text may come from stdin
   tgmux history [--scope session|topic|chat] [--limit N] [--since T] [--until T] [--query Q] [--json]
                              (inside a session) read earlier messages of this chat/topic
   tgmux schedule add|list|update|remove|pause|resume|run|done ...
@@ -62,6 +63,8 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux handoff <bot> [text] (inside a session) hand the next step to another bot in this chat/topic; text may come from stdin
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
+  tgmux secret rekey         re-encrypt every secret under a new master key (TGMUX_NEW_MASTER_KEY for env keys)
+  tgmux secret backend [keychain|file]   keep the master key in the OS keychain (libsecret / macOS) or a 0600 file
   tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
   tgmux agy-hook install|uninstall|status   forward Antigravity ask_question to Telegram
                              (adds/removes a "tgmux" entry in ~/.gemini/config/hooks.json)
@@ -325,10 +328,11 @@ async function start(consoleMode: boolean): Promise<number> {
   log(`schedules: ${scheduler.all().filter((x) => x.state === 'active').length} active (time zone ${tz})`);
 
   const ipc = serveIpc(paths.sock, async (req) => {
-    if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot) });
-    if (req.op === 'schedule') return handleScheduleIpc(req, scheduler, { rec: req.session !== undefined ? authSession(store, req) : undefined }, specs[0].name);
-    if (req.op === 'bots') return botHub.list(authSession(store, req).target);
-    if (req.op === 'handoff') return botHub.handoff(authSession(store, req), String(req.bot ?? ''), String(req.text ?? ''));
+    // Per-turn credentials (src/turn-cred.ts): read ops take the session secret, chat ops need a turn token or the secret in the turn window.
+    if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot), auth: (r) => manager.authIpc(r, 'read') });
+    if (req.op === 'schedule') return handleScheduleIpc(req, scheduler, { rec: req.session !== undefined ? manager.authIpc(req, 'chat') : undefined }, specs[0].name);
+    if (req.op === 'bots') return botHub.list(manager.authIpc(req, 'read').target);
+    if (req.op === 'handoff') return botHub.handoff(manager.authIpc(req, 'chat'), String(req.bot ?? ''), String(req.text ?? ''));
     return manager.onIpc(req);
   });
   log(`ipc listening on ${paths.sock}`);
@@ -358,17 +362,24 @@ async function start(consoleMode: boolean): Promise<number> {
 }
 
 async function send(args: string[]): Promise<number> {
-  const session = process.env.TGMUX_SESSION;
-  const secret = process.env.TGMUX_SECRET;
-  if (!session || !secret) {
+  const auth = sessionAuthFromEnv(paths.run);
+  if (!auth) {
     console.error('tgmux send only works inside a tgmux session (TGMUX_SESSION is not set)');
     return 1;
   }
   const files: string[] = [];
   const words: string[] = [];
+  let dm: number | 'caller' | undefined;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--file' || args[i] === '-f') files.push(path.resolve(args[++i] ?? ''));
-    else words.push(args[i]);
+    else if (args[i] === '--dm') {
+      const v = args[++i] ?? '';
+      dm = v === 'caller' || v === 'me' ? 'caller' : Number(v);
+      if (dm !== 'caller' && !(Number.isSafeInteger(dm) && dm > 0)) {
+        console.error('usage: tgmux send --dm <userId|caller> [text]');
+        return 1;
+      }
+    } else words.push(args[i]);
   }
   let text = words.join(' ');
   if (!text && !process.stdin.isTTY) text = fs.readFileSync(0, 'utf8');
@@ -380,8 +391,8 @@ async function send(args: string[]): Promise<number> {
     console.error(`no such file: ${f}`);
     return 1;
   }
-  await callIpc(paths.sock, { op: 'send', session, secret, text, files }, 120_000);
-  console.log('sent');
+  await callIpc(paths.sock, { op: 'send', ...auth, text, files, ...(dm !== undefined ? { dm } : {}) }, 120_000);
+  console.log(dm !== undefined ? 'sent (DM)' : 'sent');
   return 0;
 }
 
@@ -389,9 +400,8 @@ async function send(args: string[]): Promise<number> {
 async function hook(event: string | undefined): Promise<number> {
   if (event === 'ask-claude' || event === 'ask-agy') return runAskHook(event === 'ask-claude' ? 'claude' : 'agy');
   try {
-    const session = process.env.TGMUX_SESSION;
-    const secret = process.env.TGMUX_SECRET;
-    if (!session || !secret || !event) return 0;
+    const auth = sessionAuthFromEnv(paths.run);
+    if (!auth || !event) return 0;
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
@@ -402,7 +412,7 @@ async function hook(event: string | undefined): Promise<number> {
       message: payload.message,
       notification_type: payload.notification_type,
     };
-    await callIpc(paths.sock, { op: 'hook', session, secret, event, payload: slim }, 5000);
+    await callIpc(paths.sock, { op: 'hook', ...auth, event, payload: slim }, 5000);
   } catch {}
   return 0;
 }

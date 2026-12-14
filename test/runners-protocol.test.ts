@@ -80,6 +80,18 @@ test('codex app-server: requestUserInput answered by question id; tokenUsage -> 
   assert.equal(r.ends[0].ok, true);
 });
 
+test('codex app-server: /rename -> thread/name/set; an older server without it -> unsupported', async () => {
+  let runner!: CodexAppRunner;
+  const { ev } = recorder(() => runner, () => undefined);
+  runner = new CodexAppRunner(opts('fake-codex.mjs'), ev);
+  await runner.start();
+  assert.equal(runner.setNameWhileBusy, true);
+  assert.equal(await runner.setName('My task'), true);
+  assert.equal(await runner.setName('OLD'), false);
+  await runner.stop();
+  assert.equal(await runner.setName('after stop'), false);
+});
+
 test('codex app-server: dismissed -> JSON-RPC error to codex', async () => {
   let runner!: CodexAppRunner;
   const { r, ev } = recorder(() => runner, () => undefined);

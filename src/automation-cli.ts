@@ -3,14 +3,13 @@ import path from 'node:path';
 import { paths } from './config.js';
 import { formatBots, type BotRow } from './bots.js';
 import { callIpc } from './ipc.js';
+import { sessionAuthFromEnv } from './turn-cred.js';
 import { formatResult, parseScheduleArgv, SCHEDULE_USAGE } from './schedule/commands.js';
 
 /** Client side of `tgmux schedule|bots|handoff`. Inside a session the call is authenticated with TGMUX_SESSION/TGMUX_SECRET. */
 
-function sessionAuth(): { session: string; secret: string } | undefined {
-  const session = process.env.TGMUX_SESSION;
-  const secret = process.env.TGMUX_SECRET;
-  return session && secret ? { session, secret } : undefined;
+function sessionAuth(): { session: string; secret: string; turn?: string } | undefined {
+  return sessionAuthFromEnv(paths.run);
 }
 
 export async function scheduleCmd(args: string[]): Promise<number> {

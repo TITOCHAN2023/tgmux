@@ -33,6 +33,8 @@ const store = new Store(path.join(tmp, 'state.json'));
 const mgr = new Manager(cfg, store, tx as any, path.join(ROOT, 'bin'));
 const target = { chatId: 42 };
 const rec = store.create(target, tmp, 'claude');
+// Chat-level IPC (ask) needs an open turn when only the session secret is presented (src/turn-cred.ts).
+mgr.creds.beginTurn(rec.id);
 const server = serveIpc(process.env.TGMUX_SOCK, (req) => mgr.onIpc(req));
 after(async () => {
   server.close();
@@ -119,6 +121,7 @@ test('hook outside a tgmux session prints nothing', async () => {
 test('free-text answers are keyed by the full session key (bot included); /close expires questions', async () => {
   const t2 = { chatId: 42, bot: 'second' };
   const rec2 = store.create(t2 as any, tmp, 'claude');
+  mgr.creds.beginTurn(rec2.id);
   const p = mgr.onIpc({ op: 'ask', session: rec2.id, secret: rec2.secret, questions: [{ question: 'Name?', options: [] }] } as any);
   await tick();
   // Same chat id, but the primary bot: must not answer the second bot's question.

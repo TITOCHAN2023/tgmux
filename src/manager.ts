@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { audit } from './audit.js';
-import { authSession } from './ipc-auth.js';
+import { authIpc, type IpcAuthReq, type IpcLevel } from './ipc-auth.js';
+import { DEFAULT_TURN_GRACE_MS, TurnCredentials } from './turn-cred.js';
 import type { AgentSpec, Config } from './config.js';
 import { expandHome, paths } from './config.js';
 import type { IpcRequest } from './ipc.js';
@@ -42,6 +43,10 @@ interface Live {
   lastReply?: ReplyStream;
   lastReplyAt?: number;
   lastRetryAt?: number;
+  /** /fork requests that arrived while this session was busy; run when its turn ends. */
+  pendingForks?: { target: Target; task: string }[];
+  /** /rename while busy: synced to the CLI's native session name when the turn ends. */
+  pendingName?: string;
 }
 
 interface PendingAsk {
@@ -72,6 +77,7 @@ Your normal text reply is streamed to the Telegram chat automatically; do not ca
 To push an extra message or a file to the same chat, run:
   tgmux send 'text'            (markdown ok; use a quoted heredoc for multi-line text)
   tgmux send --file /abs/path  (repeatable; optional caption as text)
+  tgmux send --dm caller 'text' (private message to the user who started this turn, only when it should not go to the group)
 Files the user uploads are saved locally and their absolute paths are given in the message.
 To read earlier messages of this chat (Telegram bots cannot fetch history themselves), run:
   tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query text] [--json]
@@ -99,6 +105,8 @@ export class Manager {
   runnerFactory: (spec: AgentSpec, opts: RunnerLaunchOptions, ev: RunnerEvents) => Runner = makeRunner;
   private asks = new Map<string, PendingAsk>();
   private reaper: NodeJS.Timeout;
+  /** Per-turn IPC credentials (src/turn-cred.ts). */
+  readonly creds: TurnCredentials;
 
   constructor(
     private cfg: Config,
@@ -108,6 +116,13 @@ export class Manager {
   ) {
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
     this.display = this.makeDisplay();
+    const grace = Number(cfg.ipc?.turnGraceSeconds);
+    this.creds = new TurnCredentials(path.join(paths.run, 'turn'), Number.isFinite(grace) && grace >= 0 ? grace * 1000 : DEFAULT_TURN_GRACE_MS);
+  }
+
+  /** Authenticate an IPC call from inside a session (see src/ipc-auth.ts for the levels). */
+  authIpc(req: IpcAuthReq, level: IpcLevel): SessionRec {
+    return authIpc(this.store, this.creds, this.cfg.ipc?.sessionSecret ?? 'grace', req, level);
   }
 
   // ---------------------------------------------------------------- inbound
@@ -125,18 +140,20 @@ export class Manager {
     }
     if (!prompt) return;
     if (m.fromId) live.callerId = m.fromId;
-    if (rec.lastPrompt !== prompt) this.store.update(rec, { lastPrompt: prompt });
+    if (rec.lastPrompt !== prompt || (m.fromId && rec.callerId !== m.fromId)) this.store.update(rec, { lastPrompt: prompt, ...(m.fromId ? { callerId: m.fromId } : {}) });
 
     if (m.auto?.notice) await this.tx.send(m.target, m.auto.notice).catch((e) => warn('auto notice', e?.message));
     if (m.auto?.silent && !live.busy) {
       live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0 });
       live.busy = true;
+      this.creds.beginTurn(rec.id);
     } else if (live.busy) {
       // Claude queues it; the answer lands in the running reply or a new one.
       if (m.messageId) await this.tx.react(m.target, m.messageId, '👀').catch(() => {});
     } else {
       live.reply = this.newReply(live, m.messageId);
       live.busy = true;
+      this.creds.beginTurn(rec.id);
       await live.reply.begin();
     }
     this.display.poke(rec); // display: refresh the live screenshot +1 s after input
@@ -475,12 +492,20 @@ export class Manager {
         if (!title) return `目前名稱：${rec.title ? escapeHtml(rec.title) : '（未命名）'}\n用法：/rename &lt;名稱&gt;`;
         this.store.update(rec, { title });
         audit('session.rename', { session: rec.id });
-        return `已將會話 <code>${rec.id.slice(0, 8)}</code> 改名為「${escapeHtml(title)}」。`;
+        const sync = await this.syncNativeName(rec, title);
+        const note =
+          sync === 'synced' ? '，並同步到 CLI 的會話名稱'
+          : sync === 'queued' ? '；CLI 正在執行，這個回合結束後會同步到 CLI 的會話名稱'
+          : sync === 'failed' ? '（同步 CLI 會話名稱失敗，只改了 tgmux 的名稱）'
+          : '';
+        return `已將會話 <code>${rec.id.slice(0, 8)}</code> 改名為「${escapeHtml(title)}」${note}。`;
       }
       case 'restart':
         return this.restart(target);
       case 'fork':
         return this.fork(target, arg);
+      case 'forklist':
+        return this.forkList(target);
       case 'cot': {
         const a = arg.trim().toLowerCase();
         if (a === 'on' || a === 'off') {
@@ -605,6 +630,7 @@ export class Manager {
     const live = this.liveOf(rec);
     if (live.starting) await live.starting.catch(() => {});
     void this.expireAsks(rec.id);
+    this.creds.revoke(rec.id);
     if (live.reply?.running) await live.reply.finish('interrupted', 'CLI 重新啟動');
     live.reply = undefined;
     live.busy = false;
@@ -629,7 +655,79 @@ export class Manager {
     const parent = this.store.activeFor(keyOf(target));
     if (!parent) return '這裡還沒有會話可以分叉。';
     if (!task.trim()) return '用法：/fork &lt;任務&gt;\n新會話繼承目前會話的上下文，並把任務當成第一則訊息。';
+    const live = this.live.get(parent.id);
+    if (live?.busy) {
+      // botmux: a busy source waits; the fork runs from the context after this turn.
+      (live.pendingForks ||= []).push({ target, task: task.trim() });
+      audit('session.fork_queued', { session: parent.id });
+      return `⏳ 會話 <code>${parent.id.slice(0, 8)}</code> 正在執行，這個回合結束後再分叉（排隊中 ${live.pendingForks.length} 個）。`;
+    }
     return this.forkFrom(parent, target, task.trim(), false);
+  }
+
+  /** Work deferred until the turn ends: queued /fork requests and a /rename for the CLI. */
+  private async afterTurn(live: Live): Promise<void> {
+    if (live.busy) return;
+    const rec = live.rec;
+    if (live.pendingName !== undefined && rec.status === 'active') {
+      const name = live.pendingName;
+      live.pendingName = undefined;
+      await this.syncNativeName(rec, name).catch(() => {});
+    }
+    const forks = live.pendingForks?.splice(0) ?? [];
+    for (const f of forks) {
+      if (rec.status !== 'active') {
+        await this.tx.send(f.target, `<i>會話 <code>${rec.id.slice(0, 8)}</code> 已關閉，排隊中的分叉已取消。</i>`).catch(() => {});
+        continue;
+      }
+      try {
+        const msg = await this.forkFrom(rec, f.target, f.task, false);
+        if (msg) await this.tx.send(f.target, msg);
+      } catch (e: any) {
+        await this.tx.send(f.target, escapeHtml(`分叉失敗：${e instanceof UserError ? e.message : e?.message || e}`)).catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * Push a /rename into the CLI's own session name: Claude (tmux) gets its `/rename` slash command,
+   * Codex `thread/name/set`. Other CLIs keep only the tgmux title.
+   */
+  private async syncNativeName(rec: SessionRec, title: string): Promise<'synced' | 'queued' | 'unsupported' | 'failed'> {
+    const live = this.live.get(rec.id);
+    const runner = live?.runner;
+    if (!live || !runner?.setName || !runner.alive()) return 'unsupported';
+    if (live.busy && runner.setNameWhileBusy !== true) {
+      live.pendingName = title;
+      return 'queued';
+    }
+    try {
+      return (await runner.setName(title)) ? 'synced' : 'unsupported';
+    } catch (e: any) {
+      warn('native rename', e?.message);
+      return 'failed';
+    }
+  }
+
+  /** /forklist: sessions forked from this one, with status and a link to their topic. */
+  private forkList(target: Target): string {
+    const rec = this.store.activeFor(keyOf(target));
+    if (!rec) return '這裡還沒有會話。';
+    const forks = this.store.listForks(rec.id);
+    const queued = this.live.get(rec.id)?.pendingForks?.length ?? 0;
+    if (!forks.length && !queued) return `會話 <code>${rec.id.slice(0, 8)}</code> 還沒有分叉。用 /fork &lt;任務&gt; 分叉。`;
+    const lines = [`<b>會話 <code>${rec.id.slice(0, 8)}</code> 的分叉</b>`];
+    for (const f of forks) {
+      const name = f.title || snippet(f.lastPrompt, 30) || '（未命名）';
+      const live = this.live.get(f.id);
+      const st = f.status === 'closed' ? `已關閉 ${ago(f.closedAt ?? f.updatedAt)}` : live?.busy ? '執行中' : live?.runner?.alive() ? '閒置' : '未啟動';
+      const link = topicLink(f.target);
+      const where = f.target.threadId ? (link ? `<a href="${escapeHtml(link)}">話題 ${f.target.threadId}</a>` : `話題 ${f.target.threadId}`) : '主聊天';
+      lines.push(`• <code>${f.id.slice(0, 8)}</code> ${escapeHtml(name)}\n   ${escapeHtml(f.agent)} · ${where} · ${st}${f.forkOf?.native ? ' · 原生分叉' : ''}`);
+    }
+    if (queued) lines.push(`<i>另有 ${queued} 個分叉排隊中（等目前回合結束）。</i>`);
+    if (forks.some((f) => f.status === 'closed')) lines.push('<i>已關閉的分叉可用 /resume &lt;id&gt; 在它的話題恢復。</i>');
+    return lines.join('\n');
   }
 
   /**
@@ -838,11 +936,11 @@ export class Manager {
     });
   }
 
-  async closeById(id: string): Promise<boolean> {
+  async closeById(id: string, by = '管理後台'): Promise<boolean> {
     const rec = this.store.get(id);
     if (!rec || rec.status !== 'active') return false;
     await this.closeSession(rec);
-    void this.tx.send(rec.target, `<i>會話 <code>${rec.id.slice(0, 8)}</code> 已從管理後台關閉。</i>`).catch(() => {});
+    void this.tx.send(rec.target, `<i>會話 <code>${rec.id.slice(0, 8)}</code> 已由${escapeHtml(by)}關閉。</i>`).catch(() => {});
     return true;
   }
 
@@ -961,7 +1059,7 @@ export class Manager {
         attach: isTmuxAgent(this.cfg.agents[r.agent]) ? tmuxAttach(r) : undefined,
       }));
     }
-    const rec = authSession(this.store, req as { op: string; session?: unknown; secret?: unknown });
+    const rec = this.authIpc(req as IpcAuthReq, req.op === 'hook' ? 'read' : 'chat');
     if (req.op === 'ask') {
       if (rec.status !== 'active') throw new Error('session is closed');
       return this.ipcAsk(rec, req);
@@ -973,16 +1071,41 @@ export class Manager {
     }
     if (req.op === 'send') {
       if (rec.status !== 'active') throw new Error('session is closed');
-      if (req.text?.trim() && !req.files?.length) await this.tx.send(rec.target, mdToHtml(req.text), { plain: req.text });
-      for (const [i, f] of (req.files || []).entries()) {
-        const st = fs.statSync(f);
-        if (!st.isFile()) throw new Error(`not a file: ${f}`);
-        if (st.size > MAX_UPLOAD) throw new Error(`file too large for Telegram (50MB): ${f}`);
-        await this.tx.sendFile(rec.target, f, i === 0 ? req.text : undefined);
+      const target = req.dm !== undefined ? this.dmTarget(rec, req.dm) : rec.target;
+      try {
+        if (req.text?.trim() && !req.files?.length) await this.tx.send(target, mdToHtml(req.text), { plain: req.text });
+        for (const [i, f] of (req.files || []).entries()) {
+          const st = fs.statSync(f);
+          if (!st.isFile()) throw new Error(`not a file: ${f}`);
+          if (st.size > MAX_UPLOAD) throw new Error(`file too large for Telegram (50MB): ${f}`);
+          await this.tx.sendFile(target, f, i === 0 ? req.text : undefined);
+        }
+      } catch (e: any) {
+        if (req.dm !== undefined && isDmRefused(e)) {
+          audit('send.dm_refused', { session: rec.id, userId: target.chatId });
+          throw new Error(`cannot DM user ${target.chatId}: they have not started a private chat with the bot (Telegram 403). Ask them to open the bot and send /start, or post in the chat instead. / 對方還沒私訊過 bot（要先對 bot 傳 /start），無法主動私訊。`);
+        }
+        throw e;
       }
-      return { sent: true };
+      if (req.dm !== undefined) audit('send.dm', { session: rec.id, userId: target.chatId });
+      return { sent: true, ...(req.dm !== undefined ? { dm: target.chatId } : {}) };
     }
     throw new Error('unknown op');
+  }
+
+  /**
+   * Private chat with `dm` for a proactive DM. Only the session's caller (who sent the message
+   * that started the latest turn) or an admin may be messaged; the bot is the session's bot.
+   */
+  private dmTarget(rec: SessionRec, dm: number | 'caller' | unknown): Target {
+    const caller = this.live.get(rec.id)?.callerId ?? rec.callerId;
+    const uid = dm === 'caller' ? caller : typeof dm === 'number' ? dm : Number(dm);
+    if (!uid || !Number.isSafeInteger(uid) || uid <= 0) throw new Error(dm === 'caller' ? 'this session has no known caller yet' : 'bad --dm user id');
+    if (uid !== caller && !this.cfg.admins.includes(uid)) {
+      audit('send.dm_denied', { session: rec.id, userId: uid });
+      throw new Error(`--dm may only message this session's caller${caller ? ` (${caller})` : ''} or an admin`);
+    }
+    return { chatId: uid, bot: botOf(rec.target) };
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -1069,6 +1192,7 @@ export class Manager {
 
   private async closeSession(rec: SessionRec): Promise<void> {
     audit('session.close', { session: rec.id, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0 });
+    this.creds.revoke(rec.id);
     void this.expireAsks(rec.id);
     const live = this.live.get(rec.id);
     if (live) {
@@ -1113,6 +1237,7 @@ export class Manager {
     if (!live.reply || !live.reply.running) {
       live.reply = this.newReply(live);
       live.busy = true;
+      this.creds.beginTurn(live.rec.id);
     }
     return live.reply;
   }
@@ -1129,7 +1254,9 @@ export class Manager {
     live.interrupting = false;
     live.lastActive = Date.now();
     void this.display.turnEnd(live.rec);
+    this.creds.endTurn(live.rec.id);
     if (reply?.running) await reply.finish(state, note);
+    void this.afterTurn(live).catch((e) => warn('after turn', e?.message));
   }
 
   private async interrupt(live: Live): Promise<void> {
@@ -1185,6 +1312,9 @@ export class Manager {
         Object.entries(raw).map(([k, fn]) => [k, (...a: unknown[]) => (live.gen === gen ? (fn as (...x: unknown[]) => void)(...a) : undefined)]),
       ) as unknown as RunnerEvents;
       const opts = this.runnerOpts(rec);
+      // Per-turn credentials: tmux panes read the rotating token file; headless processes get a per-process token.
+      if (isTmuxAgent(this.spec(rec))) opts.env.TGMUX_TURN_FILE = this.creds.prepare(rec.id);
+      else opts.env.TGMUX_TURN_TOKEN = this.creds.mintProcess(rec.id);
       const runner = this.runnerFactory(this.spec(rec), opts, ev);
       live.stopping = false;
       await runner.start();
@@ -1256,6 +1386,7 @@ export class Manager {
       },
       exit: (code, detail) => {
         live.runner = undefined;
+        if (!isTmuxAgent(this.cfg.agents[live.rec.agent])) this.creds.revokeProcess(live.rec.id);
         const expected = live.stopping || live.interrupting;
         if (live.busy) void this.endTurn(live, live.interrupting ? 'interrupted' : 'error', expected ? undefined : `CLI 結束 (${code ?? '?'})`);
         if (!expected) {
@@ -1409,6 +1540,20 @@ function usageLine(rec: SessionRec): string {
   return parts.join(' · ');
 }
 
+/** Telegram refuses to open a private chat the user never started (or blocked the bot). */
+export function isDmRefused(e: unknown): boolean {
+  const any = e as { error_code?: number; description?: string; message?: string } | undefined;
+  const msg = `${any?.description ?? ''} ${any?.message ?? ''}`;
+  return any?.error_code === 403 || /\b403\b|Forbidden|bot can't initiate conversation|chat not found|bot was blocked/i.test(msg);
+}
+
+/** t.me link to a forum topic of a supergroup (-100… ids); undefined elsewhere. */
+function topicLink(t: Target): string | undefined {
+  const id = String(t.chatId);
+  if (!t.threadId || !id.startsWith('-100')) return undefined;
+  return `https://t.me/c/${id.slice(4)}/${t.threadId}`;
+}
+
 function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
@@ -1429,9 +1574,11 @@ export const HELP = `<b>Tgmux</b>：在 Telegram 裡用 AI 編程 CLI（Claude C
 /retry 重送上一則訊息
 /rename &lt;名稱&gt; 幫會話取名
 /restart 重新啟動 CLI（保留上下文）
-/fork &lt;任務&gt; 分叉出新會話（繼承上下文，盡量開新話題）
+/fork &lt;任務&gt; 分叉出新會話（繼承上下文，盡量開新話題；來源忙碌時排隊）
+/forklist 列出這個會話的分叉
 /cot on|off 顯示／隱藏工具呼叫過程
 /usage 查看 token 用量
+/admin 管理者指令（使用者、配對碼、所有會話）
 
 /screenshot（/shot）傳一張終端截圖（tmux 型 agent）
 /display screenshot|hidden 執行中持續更新終端截圖／隱藏

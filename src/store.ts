@@ -40,6 +40,8 @@ export interface SessionRec {
   context?: { used: number; window?: number };
   /** /display: live terminal screenshots while a turn runs (tmux-backed sessions). Default hidden. */
   display?: 'hidden' | 'screenshot';
+  /** Telegram user who started the latest turn (`tgmux send --dm caller`). */
+  callerId?: number;
 }
 
 /** Chat-wide (all topics) preferences. */
@@ -173,6 +175,13 @@ export class Store {
     return Object.values(this.s.sessions)
       .filter((r) => r.target.chatId === chatId && botOf(r.target) === b)
       .sort((a, b) => (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt));
+  }
+
+  /** Sessions forked from `parentId` (/forklist), oldest first. */
+  listForks(parentId: string): SessionRec[] {
+    return Object.values(this.s.sessions)
+      .filter((r) => r.forkOf?.sessionId === parentId)
+      .sort((a, b) => a.createdAt - b.createdAt);
   }
 
   /** Make a closed session the active one of its conversation again (closing whatever is active there). */

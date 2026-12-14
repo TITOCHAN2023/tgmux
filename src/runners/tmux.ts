@@ -242,6 +242,15 @@ export class TmuxRunner implements Runner {
     await tmux(['send-keys', '-t', this.target, 'Enter']);
   }
 
+  /** Claude Code's `/rename <title>` slash command (botmux buildSessionRenameCommand). Only when idle. */
+  async setName(name: string): Promise<boolean> {
+    if (!this.ready || this.dead) return false;
+    const title = name.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 64);
+    if (!title) return false;
+    await this.send(`/rename ${title}`);
+    return true;
+  }
+
   async capture(lines: number): Promise<string> {
     const out = await tmux(['capture-pane', '-p', '-t', this.target]);
     return out.replace(/\s+$/, '').split('\n').slice(-lines).join('\n');

@@ -125,6 +125,14 @@ export interface Config {
     /** live refresh while a turn runs, default 10000 */
     intervalMs?: number;
   };
+  /**
+   * IPC credentials (src/turn-cred.ts). `turnGraceSeconds`: how long a turn's token (and the
+   * session secret, policy "grace") stays valid after the turn ends; default 120.
+   * `sessionSecret`: when the long-lived session secret may act on the chat (send, schedule,
+   * handoff, ask): "grace" (default) only during a turn + grace; "always" (old behaviour);
+   * "never" (turn tokens only).
+   */
+  ipc?: { turnGraceSeconds?: number; sessionSecret?: 'grace' | 'always' | 'never' };
 }
 
 export const HOME = process.env.TGMUX_HOME || path.join(os.homedir(), '.tgmux');

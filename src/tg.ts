@@ -4,6 +4,7 @@ import path from 'node:path';
 import { autoRetry } from '@grammyjs/auto-retry';
 import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
+import { accessEvents, adminCommand } from './admin.js';
 import { audit } from './audit.js';
 import type { Config } from './config.js';
 import { paths } from './config.js';
@@ -203,6 +204,9 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   const allowedBots = new Set(hooks.bot?.allowedBots ?? []);
   if (!allowed.size) warn('allowedUsers is empty: every message will be refused. Run `tgmux pair` and DM the bot /pair <code>.');
   const pairLimiter = new PairLimiter();
+  // /admin revoke: take effect at once in every running bot.
+  const onRevoke = (uid: number) => allowed.delete(uid);
+  accessEvents.on('revoke', onRevoke);
 
   const mentionRe = new RegExp(`@${me.username}\\b`, 'gi');
 
@@ -277,6 +281,23 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       await sendTermLink(bot, tx, manager, target, msg.chat.type === 'private', msg.from.id);
       return;
     }
+    if (cmd?.[1].toLowerCase() === 'admin') {
+      record(fileRefs(msg));
+      const out = await adminCommand(
+        {
+          cfg,
+          sessions: () => manager.listSessions(),
+          closeById: (id) => manager.closeById(id, '管理者（/admin kill）'),
+          dm: async (uid, html) => {
+            await bot.api.sendMessage(uid, html, { parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
+          },
+        },
+        { userId: msg.from.id, target, isPrivate: msg.chat.type === 'private' },
+        cmd[2],
+      ).catch((e) => escapeHtml(`錯誤：${e?.message || e}`));
+      await tx.send(target, out);
+      return;
+    }
     const extra = cmd ? hooks.commands?.[cmd[1].toLowerCase()] : undefined;
     if (extra) {
       record(fileRefs(msg));
@@ -327,6 +348,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     { command: 'rename', description: '幫會話取名' },
     { command: 'restart', description: '重新啟動 CLI（保留上下文）' },
     { command: 'fork', description: '分叉出新會話（繼承上下文）' },
+    { command: 'forklist', description: '這個會話的分叉' },
     { command: 'cot', description: '顯示／隱藏工具呼叫過程' },
     { command: 'usage', description: 'token 用量' },
     { command: 'screenshot', description: '終端截圖（tmux 型 agent）' },
@@ -341,6 +363,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   void bot.start({ allowed_updates: ['message', 'callback_query'], onStart: () => log('telegram: polling') });
 
   return async () => {
+    accessEvents.off('revoke', onRevoke);
     await bot.stop();
     if (hooks.lifecycle !== false) await manager.shutdown();
   };
