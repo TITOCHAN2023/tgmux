@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Fake Claude Code TUI for the end-to-end tests (test/e2e-*.test.ts).
+#
+# Looks enough like Claude Code 2.1 for tgmux's send-mode tmux runner: a "❯" composer, a busy line
+# with "esc to interrupt", bracketed paste. The user message (inside <user_message>) is a tiny
+# script; the agent answers with `tgmux send` like a real model would:
+#   echo <text>          final reply "<text>"
+#   progress <text>      a progress update, then the final reply
+#   aux <text>           an auxiliary message, then the final reply
+#   buttons              final reply with --buttons 'A|B'
+#   file                 final reply with an attached text file
+#   image                final reply with an attached PNG
+#   dm <text>            final reply to the caller's private chat (--dm caller)
+#   mention <text>       final reply with --mention-back
+#   slow <sec> <text>    busy for <sec> seconds (Escape interrupts), then final "<text>"
+#   silent <text>        prints <text> on screen and never calls tgmux send
+#   handoff <bot> <text> tgmux handoff <bot> <text>, then final "handed"
+#   sh <cmd>             runs <cmd>; its stdout (one line) becomes the final reply
+#   perm <text>          a permission dialog (bullet blinking like Claude's) until 1 / 2 is
+#                        pressed; then final "allowed <text>" or "denied <text>"
+#   anything else        final reply "ok: <text>"
+# FAKE_TGMUX (the tgmux command) and FAKE_LOG (argv / message log) come from the environment
+# file next to this script.
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck disable=SC1091
+[ -f "$here/fake-claude.env" ] && . "$here/fake-claude.env"
+TG="${FAKE_TGMUX:-tgmux}"
+export TG # `sh` commands call "$TG" (the test's tgmux)
+LOG="${FAKE_LOG:-/dev/null}"
+printf 'argv %s\n' "$*" >>"$LOG"
+# One-shot mode (`claude -p …`, e.g. /g auto-titles): print an answer and exit.
+for a in "$@"; do [ "$a" = "-p" ] && { printf 'Fake title\n'; exit 0; }; done
+
+stty raw -echo 2>/dev/null
+printf '\e[?2004h'
+last=''
+draw() {
+  printf '\e[2J\e[H'
+  printf 'Fake Claude Code\r\n\r\n'
+  [ -n "$last" ] && printf '⏺ %s\r\n' "$last"
+  printf '\r\n────────────────────\r\n❯ '
+}
+draw
+
+send() { "$TG" send "$@" >/dev/null 2>>"$LOG" || printf 'send failed %s\n' "$*" >>"$LOG"; }
+
+busy() {
+  # $1 seconds; returns 1 when Escape was pressed
+  local end=$((SECONDS + $1)) k
+  printf '\r\n✻ Working… (esc to interrupt)\r\n'
+  while [ "$SECONDS" -lt "$end" ]; do
+    if IFS= read -rsn1 -t 0.2 k; then
+      if [ "$k" = $'\e' ]; then
+        IFS= read -rsn1 -t 0.05 k2 || { return 1; }
+      fi
+    fi
+  done
+  return 0
+}
+
+permission() {
+  # Claude's permission dialog; the tool bullet blinks while it waits. Returns 0 for 1 (Yes).
+  local on=1 k
+  while true; do
+    printf '\e[2J\e[H'
+    printf 'Fake Claude Code\r\n\r\n'
+    if [ "$on" = 1 ]; then printf '● Bash(rm -rf build)\r\n'; else printf '  Bash(rm -rf build)\r\n'; fi
+    printf '\e[34;1H' # Claude draws its dialogs at the bottom of the pane
+    printf ' Bash command\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n'
+    on=$((1 - on))
+    if IFS= read -rsn1 -t 1 k; then # about once per tgmux screen poll, like Claude's blink
+      case "$k" in
+        1 | $'\r' | $'\n') return 0 ;;
+        2 | $'\e') return 1 ;;
+      esac
+    fi
+  done
+}
+
+handle() {
+  local msg="$1" body cmd rest
+  if [[ "$msg" == *"<user_message>"* ]]; then
+    body="${msg#*<user_message>}"
+    body="${body%%</user_message>*}"
+  else
+    body="$msg"
+  fi
+  # The command is the first line that starts with a known verb (workflow / schedule / trigger
+  # notes come around it); else the last non-empty line.
+  local line
+  line="$(printf '%s\n' "$body" | grep -m1 -E '^(echo|progress|aux|buttons|file|image|dm|mention|slow|silent|handoff|sh|perm)( |$)')"
+  [ -z "$line" ] && line="$(printf '%s' "$body" | sed -e '/^[[:space:]]*$/d' | tail -n 1)"
+  body="$line"
+  printf 'msg %s\n' "$body" >>"$LOG"
+  cmd="${body%% *}"
+  rest="${body#* }"
+  [ "$rest" = "$body" ] && rest=''
+  printf '\r\n✻ Working… (esc to interrupt)\r\n'
+  case "$cmd" in
+    echo) send --response-kind final --no-mention "$rest"; last="$rest" ;;
+    progress) send --response-kind progress --no-mention "working on it"; sleep 1; send --response-kind final --no-mention "$rest"; last="$rest" ;;
+    aux) send --response-kind auxiliary --no-mention "side note"; send --response-kind final --no-mention "$rest"; last="$rest" ;;
+    buttons) send --response-kind final --no-mention --buttons '甲|乙' "pick one"; last='pick one' ;;
+    file)
+      printf 'hello file\n' >"$PWD/report.txt"
+      send --response-kind final --no-mention --files "$PWD/report.txt" "here is the file"; last='file' ;;
+    image)
+      printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' | base64 -d >"$PWD/dot.png"
+      send --response-kind final --no-mention --images "$PWD/dot.png" "here is the image"; last='image' ;;
+    dm) send --response-kind final --dm caller "$rest"; last="$rest" ;;
+    mention) send --response-kind final --mention-back "$rest"; last="$rest" ;;
+    slow)
+      local sec="${rest%% *}" text="${rest#* }"
+      if busy "$sec"; then send --response-kind final --no-mention "$text"; last="$text"; else last='Interrupted by user'; printf 'interrupted\n' >>"$LOG"; fi ;;
+    silent) last="$rest" ;;
+    handoff)
+      local bot="${rest%% *}" text="${rest#* }"
+      "$TG" handoff "$bot" "$text" >>"$LOG" 2>&1
+      send --response-kind final --no-mention "handed"; last='handed' ;;
+    sh)
+      local out
+      out="$(bash -c "$rest" 2>&1 | tail -n 1)"
+      send --response-kind final --no-mention "$out"; last="$out" ;;
+    perm)
+      if permission; then send --response-kind final --no-mention "allowed $rest"; last="allowed $rest"; else send --response-kind final --no-mention "denied $rest"; last="denied $rest"; fi ;;
+    /*) last="slash $body" ;;
+    *) send --response-kind final --no-mention "ok: $body"; last="ok: $body" ;;
+  esac
+  draw
+}
+
+buf=''
+inpaste=0
+while true; do
+  IFS= read -rsn1 -d '' c || exit 0
+  if [ "$c" = $'\e' ]; then
+    seq=''
+    while IFS= read -rsn1 -t 0.05 -d '' n; do
+      seq+="$n"
+      [[ "$n" =~ [A-Za-z~] ]] && break
+    done
+    case "$seq" in
+      '[200~') inpaste=1 ;;
+      '[201~') inpaste=0 ;;
+      '') ;; # bare Escape while idle: nothing to interrupt
+    esac
+    continue
+  fi
+  if [ "$inpaste" = 0 ] && { [ "$c" = $'\r' ] || [ "$c" = $'\n' ]; }; then
+    if [ -n "$buf" ]; then
+      handle "${buf//$'\r'/$'\n'}"
+    fi
+    buf=''
+    continue
+  fi
+  buf+="$c"
+done

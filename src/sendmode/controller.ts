@@ -262,6 +262,8 @@ export class SendModeController {
         return true;
       }
       case 'remind': {
+        // An /adopt bridge is the user's own CLI: never paste tgmux protocol text into it.
+        if ((live.runner as { adoptedFrom?: string } | undefined)?.adoptedFrom) return this.apply(live, t, { kind: 'quiet' }, _error);
         log(`sendmode: ${live.rec.id.slice(0, 8)} ended without a final; reminding once`);
         try {
           if (!live.runner) throw new Error('no runner');

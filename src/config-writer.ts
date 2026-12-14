@@ -136,7 +136,7 @@ export const BASE_FIELDS: ConfigField[] = [
   { path: 'extraArgs', type: 'strings', group: '會話', label: 'Claude 額外參數', apply: 'new-sessions', maxLen: 50 },
   { path: 'idleMinutes', type: 'int', min: 1, max: 7 * 24 * 60, group: '會話', label: '閒置多久停止 CLI（分鐘）', help: '只停行程，會話保留，下次訊息自動恢復。', apply: 'live' },
   // ---- display
-  { path: 'streamMode', type: 'enum', values: ['edit', 'draft', 'rich'], optional: true, group: '訊息', label: '私聊串流方式', placeholder: 'edit', apply: 'live' },
+  { path: 'streamMode', type: 'enum', values: ['auto', 'edit', 'draft', 'rich'], optional: true, group: '訊息', label: '私聊串流方式', placeholder: 'auto', apply: 'live' },
   { path: 'editIntervalMs', type: 'int', min: 300, max: 60_000, group: '訊息', label: '串流編輯間隔（毫秒）', apply: 'live' },
   { path: 'showUsageInFooter', type: 'bool', optional: true, group: '訊息', label: '回覆頁尾顯示用量', placeholder: 'true', apply: 'live' },
   { path: 'screenshot.intervalMs', type: 'int', min: 2000, max: 600_000, optional: true, group: '訊息', label: '即時截圖間隔（毫秒）', placeholder: '10000', apply: 'new-sessions' },

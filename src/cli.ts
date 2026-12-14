@@ -42,6 +42,7 @@ import { runTelegram } from './tg.js';
 import { apiCmd, hooksCmd, promptCmd, sessionCmd, skillsCmd, upgradeCmd, voiceCmd, webhookCmd } from './api/cli.js';
 import { createIntegrations, virtualSink } from './api/index.js';
 import { NullTransport } from './api/virtual.js';
+import { isHostCaller, readHostToken } from './api/tokens.js';
 import { dashboardSettings } from './dashboard/settings.js';
 import { withPreconditionEvents, withScheduleEvents } from './hooks/schedule.js';
 import { decorateTransport } from './tx-chain.js';
@@ -65,7 +66,7 @@ import { skillByName, skillMarkdown, SKILLS } from './sendmode/skills.js';
 // ---- /g group creation (src/group/)
 import { groupCmd, makeGroupService } from './group/index.js';
 import type { CommandMeta } from './group/types.js';
-import { adminsFor } from './admin.js';
+import { adminsFor, allowedFor as liveAllowedFor } from './admin.js';
 // ---- extensions: plugins, model proxy, decision board (src/plugins/, src/proxy/, src/decide/)
 import { makeExtensionsWiring } from './ext-wiring.js';
 import { pluginCmd } from './plugins/cli.js';
@@ -158,9 +159,12 @@ async function main(argv: string[]): Promise<number> {
       return serviceCmd(rest);
     case 'send':
       return send(rest);
+    // `skill`: the built-in skills (botmux `botmux skill show`); `skills`: ones the user installed.
+    // Each passes what it doesn't handle to the other, so either spelling works.
     case 'skill':
-    case 'skills':
       return skillCmd(rest);
+    case 'skills':
+      return skillsCmd(rest);
     case 'hook':
       return hook(rest[0]);
     case 'history':
@@ -222,9 +226,6 @@ async function main(argv: string[]): Promise<number> {
       return hooksCmd(rest);
     case 'voice':
       return voiceCmd(rest);
-    case 'skills':
-    case 'skill':
-      return skillsCmd(rest);
     case 'prompt':
       return promptCmd(rest);
     case 'upgrade':
@@ -365,7 +366,8 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       ...(fetchQuoted ? { fetchQuoted } : {}),
     });
   };
-  const allowedFor = (bot: string) => specs.find((sp) => sp.name === bot)?.allowedUsers ?? cfg.allowedUsers;
+  // Live lists (config.json as /admin, pairing and the dashboard change it), not the startup copy in specs.
+  const allowedFor = (bot: string) => liveAllowedFor(cfg, bot);
   const sandboxed = (t: Target) => !!cfg.agents[manager.agentFor(t)]?.sandbox;
 
   // ---- schedules (src/schedule/)
@@ -631,7 +633,15 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   const ipc = serveIpc(paths.sock, async (req) => {
     // Per-turn credentials (src/turn-cred.ts): read ops take the session secret, chat ops need a turn token or the secret in the turn window.
     if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot), auth: (r) => manager.authIpc(r, 'read') });
+    // Session-less schedule / workflow calls act as the host (any chat, --if on the host, --run-as):
+    // only a host-side CLI holding the host credential may make them, never a sandboxed agent.
+    const hostOnly = () => {
+      if (!isHostCaller(paths.run, (req as { host?: unknown }).host)) throw new Error('needs a tgmux session (TGMUX_SESSION) or the host credential: run it on the host as the daemon user');
+    };
+    // Every session of every chat (ids, chats, directories, attach commands): host CLIs only.
+    if (req.op === 'status') hostOnly();
     if (req.op === 'schedule') {
+      if (req.session === undefined) hostOnly();
       const rec = req.session !== undefined ? manager.authIpc(req, 'chat') : undefined;
       return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? !!cfg.agents[rec.agent]?.sandbox : false, policy }, specs[0].name);
     }
@@ -639,8 +649,9 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       const rec = manager.authIpc(req, 'read');
       return req.remote === false ? botHub.list(rec.target) : botHub.listAll(rec.target);
     }
+    if (req.op === 'workflow' && req.session === undefined) hostOnly();
     if (req.op === 'workflow') return wf.ipc(req, (level) => (req.session !== undefined ? manager.authIpc(req as any, level) : undefined), (id) => manager.callerOf(id)); // ---- workflow
-    // ---- integrations (src/api/routes.ts): tgmux session … (host credential in run/api-host.token)
+    // ---- integrations (src/api/routes.ts): tgmux session … (host credential in $TGMUX_HOME/api/host.token)
     if ((req as { op: string }).op === 'api') return integ.ipc(req as any);
     if (req.op === 'handoff') return botHub.handoff(manager.authIpc(req, 'chat'), String(req.bot ?? ''), String(req.text ?? ''));
     const extOp = ext.ipc(req); // ---- extensions: plugin / model-proxy / decide
@@ -674,17 +685,23 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     if (exiting) return;
     exiting = true;
     log(`${sig}: shutting down`);
+    // Never hang (a slow Telegram / proxy, a stuck runner): tgmux stop / systemd would SIGKILL us
+    // before state and turn records are flushed. Whatever is not done by then is given up.
+    setTimeout(() => {
+      warn('shutdown: still busy after 8 s, exiting anyway');
+      process.exit(1);
+    }, 8000).unref();
     ipc.close();
     await dashboard?.close().catch(() => {});
     dash2.stop(); // dashboard2
     chat.stop();
-    integ.stop(); // ---- integrations
     await ext.stop(); // ---- extensions: host services, model proxy
     scheduler.stop();
     triggers?.stop();
     wf.stop(); // ---- workflow
     roster?.stop();
     await stop().catch((e) => warn('shutdown', e?.message));
+    integ.stop(); // ---- integrations: after the manager, so hooks / turn results see the interrupted turns
     for (const r of recorders) r.flush();
     await history?.close().catch((e) => warn('history close', e?.message));
     try {
@@ -692,6 +709,8 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     } catch {}
     process.exit(0);
   };
+  // A stray rejected promise must not take the daemon (and every chat) down: log it loudly instead.
+  process.on('unhandledRejection', (e) => warn('unhandled rejection:', e instanceof Error ? (e.stack ?? e.message) : e));
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   return new Promise<number>(() => {}); // run forever
@@ -734,13 +753,11 @@ function skillCmd(args: string[]): number {
   const [sub, name] = args;
   if (sub === 'show' && name) {
     const s = skillByName(name);
-    if (!s) {
-      console.error(`沒有這個技能：${name}（tgmux skill list）`);
-      return 1;
-    }
+    if (!s) return skillsCmd(args); // an installed skill
     console.log(skillMarkdown(s));
     return 0;
   }
+  if (sub && sub !== 'list') return skillsCmd(args); // add / update / rm …
   if (!sub || sub === 'list') {
     for (const s of SKILLS) console.log(`${s.name.padEnd(16)} ${s.description}`);
     return 0;
@@ -798,7 +815,7 @@ async function statusJson(): Promise<number> {
   let error: string | undefined;
   if (pid) {
     try {
-      sessions = await callIpc(paths.sock, { op: 'status' }, 5000);
+      sessions = await callIpc(paths.sock, { op: 'status', host: readHostToken(paths.run) }, 5000);
     } catch (e: any) {
       error = e?.message || String(e);
     }
@@ -809,7 +826,7 @@ async function statusJson(): Promise<number> {
 }
 
 async function list(): Promise<number> {
-  const rows: any[] = await callIpc(paths.sock, { op: 'status' });
+  const rows: any[] = await callIpc(paths.sock, { op: 'status', host: readHostToken(paths.run) });
   if (!rows.length) console.log('no active sessions');
   for (const r of rows) {
     const where = `${r.target.chatId}${r.target.threadId ? '/' + r.target.threadId : ''}`;

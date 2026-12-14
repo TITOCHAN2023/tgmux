@@ -231,12 +231,17 @@ export class TuiRunner implements Runner {
     if (this.dead) return;
     const screen = await this.screen().catch(() => '');
     if (screen !== this.lastScreen) {
+      const blinkOnly = TuiRunner.unblink(screen) === TuiRunner.unblink(this.lastScreen);
       this.lastScreen = screen;
-      this.lastChange = Date.now();
       if (this.scrape && this.turn !== 'idle') this.scrape.feed(TuiRunner.clean(screen).filter((l) => !this.before.has(l)));
       // The dialog was answered (in Telegram or the terminal): a later one is announced again.
       if (this.prompted && !this.p.osc7501 && !this.dialog().test(screen.split('\n').slice(-15).join('\n'))) this.prompted = false;
-      return;
+      // Claude blinks the tool bullet while a permission dialog waits: that is not activity, or the
+      // screen would never be quiet and the dialog never reach Telegram.
+      if (!blinkOnly) {
+        this.lastChange = Date.now();
+        return;
+      }
     }
     if (this.p.osc7501 || this.turn === 'idle') return;
     if (Date.now() - this.submittedAt < 2500 || Date.now() - this.lastChange < 3000) return;
@@ -370,6 +375,11 @@ export class TuiRunner implements Runner {
   }
 
   /** Visible lines with UI chrome (box drawing, gutters) stripped. */
+  /** The screen without blinking status bullets (Claude's ● / ⏺ toggle with a space). */
+  static unblink(screen: string): string {
+    return screen.replace(/[●⏺]/g, ' ');
+  }
+
   static clean(screen: string): string[] {
     return screen
       .split('\n')

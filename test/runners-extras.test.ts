@@ -379,6 +379,31 @@ test('Manager: PermissionRequest IPC shows allow / always / deny and returns the
   assert.deepEqual(await p2, { decision: null });
 });
 
+test('Manager: a permission question that cannot be posted answers null at once (no hang, no unhandled rejection)', async () => {
+  const { tx, store, m, runners } = setup();
+  const T: Target = { chatId: -52 };
+  await m.onMessage({ target: T, text: 'go', fromId: 1 });
+  await tick();
+  const rec = store.activeFor('main/-52:0')!;
+  const cred = { session: rec.id, turn: runners[0].opts.env.TGMUX_TURN_TOKEN };
+  const rejections: unknown[] = [];
+  const onRej = (e: unknown) => rejections.push(e);
+  process.on('unhandledRejection', onRej);
+  const orig = tx.send.bind(tx);
+  (tx as any).send = async () => {
+    throw new Error('Forbidden: bot was kicked');
+  };
+  try {
+    const p = m.onIpc({ op: 'perm', ...cred, secret: '', tool: 'Bash', input: { command: 'ls' } } as any) as Promise<any>;
+    assert.deepEqual(await p, { decision: null });
+    await tick();
+    assert.deepEqual(rejections, []);
+  } finally {
+    (tx as any).send = orig;
+    process.off('unhandledRejection', onRej);
+  }
+});
+
 test('Manager: secretInEnv keeps the old env; bare /rename asks the CLI and stores its title once', async () => {
   const { tx, store, m, runners } = setup({ ipc: { secretInEnv: true } });
   const T: Target = { chatId: -51 };

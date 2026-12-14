@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { writePrivateFileAtomic } from '../secure-fs.js';
 
 /**
  * Custom skills (botmux: skill-cli.md): a skill is a directory with a SKILL.md. `tgmux skills add`
@@ -100,7 +101,8 @@ export class SkillManager {
 
   private save(skills: SkillRec[]): void {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify({ skills }, null, 2) + '\n', { mode: 0o600 });
+    // Atomic: list() reads a torn file as "no skills", and the next save would wipe the registry.
+    writePrivateFileAtomic(this.file, JSON.stringify({ skills }, null, 2) + '\n');
   }
 
   /** Install from a directory or a git URL (`#subdir` picks a directory inside the repository). */

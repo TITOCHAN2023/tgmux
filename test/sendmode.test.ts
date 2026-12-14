@@ -33,6 +33,8 @@ test('routing block: send rules, response kinds, mention rule, sentinel, hidden-
   assert.match(r, /--no-mention/);
   assert.ok(r.includes(SENTINEL));
   assert.match(r, /<user_message>/);
+  // a compound command (`tgmux send …; echo $?`) escapes --allowedTools: every send would need approval
+  assert.match(r, /單獨執行/);
   assert.ok(r.length < 1600, `routing block stays short (${r.length})`);
 });
 
@@ -382,6 +384,23 @@ test('manager (send mode): no final → one reminder pasted into the CLI, then a
   r.ev.turnEnd({ ok: true });
   await tick(60);
   assert.match(tx.all(), /沒有用 tgmux send 交付最終答覆/);
+  assert.equal((m as any).live.get(rec.id).busy, false);
+});
+
+test('manager (send mode, /adopt bridge): no reminder is ever pasted into the user\'s own CLI', async () => {
+  const { m, store, tx, runners } = mk();
+  const T: Target = { chatId: 16 };
+  await m.onMessage({ target: T, text: 'do it', fromId: 1 });
+  await tick();
+  const r: any = runners[0];
+  r.adoptedFrom = '%9';
+  const rec = store.activeFor('main/16:0')!;
+  const before = r.sent.length;
+  r.ev.turnEnd({ ok: true });
+  await tick(60);
+  assert.equal(r.sent.length, before, 'nothing pasted');
+  assert.ok(!r.sent.includes(NO_FINAL_REMINDER));
+  assert.doesNotMatch(tx.all(), /沒有用 tgmux send 交付最終答覆/);
   assert.equal((m as any).live.get(rec.id).busy, false);
 });
 

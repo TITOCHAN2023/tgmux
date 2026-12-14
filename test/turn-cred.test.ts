@@ -123,8 +123,10 @@ test('sandbox: other sessions\' token dirs are hidden, its own is read-only', ()
   const own = args.findIndex((a, i) => a === '--ro-bind' && args[i + 1] === path.dirname(file));
   assert.ok(own > ti, 'own dir bound after the tmpfs');
   assert.ok(!args.includes(path.join(turnDir, 'dddddddd-0000-0000-0000-000000000004')));
-  const rwRun = args.findIndex((a, i) => a === '--bind' && args[i + 1] === paths.run);
-  assert.ok(rwRun >= 0 && rwRun < ti, 'run dir (socket) still bound before the mask');
+  // run/ itself is an empty tmpfs (never bound writable); the socket is bound into it read-only.
+  assert.ok(!args.some((a, i) => a === '--bind' && args[i + 1] === paths.run), 'run dir is never bound writable');
+  const runMask = args.findIndex((a, i) => a === '--tmpfs' && args[i + 1] === paths.run);
+  assert.ok(runMask >= 0 && runMask < ti, 'run dir masked before the turn mask');
 });
 
 // ---------------------------------------------------------------- Manager integration
@@ -338,4 +340,23 @@ test('manager: /rename on a CLI without native names keeps only the tgmux title'
   const out = (await m.command(T, 'rename', 'Plain'))!;
   assert.doesNotMatch(out, /同步/);
   assert.equal(store.activeFor('main/55:0')!.title, 'Plain');
+});
+
+test('manager: a sandboxed session may only send files from its sandbox (cwd), even over raw IPC', async () => {
+  const proj = fs.mkdtempSync(path.join(home, 'proj-'));
+  fs.writeFileSync(path.join(proj, 'ok.txt'), 'fine');
+  const secret = path.join(home, 'outside-secret.txt');
+  fs.writeFileSync(secret, 'host secret');
+  const { m, store, runners, tx } = setup({ defaultCwd: proj, agents: { ...cfg.agents, hl: { driver: 'claude-stream', command: ['claude'], sandbox: true } } });
+  const T: Target = { chatId: 43 };
+  await m.onMessage({ target: T, text: 'hi', fromId: 42 });
+  await tick();
+  const rec = store.activeFor('main/43:0')!;
+  const tok = runners[0].opts.env.TGMUX_TURN_TOKEN;
+  await assert.rejects(m.onIpc({ op: 'send', session: rec.id, secret: '', turn: tok, files: [secret] } as any), /沙箱/);
+  await assert.rejects(m.onIpc({ op: 'send', session: rec.id, secret: '', turn: tok, files: [path.join(proj, '..', path.basename(secret))] } as any), /沙箱/);
+  fs.symlinkSync(secret, path.join(proj, 'link.txt'));
+  await assert.rejects(m.onIpc({ op: 'send', session: rec.id, secret: '', turn: tok, files: [path.join(proj, 'link.txt')] } as any), /沙箱/, 'a link out of the sandbox');
+  assert.ok(!tx.sent.some((s: any) => JSON.stringify(s).includes('outside-secret')));
+  await m.onIpc({ op: 'send', session: rec.id, secret: '', turn: tok, files: [path.join(proj, 'ok.txt')] } as any);
 });

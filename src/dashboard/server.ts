@@ -209,8 +209,13 @@ export class Dashboard {
     this.termHub.close();
     for (const c of this.wss.clients) c.terminate();
     this.wss.close();
-    await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
-    this.server?.closeAllConnections?.();
+    // close() waits for in-flight requests (a sync trigger / webhook can hold one for minutes):
+    // drop the connections right away so shutdown never waits on them.
+    await new Promise<void>((r) => {
+      if (!this.server) return r();
+      this.server.close(() => r());
+      this.server.closeAllConnections?.();
+    });
   }
 
   baseUrl(): string {

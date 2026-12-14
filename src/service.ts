@@ -3,6 +3,7 @@
  * keep-alive installation (`tgmux service install|uninstall`): a systemd --user
  * unit when available, otherwise a crontab line that calls scripts/run.sh.
  */
+import { readHostToken } from './api/tokens.js';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -248,7 +249,7 @@ export async function startDaemon(): Promise<number> {
 /** Sessions with a turn running, per the daemon (undefined = daemon not reachable). */
 export async function busySessions(timeoutMs = 3000): Promise<{ id: string; agent: string; busySince?: number }[] | undefined> {
   try {
-    const rows: any[] = await callIpc(paths.sock, { op: 'status' }, timeoutMs);
+    const rows: any[] = await callIpc(paths.sock, { op: 'status', host: readHostToken(paths.run) }, timeoutMs);
     return rows.filter((r) => r.busy).map((r) => ({ id: r.id, agent: r.agent, ...(r.busySince ? { busySince: r.busySince } : {}) }));
   } catch {
     return undefined;

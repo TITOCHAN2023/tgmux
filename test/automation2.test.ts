@@ -390,6 +390,18 @@ test('ObservingTransport reports settled outbound text with the bot name', async
   await assert.rejects(ot.createTopic(1, 'x'), /not supported/);
 });
 
+test('ObservingTransport: the same message id in two chats is observed twice; a deleted message never', async () => {
+  const seen: any[] = [];
+  const inner: Transport = { send: async () => 7, edit: async () => {}, sendFile: async () => {}, typing: async () => {}, react: async () => {}, deleteMessage: async () => {} };
+  const ot = new ObservingTransport(inner, 'main', (m) => seen.push(m), 20);
+  await ot.send({ chatId: -1 }, 'in chat one');
+  await ot.send({ chatId: -2 }, 'in chat two');
+  await ot.send({ chatId: -3 }, 'status card');
+  await ot.deleteMessage!({ chatId: -3 }, 7);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(seen.map((m) => [m.target.chatId, m.text]).sort(), [[-1, 'in chat one'], [-2, 'in chat two']].sort());
+});
+
 // ---------------------------------------------------------------- CLI / IPC / Telegram
 
 test('schedule CLI: extra flags, --on-message without a time, runs/preview/calendars actions', () => {

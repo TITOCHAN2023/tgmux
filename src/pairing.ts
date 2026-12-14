@@ -132,7 +132,7 @@ export class PairLimiter {
  * Check `code` for `userId`. On success the code is consumed and the user is
  * written into config.json (allowedUsers, and admins if there is none yet).
  */
-export function redeemPairingCode(userId: number, code: string, limiter: PairLimiter, now = Date.now()): PairResult {
+export function redeemPairingCode(userId: number, code: string, limiter: PairLimiter, now = Date.now(), bot?: string): PairResult {
   const wait = limiter.blockedFor(userId, now);
   if (wait > 0) return { ok: false, reason: 'rate-limited', retryInMs: wait };
 
@@ -160,7 +160,7 @@ export function redeemPairingCode(userId: number, code: string, limiter: PairLim
   }
   clearPairingCode();
   limiter.reset(userId);
-  const { admin } = addAllowedUser(userId);
+  const { admin } = addAllowedUser(userId, bot);
   return { ok: true, admin };
 }
 
@@ -177,16 +177,23 @@ export function updateConfigFile<T>(mutate: (raw: Record<string, any>) => T): T 
   return out;
 }
 
-/** Add a user to config.json, keeping every other field as written. */
-export function addAllowedUser(userId: number): { admin: boolean } {
+/**
+ * Add a user to config.json, keeping every other field as written. With `bot`, a bot that has
+ * its own `bots[].allowedUsers` / `bots[].admins` gets the user there (the lists that bot reads),
+ * not in the global ones that every other bot inherits.
+ */
+export function addAllowedUser(userId: number, bot?: string): { admin: boolean } {
   return updateConfigFile((raw) => {
-    const users: number[] = (raw.allowedUsers || []).map(Number).filter(Number.isFinite);
+    const entry = bot && Array.isArray(raw.bots) ? raw.bots.find((b: any) => String(b?.name).toLowerCase() === bot.toLowerCase()) : undefined;
+    const usersOwner = entry && Array.isArray(entry.allowedUsers) ? entry : raw;
+    const users: number[] = (usersOwner.allowedUsers || []).map(Number).filter(Number.isFinite);
     if (!users.includes(userId)) users.push(userId);
-    raw.allowedUsers = users;
-    const admins: number[] = (raw.admins || []).map(Number).filter(Number.isFinite);
+    usersOwner.allowedUsers = users;
+    const adminsOwner = entry && Array.isArray(entry.admins) ? entry : raw;
+    const admins: number[] = (adminsOwner.admins || []).map(Number).filter(Number.isFinite);
     const admin = admins.length === 0 || admins.includes(userId);
     if (admins.length === 0) admins.push(userId);
-    raw.admins = admins;
+    adminsOwner.admins = admins;
     return { admin };
   });
 }
@@ -214,7 +221,7 @@ export function pairReplyText(r: PairResult, userId: number): string {
  * Entry point for tg.ts: if `text` is a `/pair` command from a not-yet-allowed
  * user, redeem it and return the reply; otherwise undefined.
  */
-export function handlePairMessage(text: string, userId: number, limiter: PairLimiter, now = Date.now()): { paired: boolean; reply: string } | undefined {
+export function handlePairMessage(text: string, userId: number, limiter: PairLimiter, now = Date.now(), bot?: string): { paired: boolean; reply: string } | undefined {
   const m = text.trim().match(/^\/pair(?:@\w+)?(?:\s+([\s\S]*))?$/i);
   let code: string;
   if (m) {
@@ -229,6 +236,6 @@ export function handlePairMessage(text: string, userId: number, limiter: PairLim
   } else {
     return undefined;
   }
-  const r = redeemPairingCode(userId, code, limiter, now);
+  const r = redeemPairingCode(userId, code, limiter, now, bot);
   return { paired: r.ok, reply: pairReplyText(r, userId) };
 }

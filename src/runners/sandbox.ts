@@ -78,6 +78,8 @@ export interface SandboxContext {
   sandbox?: SandboxOptions | boolean;
   /** tmux drivers keep the controlling terminal (no --new-session). */
   tty?: boolean;
+  /** Directories under $TGMUX_HOME/run this CLI must write (e.g. its codex app-server socket dir). */
+  runRw?: string[];
 }
 
 /** Wrap argv in bwrap when the agent is sandboxed; otherwise return it unchanged. */
@@ -191,10 +193,10 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   for (const p of extra.ro ?? []) addRo(expand(p, home));
 
   for (const s of state.rw) addRw(path.join(home, s), true);
-  addRw(paths.run);
   // The daemon socket (hooks and `tgmux send` call back through it), when TGMUX_SOCK moves it out of run/.
   const sock = o.env.TGMUX_SOCK || paths.sock;
-  if (!sock.startsWith(paths.run + '/') && fs.existsSync(sock)) addRw(sock);
+  const inRun = (p: string) => p === paths.run || p.startsWith(paths.run + '/');
+  if (!inRun(sock) && fs.existsSync(sock)) addRw(sock);
   // A TMPDIR outside /tmp (or a link out of it) must stay writable, or most CLIs fail at startup.
   if (o.env.TMPDIR && fs.existsSync(o.env.TMPDIR)) addRw(real(o.env.TMPDIR));
   for (const p of extra.rw ?? []) addRw(expand(p, home));
@@ -203,6 +205,14 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   const byDepth = (a: string, b: string) => a.split('/').length - b.split('/').length || a.localeCompare(b);
   for (const p of [...ro].sort(byDepth)) args.push('--ro-bind', p, p);
   for (const p of [...rw].sort(byDepth)) args.push('--bind', p, p);
+  // run/ holds every session's pane logs and codex sockets and tgmux's own helper scripts, which
+  // unsandboxed sessions load: never writable as a whole. An empty tmpfs, then only what this CLI
+  // needs: the daemon socket (bound read-only: connect works, it cannot be removed or replaced),
+  // tgmux's helper files read-only, and the directories its runner asks for.
+  for (const s of spellings(paths.run)) args.push('--tmpfs', s);
+  const roRun = [inRun(sock) ? sock : '', path.join(paths.run, 'claude-env.sh'), path.join(paths.run, 'opencode')];
+  for (const p of roRun) if (p && fs.existsSync(p)) for (const s of spellings(p)) args.push('--ro-bind', s, s);
+  for (const p of o.runRw ?? []) if (inRun(p) && fs.existsSync(p)) for (const s of spellings(p)) args.push('--bind', s, s);
   // Per-turn IPC tokens (src/turn-cred.ts): hide every session's token dir, then show only this session's (read-only).
   const turnDir = path.join(paths.run, 'turn');
   if (fs.existsSync(turnDir)) {
