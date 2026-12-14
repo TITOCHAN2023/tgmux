@@ -4,6 +4,32 @@ export interface TurnEnd {
   costUsd?: number;
 }
 
+/** Token usage reported by the CLI for one turn (deltas, not cumulative). Omit fields the CLI does not report. */
+export interface UsageDelta {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  costUsd?: number;
+  /** Latest context-window measurement, if the CLI reports one. */
+  contextUsed?: number;
+  contextWindow?: number;
+  model?: string;
+}
+
+/** A question the agent asks the user (AskUserQuestion, Codex request_user_input, agy ask_question). */
+export interface AskRequest {
+  id: string;
+  questions: {
+    question: string;
+    header?: string;
+    options: { label: string; description?: string }[];
+    multiSelect?: boolean;
+    /** Free-text answer allowed. */
+    allowOther?: boolean;
+  }[];
+}
+
 export interface RunnerEvents {
   /** Claude reported its session id (and transcript path, tmux mode). */
   init(cliSessionId: string, transcriptPath?: string): void;
@@ -18,6 +44,10 @@ export interface RunnerEvents {
   permission?(req: PermissionRequest): void;
   /** Tmux mode: the TUI is waiting on a prompt (Notification hook). */
   prompt?(message: string): void;
+  /** Usage for the turn that just ended (or so far). */
+  usage?(u: UsageDelta): void;
+  /** The agent asks the user a question; answer with Runner.answerAsk. */
+  ask?(req: AskRequest): void;
 }
 
 export interface PermissionRequest {
@@ -36,6 +66,8 @@ export interface Runner {
   stop(): Promise<void>;
   alive(): boolean;
   answerPermission?(id: string, optionId: string): void;
+  /** answers[i] = chosen labels (or free text) for questions[i]; undefined = user dismissed. */
+  answerAsk?(id: string, answers: string[][] | undefined): void;
   /** Tmux mode: last lines of the screen, and raw key presses. */
   capture?(lines: number): Promise<string>;
   sendKeys?(...keys: string[]): Promise<void>;
