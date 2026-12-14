@@ -5,7 +5,7 @@ import path from 'node:path';
 import { autoRetry } from '@grammyjs/auto-retry';
 import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import { accessEvents, adminCommand, adminsFor } from './admin.js';
+import { accessEvents, adminCommand, adminsFor, allowedFor } from './admin.js';
 import { audit } from './audit.js';
 import type { Config } from './config.js';
 import { paths } from './config.js';
@@ -481,16 +481,19 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     }
 
     if (!verdict.ok && !allowed.has(msg.from.id) && !(msg.from.is_bot && allowedBots.has(msg.from.id))) {
-      const pair = msg.chat.type === 'private' ? handlePairMessage(raw, msg.from.id, pairLimiter) : undefined;
+      const pair = msg.chat.type === 'private' ? handlePairMessage(raw, msg.from.id, pairLimiter, Date.now(), hooks.bot?.name) : undefined;
       if (pair) {
         log(`pairing attempt by user ${msg.from.id}: ${pair.paired ? 'ok' : 'refused'}`);
         audit('pairing.attempt', { userId: msg.from.id, username: msg.from.username, ok: pair.paired });
         if (pair.paired) {
           allowed.add(msg.from.id);
-          cfg.allowedUsers.push(msg.from.id);
+          // Mirror config.json live: the bot's own list when it has one (pairing.ts wrote it there).
+          const users = allowedFor(cfg, hooks.bot?.name);
+          if (!users.includes(msg.from.id)) users.push(msg.from.id);
           // pairing.ts made the first paired user an admin in config.json; mirror it live.
-          if (!cfg.admins.length) {
-            cfg.admins.push(msg.from.id);
+          const admins = adminsFor(cfg, hooks.bot?.name);
+          if (!admins.length) {
+            admins.push(msg.from.id);
             accessEvents.emit('admins');
           }
         }
@@ -722,7 +725,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     { command: 'stop', description: '中斷目前回合' },
     { command: 'status', description: '會話狀態' },
     { command: 'cd', description: '切換工作目錄' },
-    { command: 'mode', description: '切換 stream / tmux 模式' },
+    { command: 'agent', description: '切換 CLI（Claude、Codex…）' },
     { command: 'attach', description: 'tmux attach 指令' },
     { command: 'term', description: '可寫網頁終端連結（私訊）' },
     { command: 'close', description: '關閉會話' },
@@ -766,7 +769,11 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   if (hooks.lifecycle !== false) await manager.restore();
   // Long polling: no public endpoint or webhook needed.
-  void bot.start({ allowed_updates: ['message', 'edited_message', 'callback_query', 'stopped_message_generation', 'my_chat_member'], onStart: () => log('telegram: polling') });
+  // A polling failure (401 revoked token, 409 another poller) rejects bot.start(): log it instead of
+  // crashing the daemon (and every other bot with it).
+  bot
+    .start({ allowed_updates: ['message', 'edited_message', 'callback_query', 'stopped_message_generation', 'my_chat_member'], onStart: () => log('telegram: polling') })
+    .catch((e) => warn(`telegram${hooks.bot?.name ? ` (${hooks.bot.name})` : ''}: polling stopped: ${e?.description ?? e?.message ?? e}`));
 
   return async () => {
     accessEvents.off('revoke', onRevoke);

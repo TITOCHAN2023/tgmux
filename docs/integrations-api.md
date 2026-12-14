@@ -167,7 +167,7 @@ tgmux session bind <id> --chat-id -100123 --topic --title "Flaky test"      # re
 tgmux session publish <id> --chat-id -100123 --name "Flaky test"             # summary turn in a new topic
 ```
 
-The CLI talks to the daemon over its socket with a host credential (`run/api-host.token`, 0600),
+The CLI talks to the daemon over its socket with a host credential (`$TGMUX_HOME/api/host.token`, 0600),
 so it works only as the daemon's user. After bind / publish the session is a normal chat session.
 
 ## Core-only mode

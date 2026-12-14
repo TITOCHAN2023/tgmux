@@ -521,7 +521,8 @@ export interface TelegramScheduleEnv {
  * or `/schedule --on-message '<re>' <prompt>`.
  */
 export async function telegramSchedule(target: Target, arg: string, sch: Scheduler, userId?: number, env: TelegramScheduleEnv = {}): Promise<string> {
-  const text = arg.trim();
+  // `/schedule add <time> <prompt>` = `/schedule <time> <prompt>` (same verb as `tgmux schedule add`).
+  const text = arg.trim().replace(/^add\s+/i, '');
   const [first, second, ...more] = text.split(/\s+/);
   const inChat = () => sch.all().filter((s) => s.target.chatId === target.chatId && (s.target.bot ?? '') === (target.bot ?? ''));
   const action = text ? TG_ALIASES[first.toLowerCase()] : 'list';

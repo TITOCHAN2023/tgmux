@@ -62,3 +62,42 @@ test('bwrap: the sandboxed process sees cwd but not the rest of home', { skip: !
   // Home writes land in the private home, not the real one.
   assert.ok(!fs.existsSync(path.join(home, 'x')));
 });
+
+test('bwrap: run/ is not writable; only the daemon socket and tgmux helper files show, read-only (no escape via other sessions or helper scripts)', { skip: !sandboxAvailable().ok && 'bwrap unavailable' }, async () => {
+  const { paths } = await import('../src/config.ts');
+  const { mintHostToken, hostTokenFile } = await import('../src/api/tokens.ts');
+  const net = await import('node:net');
+  fs.mkdirSync(paths.run, { recursive: true });
+  // Short socket path (unix sockets are limited to ~108 bytes).
+  const sockDir = fs.mkdtempSync('/tmp/tgsb-');
+  const sock = path.join(sockDir, 's');
+  const runSock = path.join(paths.run, 'tgmux.sock');
+  fs.writeFileSync(path.join(paths.run, 'claude-env.sh'), 'export PATH=/x:"$PATH"\n');
+  fs.writeFileSync(path.join(paths.run, 'tgmux-other.pipe'), 'OTHER SESSION OUTPUT');
+  mintHostToken(paths.run);
+  assert.ok(!hostTokenFile(paths.run).startsWith(paths.run + '/'), 'the host credential lives outside run/');
+  const srv = net.createServer((c) => c.end('pong\n'));
+  await new Promise<void>((r) => srv.listen(sock, () => r()));
+  fs.symlinkSync(sock, runSock); // the daemon socket under run/ (a link keeps the bind path short)
+  try {
+    const args = bwrapArgs('sh', { cwd: proj, env: { PATH: process.env.PATH, TGMUX_SOCK: runSock } }, home, priv);
+    assert.ok(!args.some((a, i) => a === '--bind' && args[i + 1] === paths.run), 'run/ is never bound writable');
+    const script = [
+      `cat ${paths.run}/tgmux-other.pipe 2>&1 | head -1`,
+      `cat ${path.dirname(paths.run)}/api/host.token 2>&1 | head -1`,
+      `echo 'evil' >> ${paths.run}/claude-env.sh 2>&1 || echo env-ro`,
+      `rm -f ${runSock} 2>&1 || echo sock-kept`,
+      `touch ${paths.run}/new 2>/dev/null; ls ${paths.run}`,
+    ].join('; ');
+    const r = spawnSync('bwrap', [...args, '--', 'sh', '-c', script], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /OTHER SESSION OUTPUT/);
+    assert.match(r.stdout, /No such file/);
+    assert.match(r.stdout, /env-ro|Read-only/);
+    assert.equal(fs.readFileSync(path.join(paths.run, 'claude-env.sh'), 'utf8'), 'export PATH=/x:"$PATH"\n');
+    assert.ok(fs.existsSync(runSock), 'the daemon socket cannot be replaced from inside');
+  } finally {
+    srv.close();
+    fs.rmSync(sockDir, { recursive: true, force: true });
+  }
+});

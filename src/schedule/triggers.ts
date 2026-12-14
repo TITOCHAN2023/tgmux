@@ -251,7 +251,8 @@ export function triggerData(msgs: ObservedMessage[], quotedFiles?: Map<ObservedM
  * settle) so other bots' tasks can trigger on it. Never changes delivery.
  */
 export class ObservingTransport implements Transport {
-  private timers = new Map<number, { timer: NodeJS.Timeout; text: string; t: Target }>();
+  /** By chat and message id: Telegram numbers messages per chat, so ids alone collide across chats. */
+  private timers = new Map<string, { timer: NodeJS.Timeout; text: string; t: Target }>();
 
   constructor(
     private inner: Transport,
@@ -261,10 +262,11 @@ export class ObservingTransport implements Transport {
   ) {}
 
   private later(t: Target, id: number, text: string): void {
-    const prev = this.timers.get(id);
+    const key = `${t.chatId}:${id}`;
+    const prev = this.timers.get(key);
     if (prev) clearTimeout(prev.timer);
     const timer = setTimeout(() => {
-      this.timers.delete(id);
+      this.timers.delete(key);
       try {
         this.observe({ target: { chatId: t.chatId, threadId: t.threadId, bot: this.bot }, text, messageId: id, from: { ownBot: this.bot, isBot: true } });
       } catch (e: any) {
@@ -272,7 +274,7 @@ export class ObservingTransport implements Transport {
       }
     }, this.settleMs);
     timer.unref?.();
-    this.timers.set(id, { timer, text, t });
+    this.timers.set(key, { timer, text, t });
   }
 
   async send(t: Target, html: string, opts?: SendOpts): Promise<number> {
@@ -310,7 +312,15 @@ export class ObservingTransport implements Transport {
   }
   richDraft(t: Target, draftId: number, markdown: string, opts?: DraftOpts): Promise<void> {
     return this.inner.richDraft ? this.inner.richDraft(t, draftId, markdown, opts) : Promise.reject(new Error('rich drafts are not supported here'));
-  }  deleteMessage(t: Target, messageId: number): Promise<void> {
+  }
+  deleteMessage(t: Target, messageId: number): Promise<void> {
+    // A message deleted before it settled (e.g. a silent turn's status card) is never observed.
+    const key = `${t.chatId}:${messageId}`;
+    const p = this.timers.get(key);
+    if (p) {
+      clearTimeout(p.timer);
+      this.timers.delete(key);
+    }
     return this.inner.deleteMessage ? this.inner.deleteMessage(t, messageId) : Promise.reject(new Error('deleting messages is not supported here'));
   }
 

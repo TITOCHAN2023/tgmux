@@ -195,6 +195,8 @@ describe('config writer', () => {
     const ids = fieldOf('allowedUsers')!.field;
     assert.deepEqual(normalizeValue(ids, '3, 4 4', {}), [3, 4]);
     assert.throws(() => normalizeValue(ids, ['x'], {}), ConfigValidationError);
+    // 'auto' is the default stream mode (src/config.ts); the dashboard must be able to set it back
+    assert.equal(normalizeValue(fieldOf('streamMode')!.field, 'auto', {}), 'auto');
     const agent = fieldOf('defaultAgent')!.field;
     assert.equal(normalizeValue(agent, 'fake', base()), 'fake');
     assert.throws(() => normalizeValue(agent, 'nope', base()), ConfigValidationError);

@@ -19,7 +19,12 @@ export const TMUX_SOCKET = process.env.TGMUX_TMUX_SOCKET || 'tgmux';
 export function tmux(args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     // Scrubbed env: if this call starts the tmux server, panes must not inherit secrets.
-    const child = execFile('tmux', ['-L', TMUX_SOCKET, ...args], { timeout: 10_000, env: scrubEnv(process.env) }, (err, stdout) =>
+    const env = scrubEnv(process.env);
+    // tmux gives a new pane the *client's* PATH and ignores `-e PATH=…` (seen with tmux 3.5), so
+    // tgmux's bin dir would never reach the CLI: run the client with the PATH the pane should get.
+    const i = args.findIndex((a, j) => args[j - 1] === '-e' && a.startsWith('PATH='));
+    if (i > 0) env.PATH = args[i].slice(5);
+    const child = execFile('tmux', ['-L', TMUX_SOCKET, ...args], { timeout: 10_000, env }, (err, stdout) =>
       err ? reject(err) : resolve(stdout),
     );
     if (input !== undefined) {

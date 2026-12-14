@@ -587,9 +587,11 @@ export class ChatFeatures {
       if (effort) o.defaultEffort = effort;
       else if (!m) delete o.defaultEffort;
     };
-    const entry = this.cfg.bots?.find((b) => b.name === t.bot);
+    // Bot names are matched case-insensitively everywhere (target bots are lower case; config may say "Work").
+    const same = (name: unknown) => String(name ?? '').toLowerCase() === String(t.bot ?? '').toLowerCase();
+    const entry = this.cfg.bots?.find((b) => same(b.name));
     updateConfigFile((raw) => {
-      const b = Array.isArray(raw.bots) ? raw.bots.find((x: any) => x?.name === t.bot) : undefined;
+      const b = Array.isArray(raw.bots) ? raw.bots.find((x: any) => same(x?.name)) : undefined;
       write(b ?? raw);
     });
     write((entry ?? this.cfg) as Record<string, any>);

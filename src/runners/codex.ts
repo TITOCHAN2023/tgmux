@@ -297,15 +297,21 @@ export class CodexTmuxRunner extends CodexBase {
   }
 
   private get sock(): string {
-    return path.join(paths.run, `${this.name}.codex.sock`);
+    // Own directory: a sandboxed app-server gets exactly this one bound into run/ (src/runners/sandbox.ts).
+    return path.join(this.sockDir, 'app.sock');
+  }
+
+  private get sockDir(): string {
+    return path.join(paths.run, `${this.name}.codex`);
   }
 
   protected async connect(): Promise<RpcTransport> {
     if (!tmuxHasSession(this.name)) {
+      fs.mkdirSync(this.sockDir, { recursive: true, mode: 0o700 });
       if (fs.existsSync(this.sock)) fs.unlinkSync(this.sock);
       const envArgs = tmuxEnvFlags(this.o.env);
       await tmux(['new-session', '-d', '-s', this.name, '-n', 'server', '-x', '110', '-y', '45', '-c', this.o.cwd, ...envArgs, '--',
-        ...sandboxArgv([...this.o.command, 'app-server', ...appServerFlags(this.o), '--listen', `unix://${this.sock}`], { ...this.o, tty: true })]);
+        ...sandboxArgv([...this.o.command, 'app-server', ...appServerFlags(this.o), '--listen', `unix://${this.sock}`], { ...this.o, tty: true, runRw: [this.sockDir] })]);
       log(`tmux: started codex app-server in ${this.name}`);
     } else {
       log(`tmux: reattach codex ${this.name}`);
@@ -326,7 +332,7 @@ export class CodexTmuxRunner extends CodexBase {
     const windows = await tmux(['list-windows', '-t', `=${this.name}`, '-F', '#{window_name}']).catch(() => '');
     if (windows.split('\n').includes('tui')) return;
     await tmux(['new-window', '-t', `=${this.name}:`, '-n', 'tui', '-c', this.o.cwd, ...tmuxEnvFlags(this.o.env), '--',
-      ...sandboxArgv([...this.o.command, 'resume', '--remote', `unix://${this.sock}`, this.threadId!], { ...this.o, tty: true })]);
+      ...sandboxArgv([...this.o.command, 'resume', '--remote', `unix://${this.sock}`, this.threadId!], { ...this.o, tty: true, runRw: [this.sockDir] })]);
   }
 
   protected kill(): void {

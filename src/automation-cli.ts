@@ -4,6 +4,7 @@ import { paths } from './config.js';
 import { formatBots, type BotRow } from './bots.js';
 import { callIpc } from './ipc.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
+import { readHostToken } from './api/tokens.js';
 import { formatResult, parseScheduleArgv, SCHEDULE_USAGE } from './schedule/commands.js';
 import { formatWorkflowResult, parseWorkflowArgv, WORKFLOW_USAGE } from './workflow/commands.js';
 import { parseWorkflowText } from './workflow/spec.js';
@@ -14,6 +15,11 @@ import { workflowsDir } from './data-wiring.js';
 
 function sessionAuth(): { session: string; secret: string; turn?: string } | undefined {
   return sessionAuthFromEnv(paths.run);
+}
+
+/** Session credentials inside a session; on the host, the host credential (src/api/tokens.ts). */
+function callerAuth(): Record<string, string | undefined> {
+  return sessionAuth() ?? { host: readHostToken(paths.run) };
 }
 
 export async function scheduleCmd(args: string[]): Promise<number> {
@@ -29,7 +35,7 @@ export async function scheduleCmd(args: string[]): Promise<number> {
     return 1;
   }
   const { json, ...rest } = req;
-  const res = await callIpc(paths.sock, { op: 'schedule', ...sessionAuth(), ...rest }, 120_000);
+  const res = await callIpc(paths.sock, { op: 'schedule', ...callerAuth(), ...rest }, 120_000);
   console.log(json ? JSON.stringify(res, null, 2) : formatResult(req.action, res));
   return 0;
 }
@@ -93,7 +99,7 @@ export async function workflowCmd(args: string[]): Promise<number> {
       return 1;
     }
   }
-  const res = await callIpc(paths.sock, { op: 'workflow', ...sessionAuth(), ...rest }, 120_000);
+  const res = await callIpc(paths.sock, { op: 'workflow', ...callerAuth(), ...rest }, 120_000);
   let dir = '$TGMUX_HOME/workflows';
   try {
     dir = workflowsDir(loadConfig(), paths.home);

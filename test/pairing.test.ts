@@ -84,3 +84,19 @@ test('handlePairMessage ignores other text and explains usage', () => {
   assert.equal(P.handlePairMessage('please let me in, I am the owner of this bot', 1, lim), undefined);
   assert.match(P.handlePairMessage('/pair@my_bot ZZZZZZZZ', 1, lim)!.reply, /沒有有效/);
 });
+
+test('pairing through a bot with its own allowedUsers / admins writes that bot\'s lists, not the global ones', () => {
+  fs.writeFileSync(paths.config, JSON.stringify({ allowedUsers: [1], admins: [1], bots: [{ name: 'main' }, { name: 'Work', allowedUsers: [5], admins: [] }] }));
+  const { code } = P.mintPairingCode();
+  const r = P.handlePairMessage(`/pair ${code}`, 77, new P.PairLimiter(), Date.now(), 'work');
+  assert.equal(r?.paired, true);
+  const cfg = readCfg();
+  assert.deepEqual(cfg.allowedUsers, [1], 'other bots do not gain the user');
+  assert.deepEqual(cfg.admins, [1]);
+  assert.deepEqual(cfg.bots[1].allowedUsers, [5, 77]);
+  assert.deepEqual(cfg.bots[1].admins, [77], 'first user of a bot with an empty own admin list');
+  // a bot without its own list still uses the global one
+  const c2 = P.mintPairingCode().code;
+  assert.equal(P.handlePairMessage(`/pair ${c2}`, 78, new P.PairLimiter(), Date.now(), 'main')?.paired, true);
+  assert.deepEqual(readCfg().allowedUsers, [1, 78]);
+});

@@ -34,7 +34,7 @@ export type IpcRequest =
   | ({ op: 'ask'; agent?: string; questions: AskRequest['questions']; timeoutMs?: number } & SessionCred)
   /** Claude PermissionRequest hook: show allow / allow always / deny buttons, wait for the choice. */
   | ({ op: 'perm'; agent?: string; tool: string; input?: unknown; always?: boolean; timeoutMs?: number } & SessionCred)
-  | { op: 'status' }
+  | { op: 'status'; host?: string }
   // ---- automation / multi-bot
   | (ScheduleIpcReq & { turn?: string })
   | ({ op: 'bots'; remote?: boolean } & SessionCred)
@@ -43,6 +43,8 @@ export type IpcRequest =
   | (WorkflowIpcReq & { turn?: string });
 
 export type IpcHandler = (req: IpcRequest) => Promise<unknown>;
+
+const MAX_REQUEST = 64 * 1024 * 1024;
 
 /** Newline-delimited JSON over a unix socket; one request per connection. */
 export function serveIpc(sockPath: string, handler: IpcHandler): net.Server {
@@ -55,7 +57,11 @@ export function serveIpc(sockPath: string, handler: IpcHandler): net.Server {
     conn.on('data', async (chunk) => {
       buf += chunk;
       const nl = buf.indexOf('\n');
-      if (nl < 0) return;
+      if (nl < 0) {
+        // One request is a line of JSON (a `tgmux send` body is at most a few MB): never buffer without end.
+        if (buf.length > MAX_REQUEST) conn.destroy();
+        return;
+      }
       const line = buf.slice(0, nl);
       buf = '';
       let res: unknown;
@@ -68,7 +74,13 @@ export function serveIpc(sockPath: string, handler: IpcHandler): net.Server {
     });
     conn.on('error', (e) => warn('ipc conn', e.message));
   });
-  server.listen(sockPath, () => fs.chmodSync(sockPath, 0o600));
+  // Created 0600 from the start (umask), not just chmod-ed after a window where others could connect.
+  const mask = process.umask(0o177);
+  try {
+    server.listen(sockPath, () => fs.chmodSync(sockPath, 0o600));
+  } finally {
+    process.umask(mask);
+  }
   server.on('error', (e) => warn('ipc server', e.message));
   return server;
 }

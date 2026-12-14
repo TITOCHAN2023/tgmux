@@ -136,16 +136,30 @@ export function scopeAllowsChat(s: ApiScope, chatId: number): boolean {
   return s.chats.includes('*') || s.chats.includes(chatId);
 }
 
-/** The local host credential: what `tgmux session …` presents over the IPC socket (0600 file under run/). */
+/**
+ * The local host credential: what host-side CLIs (`tgmux session …`, `tgmux schedule … --chat`)
+ * present over the IPC socket. A 0600 file in $TGMUX_HOME/api, next to run/ and not in it: a
+ * sandboxed CLI sees (part of) run/, never api/.
+ */
 export function hostTokenFile(runDir: string): string {
-  return path.join(runDir, 'api-host.token');
+  return path.join(path.dirname(runDir), 'api', 'host.token');
 }
 
 export function mintHostToken(runDir: string): string {
   const t = crypto.randomBytes(32).toString('base64url');
-  fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.dirname(hostTokenFile(runDir)), { recursive: true, mode: 0o700 });
+  fs.rmSync(path.join(runDir, 'api-host.token'), { force: true }); // where older versions kept it
   writePrivateFileAtomic(hostTokenFile(runDir), t + '\n');
   return t;
+}
+
+/** Does an IPC request carry the host credential? (constant time) */
+export function isHostCaller(runDir: string, presented: unknown): boolean {
+  const want = readHostToken(runDir);
+  if (!want || typeof presented !== 'string') return false;
+  const a = Buffer.from(want);
+  const b = Buffer.from(presented);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 export function readHostToken(runDir: string): string | undefined {

@@ -481,9 +481,18 @@ export class Manager {
     events.emit('session.requires_attention', { ...whereOf(live.rec, botOf(live.rec.target)), reason: perm ? 'permission_request' : 'prompt', message: title.replace(/<[^>]+>/g, '') });
     live.reply?.waiting(true);
     const btns = buttons.map((b) => ({ text: b.text, data: b.data(tok) }));
-    ask.messageId = await this.tx.send(live.rec.target, body ? `${title}\n${body}` : title, {
-      buttons: btns.length > 3 ? btns.map((b) => [b]) : [btns],
-    });
+    try {
+      ask.messageId = await this.tx.send(live.rec.target, body ? `${title}\n${body}` : title, {
+        buttons: btns.length > 3 ? btns.map((b) => [b]) : [btns],
+      });
+    } catch (e: any) {
+      // Callers fire and forget: a failed post (bot removed, topic deleted, rate limit) must not
+      // become an unhandled rejection, and nobody can answer a question that was never shown.
+      warn(`ask ${live.rec.id.slice(0, 8)}: could not post the question: ${e?.message || e}`);
+      this.asks.delete(tok);
+      ask.resolve?.(undefined);
+      this.syncWaiting(live.rec.id);
+    }
     return tok;
   }
 
@@ -1481,6 +1490,7 @@ export class Manager {
     }
     if (req.op === 'send') {
       if (rec.status !== 'active') throw new Error('session is closed');
+      this.checkSendFiles(rec, req.files);
       // ---- sendmode: new-style sends (response kinds, mentions, buttons); the old shape below stays for old clients
       if (req.v === 2) {
         try {
@@ -1901,6 +1911,34 @@ export class Manager {
       // Claude tmux: PermissionRequest hook -> Telegram buttons (agent option "permissionHook": false turns it off).
       permissionHook: (this.cfg.agents[rec.agent]?.options as any)?.permissionHook !== false,
     };
+  }
+
+  /**
+   * A sandboxed CLI only sees its cwd and a few configured paths, but the daemon reads `--files`
+   * with the user's full rights: refuse anything outside what the sandbox exposes (raw IPC skips
+   * the client-side checks of `tgmux send`).
+   */
+  private checkSendFiles(rec: SessionRec, files: unknown): void {
+    if (!Array.isArray(files) || !files.length) return;
+    const sb = this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined);
+    if (!sb) return;
+    const extra = typeof sb === 'object' ? [...(sb.rw ?? []), ...(sb.ro ?? [])] : [];
+    const roots = [rec.cwd, paths.attachments, ...extra.map((p) => expandHome(p))].map((p) => {
+      try {
+        return fs.realpathSync(p);
+      } catch {
+        return path.resolve(p);
+      }
+    });
+    for (const f of files) {
+      let realFile: string;
+      try {
+        realFile = fs.realpathSync(String(f));
+      } catch {
+        throw new Error(`找不到檔案：${f}`);
+      }
+      if (!roots.some((r) => realFile === r || realFile.startsWith(r + path.sep))) throw new Error(`沙箱裡的 agent 只能傳送工作目錄內的檔案：${f}`);
+    }
   }
 
   private ensureRunner(live: Live): Promise<Runner> {

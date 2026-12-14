@@ -63,22 +63,24 @@ export function parseWhiteboardArgs(args: string[], readStdin: () => string): Wh
 /** Run one whiteboard request. `rec`: the calling session (chat scope); otherwise chatId / dir from the request. */
 export function runWhiteboard(store: WhiteboardStore, req: WhiteboardReq, rec?: SessionRec): unknown {
   const scope = rec ? { chatId: rec.target.chatId, bot: rec.target.bot } : req.chatId !== undefined && Number.isFinite(req.chatId) ? { chatId: req.chatId } : { dir: req.dir ?? process.cwd() };
+  const mine = (m: BoardMeta) => !!rec && m.chatId === rec.target.chatId;
   switch (req.action) {
     case 'status':
-      return { enabled: store.enabled(), boards: store.list().length };
+      return { enabled: store.enabled(), boards: (rec ? store.list().filter(mine) : store.list()).length };
     case 'enable':
     case 'disable':
       if (rec) throw new WhiteboardError('只能在主機上開關白板能力', 'disabled');
       store.setEnabled(req.action === 'enable');
       return { enabled: req.action === 'enable' };
     case 'list':
-      return { boards: store.list() };
+      // A session sees its own chat's boards, never other chats'.
+      return { boards: rec ? store.list().filter(mine) : store.list() };
   }
   if (!store.enabled()) throw new WhiteboardError('白板能力目前關閉（主機上執行 tgmux whiteboard enable 開啟）', 'disabled');
   const resolve = (create: boolean): BoardMeta => {
     if (req.id) {
       const m = store.meta(req.id);
-      if (!m) throw new WhiteboardError(`找不到白板 ${req.id}`, 'not_found');
+      if (!m || (rec && !mine(m))) throw new WhiteboardError(`找不到白板 ${req.id}`, 'not_found');
       return m;
     }
     const m = store.current(scope, create);

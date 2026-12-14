@@ -201,6 +201,12 @@ test('whiteboard: disabled by default, chat board, CAS mismatch, empty refused, 
   assert.throws(() => runWhiteboard(wb, { action: 'enable' }, rec), /主機/);
   assert.throws(() => runWhiteboard(wb, { action: 'path' }, rec), /本機路徑/);
   assert.equal((runWhiteboard(wb, { action: 'list' }) as any).boards.length, 1);
+  // another chat's session neither lists nor reaches this board by id
+  const other: any = { target: { chatId: -60, bot: 'main' } };
+  assert.equal((runWhiteboard(wb, { action: 'list' }, other) as any).boards.length, 0);
+  assert.throws(() => runWhiteboard(wb, { action: 'read', id: m.id }, other), /找不到白板/);
+  assert.throws(() => runWhiteboard(wb, { action: 'write', id: m.id, content: 'pwn', yes: true }, other), /找不到白板/);
+  assert.equal((runWhiteboard(wb, { action: 'read', id: m.id }, rec) as any).content, '# v2\n');
   assert.throws(() => wb.read('../etc'), /格式錯誤/);
   const p = parseWhiteboardArgs(['update', '--expected-updated-at', 'T', 'hello', 'world'], () => '');
   assert.deepEqual([p.action, p.expectedUpdatedAt, p.content], ['update', 'T', 'hello world']);
@@ -619,4 +625,18 @@ test('dashboard APIs: grants, roles (versions / rollback / delete), feedback', a
   const s = await call('GET', '/api/feedback?since=7d');
   assert.equal(s.coverage.up, 1);
   assert.equal(s.recent[0].rating, 'up');
+});
+
+test('/models: a bot named with capitals in config.json ("Work") gets its own default, not the global one', async () => {
+  const { paths } = await import('../src/config.ts');
+  fs.writeFileSync(paths.config, JSON.stringify({ allowedUsers: [1], admins: [1], bots: [{ name: 'Work', token: 'x' }] }, null, 2));
+  const { f, cfg } = mk({ bots: [{ name: 'Work' }] });
+  const T: Target = { chatId: 9, bot: 'work' };
+  const hooks = f.tgHooks('work');
+  assert.match((await hooks.command(T, 'models', 'opus', { userId: 1, operator: true, chatType: 'private', messageId: 1, mentions: [] }))!, /已更新/);
+  const raw = JSON.parse(fs.readFileSync(paths.config, 'utf8'));
+  assert.equal(raw.bots[0].defaultModel, 'opus');
+  assert.equal(raw.defaultModel, undefined, 'global default untouched');
+  assert.equal(cfg.bots[0].defaultModel, 'opus');
+  assert.equal(cfg.defaultModel, undefined);
 });
