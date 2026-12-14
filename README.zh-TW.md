@@ -32,7 +32,12 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 - 定時任務：`/schedule` 和 `tgmux schedule`（cron、`every 2h`、`30m`、`每天9:00`、`--until-done` 跟進）；工作日曆、Bash 前置條件、每次開新話題、按任務指定 agent／模型、連續失敗通知、執行紀錄；訊息觸發（群裡的訊息或其他 bot 的訊息觸發任務）；後台可新增、編輯、預覽
 - `/g`：一個需求一個專屬空間（新話題，或選用用你自己的帳號建真群組），整個空間是一個會話；`--start` 直接開工、`--agents` 帶上其他 bot、`--dir`／`--branch` 綁目錄和 git worktree、自動起標題；`/t`、`/tw`、私聊 `/reply-mode`
 - 一個 daemon 跑多個 bot，同一個群裡分工；`tgmux bots`、`tgmux handoff` 讓 bot 互相交接；群上下文共享（被叫到的 bot 先補看錯過的群組訊息，每個群可用 `/context-sharing` 開關）、`/introduce` 自我介紹；接了 hub 時 `tgmux bots` 也列出其他機器上的 bot
-- Workflow：多步驟流程圖（並行、條件分支、迴圈、人工核准按鈕、節點各自的 bot／agent／模型／目錄、每個節點可開新話題、輸出往下傳、進度板、重啟後接續），`/workflow run <名稱>`、`/workflow new <目標>`（agent 起草、按鈕確認）、流程庫與後台流程圖
+- Workflows v2：多步驟流程圖（並行、條件分支、迴圈、人工核准按鈕、節點各自的 bot／agent／模型／目錄、每個節點可開新話題、輸出往下傳、進度板、重啟後接續），`/workflow run <名稱>`、`/workflow new <目標>`（agent 起草、按鈕確認）、流程庫與後台流程圖
+- 插件：可安裝的套件（`tgmux plugin install`），加上斜線指令、技能、MCP server 和受監管的常駐服務，依 bot 啟用；見 [docs/plugins-api.md](docs/plugins-api.md)
+- 模型代理：選用的本機代理擋在模型 API（Anthropic／OpenAI 協定）前面，每會話各自的 token、上游自動切換、金鑰存在加密的機敏資料庫，後台有專頁；agent 用 `agents.<id>.options.modelProxy` 選擇加入
+- 決策看板：agent 用 `tgmux decide ask` 請人做決定，附選項按鈕的卡片送到 steward 聊天室，答案回到原會話，後台「決策看板」頁列出全部
+- 語言：聊天回覆、選單、CLI、後台都有英文和繁體中文；每個聊天室可用 `/lang` 切換（見「語言」）
+- 多台機器：中心化 hub 共用訊息紀錄和 bot 名冊；token 和用戶端憑證輪換不用重啟、選用雙向 TLS、多個 hub 行程共用速率限制、daemon 主備切換（見「中心化 hub」）
 - 訊息紀錄全文搜尋（`tgmux history --query`、hub `/v1/search`，中文兩個字也找得到）；回覆（引用）一則訊息再叫 bot，bot 會看到被引用的內容和附件
 
 ## 安裝
@@ -558,14 +563,16 @@ tgmux schedule update <id> --no-on-message
 
 `/g <名稱>`（也可以寫 `/group`）幫一個需求開一個專屬空間，**整個空間就是一個 CLI 會話**，裡面不用 @ bot 就會回答。對齊 botmux 的「一鍵新建會話群」。
 
-Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法），所以 `/g` 有兩種後端，用法一樣：
+Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法），所以 `/g` 有三種後端，用法一樣（`group.backend`，或每次用 `/g --space topic|group|real`）：
 
-| | 話題模式（預設） | 真群組模式（選用） |
-|---|---|---|
-| 建出來的是 | Forum 超級群組裡的一個新話題 | 一個新的超級群組 |
-| 需要 | 一個開啟話題的「工作區」群組，bot 是可管理話題的管理員 | `tgmux group login`：用**你自己的 Telegram 帳號**建群 |
-| 其他 bot（`--agents`） | 已經在工作區裡的 bot | 自動加進新群並設為管理員 |
-| 回執 | 話題的 t.me 連結 | 加群邀請連結 |
+| | 話題（`topic`，預設） | 自己建的群組（`request_chat`） | 真群組（`mtproto`，選用） |
+|---|---|---|---|
+| 建出來的是 | Forum 超級群組裡的一個新話題 | 你在 Telegram 自己的選群選單裡建立（或選擇）的群組 | 一個新的超級群組 |
+| 需要 | 一個開啟話題的「工作區」群組，bot 是可管理話題的管理員 | 不需要：bot 在私聊給你一個按鈕 | `tgmux group login`：用**你自己的 Telegram 帳號**建群 |
+| 其他 bot（`--agents`） | 已經在工作區裡的 bot | 回執裡附一鍵「加入群組」連結（bot 不能拉 bot） | 自動加進新群並設為管理員 |
+| 回執 | 話題的 t.me 連結 | 加群邀請連結 | 加群邀請連結 |
+
+**自己建的群組（`request_chat`）**：`/g --space group <名稱>`（或 `"group": { "backend": "request_chat" }`）會在你和 bot 的私聊送出一個鍵盤按鈕（Bot API `KeyboardButtonRequestChat`）；Telegram 只在私聊顯示這種按鈕，所以在群組裡下 `/g` 會請你到私聊。點按鈕選「建立新群組」（或你自己的群組），Telegram 會以要求的管理員權限把 bot 加進去，並告訴 tgmux 是哪個群（`chat_shared`）。之後整個群組就是一個會話，和真群組一樣。`/g` 有給名稱就改成那個名稱，否則保留你在 Telegram 裡取的群名。按 `✖️ 取消建群` 會取消；按鈕一天內有效。
 
 ### 話題模式：設定工作區
 
@@ -591,8 +598,12 @@ Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法）
 | `--agents a,b` / `--no-agents` | 一起帶上這個 daemon 的其他 bot（名稱、@username 或 id）；在指令裡 @ 它們也一樣。沒 @ 誰的訊息由建立的 bot 回答，@ 誰就是誰接手 |
 | `--dir <路徑>` | 綁定工作目錄：空間裡每個 bot 開會話都用它 |
 | `--branch <分支>` | 從 `--dir`（或目前目錄）的倉庫建 git worktree 並綁定。會檢查：倉庫存在、分支名稱合法、分支沒有在別的 worktree 使用、目標路徑不存在（絕不覆蓋）。預設放在 `<倉庫>-worktrees/<分支>`，可用 `group.worktreeDir` 改 |
-| `--topic` / `--real` | 這次用話題／真群組 |
+| `--space topic\|group\|real` | 這次用話題／選單裡自己建的群組／真群組（`--topic`、`--real` 是簡寫） |
 | `--color <顏色>` | 話題圖示顏色：blue、yellow、purple、green、pink、red（預設輪流） |
+| `--tag <標籤>` / `--no-tag` | 顏色名稱（或 Telegram 話題圖示裡有的 emoji）設定話題圖示；其他文字當名稱前綴 `[標籤]`，自動起標題時也會保留 |
+| `--avatar name\|<圖片>\|<emoji>\|off` | 群組頭像：名稱縮寫（需要 `@napi-rs/canvas`）或主機上的 `.jpg`／`.png`。話題不能設圖片，只能用 emoji 圖示 |
+| `--card` / `--no-card` | 在新空間釘選一張專案進度卡（和 `/project` 同一張），bot 用 `tgmux project` 更新 |
+| `--role-profile <名稱>` | 新群組裡每個 bot 套用這組 `/role profile` 裡自己的條目（只用在真群組：角色是整個聊天室共用的） |
 | `--` | 之後的內容都算名稱或任務 |
 
 - 選項只認第一行，第二行起原樣當任務；值有空白就加引號。缺值、重複的選項、找不到的 bot、不合法的分支都會在建立前報錯。
@@ -617,8 +628,15 @@ Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法）
 **每個 bot 的預設值**（`bots[].groupCreation`，指令裡的選項優先）：
 
 ```json
-{ "name": "main", "groupCreation": { "agents": ["codex"], "autoStart": true, "dir": "~/projects/app", "backend": "auto", "privateReplyMode": "chat" } }
+{ "name": "main", "groupCreation": { "agents": ["codex"], "autoStart": true, "dir": "~/projects/app", "backend": "auto", "privateReplyMode": "chat", "tag": "ops", "avatar": "name", "card": false, "roleProfile": "collab-main" } }
 ```
+
+**在 `/g` 空間裡**：
+
+- `/invite all`：產生邀請連結，私訊給 `/g` 來源聊天裡發過言的人（沒按過 bot「開始」的人 bot 無法私訊，回覆會告訴你幾人沒收到）。話題的話，私訊裡另附加入工作區群組的連結。
+- `/dismiss`：在話題裡會關閉它的會話並關閉話題（訊息保留、不會退出工作區）；在群組裡會關閉這個 daemon 所有 bot 的會話並退出。bot 不能刪除群組；用你帳號建的群組可用 `/dismiss delete` 以那個帳號刪除。兩者都只有空間的建立者或管理者能用。
+
+**Dashboard**：協作 →「建立群組」是同一張表單（bot、空間、名稱、任務、其他 bot、目錄、分支、標籤、頭像、角色配置集、專案卡），效果和在你和 bot 的私聊下 `/g` 一樣：回執、選群按鈕、私聊話題都在那裡。
 
 ### `/t`、`/tw`：在目前的 Forum 群組開話題
 
@@ -645,7 +663,7 @@ tgmux group status
 tgmux group logout    # 撤銷 Telegram 端的 session 並刪除本機副本
 ```
 
-登入後設定 `"group": { "backend": "mtproto" }`（或 `"auto"`：有登入就用真群組），或每次用 `/g --real`。`/g` 會用你的帳號建一個超級群組（`channels.createChannel`，megagroup）、把 bot 加進去並設為管理員（看得到所有訊息，不受隱私模式影響；可改群名、管理話題、邀請人，不能加管理員）、匯出邀請連結回給你。tgmux 記錄哪些群是這樣建的，整個群就是一個會話。這個模式用 [gramjs](https://github.com/gram-js/gramjs)（npm 套件 `telegram`，選用相依，用到時才載入）。gramjs 只支援 SOCKS 或 MTProxy，不支援 HTTP proxy：需要時設 `group.mtproto.proxy`（`{ "ip", "port", "socksType": 5 }`）或 `group.mtproto.useWSS: true`。
+登入後設定 `"group": { "backend": "mtproto" }`（或 `"auto"`：有登入就用真群組），或每次用 `/g --real`。`/g` 會用你的帳號建一個超級群組（`channels.createChannel`，megagroup）、把 bot 加進去並設為管理員（看得到所有訊息，不受隱私模式影響；可改群名、管理話題、邀請人，不能加管理員）、匯出邀請連結回給你。tgmux 記錄哪些群是這樣建的，整個群就是一個會話。這個模式需要一個 MTProto 函式庫，自行安裝、用到時才載入：[teleproto](https://www.npmjs.com/package/teleproto)（建議：gramjs 維護中的分支）或 [gramjs](https://github.com/gram-js/gramjs)（npm 套件 `telegram`，上游已封存）。tgmux 先試 `teleproto` 再試 `telegram`；teleproto 保留 tgmux 用到的 gramjs 呼叫、讀得懂 gramjs 的 session 字串，換過去不用重新登入（`npm uninstall telegram && npm install teleproto`）。只支援 SOCKS 或 MTProxy，不支援 HTTP proxy：需要時設 `group.mtproto.proxy`（`{ "ip", "port", "socksType": 5 }`）或 `group.mtproto.useWSS: true`（teleproto 會改用它的 WebSocket transport）。
 
 **風險，請先看完再開**：
 
@@ -867,11 +885,70 @@ tgmux hub token revoke <id>
 - daemon 一定會留一份本機紀錄；推送前先寫進本機 spool，hub 連不上時會退避重試，重啟後繼續推，不會掉資料。hub 讀不到時改讀本機。
 - API：`POST /v1/events`（批次、依訊息 key 冪等）、`GET /v1/history`、`GET /v1/search`、`GET /healthz`。認證用 `Authorization: Bearer <token>`，hub 只存 token 的 SHA-256。每個 token 可以限制 bot、聊天室和讀寫權限。
 - API 另有 `GET /v1/search?q=…`（全文搜尋，同上規則）或 `?reply_to=<訊息編號>`，`GET /v1/history` 也接受 `reply_to`；紀錄裡的 `replyTo` 欄位原樣保存。`GET|POST /v1/bots` 是跨機器 bot 名冊（見「多 bot 協作」）。
-- **TLS**：`tgmux hub serve --tls-cert cert.pem --tls-key key.pem` 直接提供 HTTPS（PEM 檔在啟動時讀取，換憑證要重啟）。也可以照舊在前面加 TLS 反向代理（Caddy、nginx），或走 SSH tunnel／WireGuard；不要把明文埠直接開到網路上。
+- **TLS**：`tgmux hub serve --tls-cert cert.pem --tls-key key.pem` 直接提供 HTTPS（PEM 檔變動時會重讀，換憑證不用重啟）。也可以照舊在前面加 TLS 反向代理（Caddy、nginx），或走 SSH tunnel／WireGuard；不要把明文埠直接開到網路上。
 - **速率限制**：每個 token 每分鐘最多 `--rate` 次請求（預設 600，`0` 關閉；`--rate-burst` 是可以連續打的次數），搜尋算 5 次；認證失敗的來源 IP 每分鐘最多 30 次。超過時回 `429` 和 `Retry-After` 標頭，daemon 推送時會照它等待，並記進 hub 的稽核日誌（`hub.rate_limited`）。
+- **多個 hub 行程**：速率限制的令牌桶、節點最後連線時間、主備租約和 bot 名冊預設放在資料目錄下加鎖的小檔案（`state/`、`bots.json`），所以同一個 `--data` 上的多個 `tgmux hub serve` 行程（例如掛在同一個負載平衡後面）共用同一份每 token 額度。跨機器需要支援原子 `O_EXCL` 建檔和 rename 的共用檔案系統（NFSv3 以上）；否則只跑一個 hub。`--memory-state` 讓這些狀態只留在各自行程裡。
+
+### 憑證熱更新
+
+執行中的 hub 會在檔案變動後 2 秒內重讀 `tokens.json`、憑證檔和撤銷清單，`kill -HUP <hub pid>` 可以立刻觸發。所以 `tgmux hub token revoke`、`tgmux hub cert revoke` 馬上生效。daemon 這邊，`hub.tokenFile` 裡的 token 和 `hub.tls` 的用戶端憑證變動時也會重讀，輪換節點憑證的步驟是：建新的、換掉節點上的檔案、撤銷舊的，全程不用重啟。
+
+### 雙向 TLS（選用）
+
+```bash
+# hub 機器（需要 openssl）
+tgmux hub cert init --san hub.example.com --san 10.0.0.5   # 在 <data>/pki 建私有 CA 和 hub 伺服器憑證
+tgmux hub serve --mtls --host 0.0.0.0                      # HTTPS；用戶端必須出示這個 CA 簽的憑證
+tgmux hub cert issue laptop --out ./laptop-cert            # 給這台節點的 laptop.key、laptop.crt、ca.crt
+tgmux hub cert list
+tgmux hub cert revoke laptop                               # 或序號
+tgmux hub cert renew-server --san hub.example.com          # 換新的伺服器憑證，執行中直接套用
+```
+
+```jsonc
+// 節點的 config.json
+"hub": { "url": "https://hub.example.com:8787", "tokenFile": "~/.tgmux/hub.token",
+         "tls": { "ca": "~/.tgmux/hub/ca.crt", "cert": "~/.tgmux/hub/laptop.crt", "key": "~/.tgmux/hub/laptop.key" } }
+```
+
+Bearer token 仍然必要：憑證證明是哪台機器，token 決定能讀寫什麼。CA 金鑰留在 `<data>/pki`（權限 600）；用戶端金鑰只寫到 `--out`。撤銷是 `<data>/pki/index.json` 裡的序號清單，hub 每個請求都會檢查（不用發布 CRL：只有 hub 會驗這些憑證）。只設 `hub.tls.ca`（沒有 `cert`／`key`）也可以：就是用私有 CA 的一般 TLS。
+
+沒有 openssl 時，手動做好檔案，再用 `--tls-cert server.crt --tls-key server.key --tls-ca ca.crt` 啟動：
+
+```bash
+openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.crt -days 3650 -subj "/CN=tgmux hub CA"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout server.key -out server.csr -subj "/CN=hub"
+printf "subjectAltName=DNS:hub.example.com\nextendedKeyUsage=serverAuth\n" > server.ext
+openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -extfile server.ext -out server.crt
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout laptop.key -out laptop.csr -subj "/CN=laptop"
+printf "extendedKeyUsage=clientAuth\n" > client.ext
+openssl x509 -req -in laptop.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile client.ext -out laptop.crt
+```
+
+其他能做出 CA 和具備這些用途憑證的工具也可以（例如 step-ca、cfssl）。要撤銷手動做的憑證，在 `<data>/pki/index.json` 的 `certs` 加一筆 `{ "serial": "<hex>", "name": "laptop", "kind": "client", "notAfter": "…", "issuedAt": "…", "revokedAt": "<現在>" }`。
+
+### daemon 主備切換
+
+兩台機器跑同一組 bot；只有拿到 hub 租約的那台會輪詢 Telegram：
+
+```jsonc
+"hub": { "url": "…", "primary": { "enabled": true, "ttlSeconds": 30 } }
+```
+
+- 啟動時 daemon 向 hub 要第一個 bot 的租約（`POST /v1/lease`）。拿到：正常啟動，每 `ttlSeconds / 3` 續約一次。被占用：記一行 `telegram: standby`，用同樣的間隔再試，租約過期就接手。
+- 主節點續約失敗（hub 連不上超過大半個租約，或被別人拿走）會停下來並以代碼 75 結束；服務管理器重啟後它變成備援。正常停止會釋放租約，備援馬上接手。
+- 租約持有者是 `hub.primary.holder`，沒設就用 `hub.machineName`，再沒有就用主機名稱，所以快速重啟不會丟掉租約。
+- hub token 需要那個 bot 的寫入權限。
+- 不會跟著移動的：會話、tmux 視窗和 `state.json` 都留在各自機器上，所以接手的備援從沒有執行中會話開始（訊息紀錄在 hub 上）。這是 botmux `BOTMUX_COORDINATION_MODE=primary` 裡適合 Telegram 的那一部分：botmux 還會透過外部協調儲存在副本間搬移會話、定時任務和後台登入，tgmux 沒有這一層。
+
+### hub 狀態
+
+`GET /v1/status` 列出節點（每個 token 一個）、最後連線、速率限制用量、用戶端憑證、憑證到期日和租約；用 `tgmux hub token create --admin` 建的 token 看得到全部節點，其他 token 只看得到自己。`tgmux hub status` 從資料目錄印出同樣的內容，daemon 後台也有「Hub」頁（`/api/hub`）。
 
 ## 開發
 
 ```bash
 npm run build && npm test
 ```
+
+QA 端對端測試（`test/e2e-*.test.ts`、`test/ext-e2e.test.ts`）在子行程裡啟動真的 daemon，接假的 Telegram Bot API、假的 Claude TUI 和隔離的 tmux server，檢查使用者在聊天室裡實際看到的內容（訊息、編輯、按鈕）。測試骨架在 `test/fixtures/e2e.ts`，包含在 `npm test` 裡。

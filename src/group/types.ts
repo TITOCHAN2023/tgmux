@@ -1,15 +1,17 @@
 /**
  * `/g` (alias `/group`): one requirement = one dedicated conversation.
  *
- * Telegram bots cannot create groups (Bot API 10.5 has no such method), so there are two backends
+ * Telegram bots cannot create groups (Bot API 10.5 has no such method), so there are three backends
  * behind one UX:
  *  - topic (default): a forum topic, in a "workspace" forum supergroup or the current forum /
  *    private chat with topics. Bot API only.
- *  - mtproto (opt-in): a real megagroup created by the user's own Telegram account (gramjs),
- *    with this daemon's bots added as admins.
+ *  - request_chat: a real group the user creates (or picks) in Telegram's own chat picker, opened by
+ *    a KeyboardButtonRequestChat reply button; the bot joins it as an admin. Bot API only, no login.
+ *  - mtproto (opt-in): a real megagroup created by the user's own Telegram account (gramjs /
+ *    teleproto), with this daemon's bots added as admins.
  */
 
-export type GroupBackendKind = 'topic' | 'mtproto';
+export type GroupBackendKind = 'topic' | 'request_chat' | 'mtproto';
 
 /** Per-bot defaults for /g (config `bots[].groupCreation`). Command options win. */
 export interface GroupCreationDefaults {
@@ -23,13 +25,21 @@ export interface GroupCreationDefaults {
   backend?: GroupBackendKind | 'auto';
   /** Private chats with this bot: chat (default) | topic | group. `/reply-mode` overrides per chat. */
   privateReplyMode?: PrivateReplyMode;
+  /** Default `--tag` (topic color / icon, or a title prefix). */
+  tag?: string;
+  /** Default `--avatar` (name | off | an image path | an emoji for topics). */
+  avatar?: string;
+  /** Default `--card`: pin a project card in every new space. */
+  card?: boolean;
+  /** Default `--role-profile`. */
+  roleProfile?: string;
 }
 
 export type PrivateReplyMode = 'chat' | 'topic' | 'group';
 
 /** Global /g settings (config `group`). */
 export interface GroupConfig {
-  /** topic (default) | mtproto | auto (mtproto when `tgmux group login` was done, else topic). */
+  /** topic (default) | request_chat | mtproto | auto (mtproto when `tgmux group login` was done, else topic). */
   backend?: GroupBackendKind | 'auto';
   /** Forum supergroup where /g creates topics when it is not used inside a forum. The bot must be an admin with "manage topics". */
   workspaceChatId?: number;
@@ -65,8 +75,14 @@ export interface GroupRec {
   bot: string;
   chatId: number;
   threadId?: number;
-  /** topic = forum topic; chat = a real group made by the MTProto backend (the whole chat is one session). */
+  /** topic = forum topic; chat = a real group (request_chat or MTProto backend; the whole chat is one session). */
   kind: 'topic' | 'chat';
+  /** Backend that made it (records from before request_chat have none: topic or mtproto by kind). */
+  backend?: GroupBackendKind;
+  /** `--tag` title prefix, kept when the AI title renames the space. */
+  prefix?: string;
+  /** MTProto backend: the channel (for `/dismiss delete`). The access hash is not a secret on its own. */
+  channel?: { id: string; accessHash: string };
   via: 'g' | 't' | 'tw' | 'dm-topic' | 'dm-group';
   /** Text the AI title is generated from (first 500 chars). */
   titleSource?: string;
@@ -110,4 +126,24 @@ export interface RouteMessage {
   hasMedia?: boolean;
   /** forum_topic_edited / new_chat_title service message: someone renamed the topic / chat. */
   serviceTitle?: string;
+  /** chat_shared service message: the user picked / created a chat with a request_chat button. */
+  chatShared?: { requestId: number; chatId: number; title?: string; username?: string };
+}
+
+/** A /g waiting for the user to pick a group in the request_chat keyboard (`groups.json` → pending). */
+export interface PendingShare {
+  requestId: number;
+  bot: string;
+  userId: number;
+  /** Private chat that shows the keyboard. */
+  dmChatId: number;
+  createdAt: number;
+  /** The /g request, replayed when the chat arrives (JSON-safe). */
+  req: {
+    origin: import('../store.js').Target;
+    meta?: CommandMeta;
+    args: import('./args.js').GroupArgs;
+    via: GroupRec['via'];
+    attachments?: string[];
+  };
 }

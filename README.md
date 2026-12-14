@@ -32,7 +32,12 @@ Use Claude Code from Telegram. One private chat or one forum topic maps to one C
 - Scheduled tasks: `/schedule` and `tgmux schedule` (cron, `every 2h`, `30m`, `每天9:00` ("every day 9:00"), `--until-done` follow-ups); work calendar, Bash preconditions, a new topic per run, per-task agent / model, consecutive-failure notifications, run history; message triggers (a message in a group or from another bot fires a task); the dashboard can add, edit and preview
 - `/g`: one dedicated space per task (a new topic, or optionally a real group created with your own account), the whole space being one session; `--start` begins work right away, `--agents` brings in other bots, `--dir` / `--branch` bind a directory and git worktree, automatic titles; `/t`, `/tw`, and `/reply-mode` in private chats
 - One daemon runs several bots that divide the work in the same group; `tgmux bots` and `tgmux handoff` let bots hand off to each other; group context sharing (a bot that gets called first catches up on group messages it missed; each group can toggle it with `/context-sharing`), `/introduce` for self-introduction; with a hub connected, `tgmux bots` also lists bots on other machines
-- Workflow: multi-step flow graphs (parallel, conditional branches, loops, manual approval buttons, per-node bot / agent / model / directory, a new topic per node, outputs passed downstream, a progress board, resume after restart), `/workflow run <name>`, `/workflow new <goal>` (the agent drafts it, you confirm with buttons), a workflow library and a dashboard flow chart
+- Workflows v2: multi-step flow graphs (parallel, conditional branches, loops, manual approval buttons, per-node bot / agent / model / directory, a new topic per node, outputs passed downstream, a progress board, resume after restart), `/workflow run <name>`, `/workflow new <goal>` (the agent drafts it, you confirm with buttons), a workflow library and a dashboard flow chart
+- Plugins: installable packages (`tgmux plugin install`) that add slash commands, skills, MCP servers and a supervised host service, enabled per bot; see [docs/plugins-api.md](docs/plugins-api.md)
+- Model proxy: an optional local proxy in front of the model APIs (Anthropic / OpenAI protocols) with per-session tokens, upstream fallback, keys in the encrypted secret store and a dashboard page; agents opt in with `agents.<id>.options.modelProxy`
+- Decision board: an agent asks for a human decision with `tgmux decide ask`; the card with option buttons goes to a steward chat, the answer flows back into the session, and the dashboard "Decisions" page lists them
+- Languages: English and Traditional Chinese for chat replies, menus, CLI and dashboard; `/lang` per chat (see "Language")
+- Several machines: a central hub shares message history and the bot roster; tokens and client certificates rotate without restarts, optional mutual TLS, rate limits shared across hub processes, and primary / standby daemons (see "Central hub")
 - Full-text search over message history (`tgmux history --query`, hub `/v1/search`; even two-character Chinese terms are found); reply to (quote) a message and then address the bot, and the bot sees the quoted content and attachments
 
 ## Installation
@@ -558,14 +563,16 @@ tgmux schedule update <id> --no-on-message
 
 `/g <name>` (also spelled `/group`) creates a dedicated space for one task, and **the whole space is one CLI session**; it answers inside without needing an @ to the bot. This mirrors botmux's "one-click new session group".
 
-A Telegram bot cannot create groups by itself (Bot API 10.5 has no method for creating groups), so `/g` has two backends, used the same way:
+A Telegram bot cannot create groups by itself (Bot API 10.5 has no method for creating groups), so `/g` has three backends, used the same way (`group.backend`, or `/g --space topic|group|real` per call):
 
-| | Topic mode (default) | Real group mode (optional) |
-|---|---|---|
-| What gets created | A new topic in a Forum supergroup | A new supergroup |
-| Requires | A topic-enabled "workspace" group where the bot is an admin who can manage topics | `tgmux group login`: creates the group with **your own Telegram account** |
-| Other bots (`--agents`) | Bots already in the workspace | Automatically added to the new group and made admins |
-| Receipt | The topic's t.me link | A group invite link |
+| | Topic (`topic`, default) | Group you create (`request_chat`) | Real group (`mtproto`, optional) |
+|---|---|---|---|
+| What gets created | A new topic in a Forum supergroup | A group you create (or pick) in Telegram's own chat picker | A new supergroup |
+| Requires | A topic-enabled "workspace" group where the bot is an admin who can manage topics | Nothing: the bot sends you a button in your private chat | `tgmux group login`: creates the group with **your own Telegram account** |
+| Other bots (`--agents`) | Bots already in the workspace | One-tap "add to group" links in the receipt (bots cannot add bots) | Automatically added to the new group and made admins |
+| Receipt | The topic's t.me link | A group invite link | A group invite link |
+
+**Group you create (`request_chat`)**: `/g --space group <name>` (or `"group": { "backend": "request_chat" }`) sends a reply-keyboard button (Bot API `KeyboardButtonRequestChat`) to your private chat with the bot; Telegram only shows that button in private chats, so a `/g` sent in a group points you there. Tap it and choose "Create a new group" (or one of your own groups): Telegram adds the bot with the requested admin rights and tells tgmux which chat it was (`chat_shared`). From then on the whole group is one session, like a real group. A name given to `/g` renames the group; otherwise the name you typed in Telegram is kept. `✖️ Cancel` drops the request; a request is valid for a day.
 
 ### Topic mode: setting up the workspace
 
@@ -591,8 +598,12 @@ Where `/g` opens: if sent in a Forum group, it opens in that group; elsewhere it
 | `--agents a,b` / `--no-agents` | Bring along other bots of this daemon (name, @username or id); @-mentioning them in the command works the same way. Messages with no @ are answered by the bot that created the space; whoever is @-mentioned takes over |
 | `--dir <path>` | Bind a working directory: every bot in the space uses it when opening sessions |
 | `--branch <branch>` | Create a git worktree from the repository in `--dir` (or the current directory) and bind it. It checks that the repository exists, the branch name is valid, the branch is not in use by another worktree, and the target path does not exist (it never overwrites). By default it is placed in `<repo>-worktrees/<branch>`, changeable with `group.worktreeDir` |
-| `--topic` / `--real` | Use topic / real group mode this time |
+| `--space topic\|group\|real` | Use a topic / a group you create in the picker / a real group this time (`--topic` and `--real` are short forms) |
 | `--color <color>` | Topic icon color: blue, yellow, purple, green, pink, red (rotating by default) |
+| `--tag <tag>` / `--no-tag` | A color name (or an emoji from Telegram's topic icon set) sets the topic icon; any other text is a name prefix `[tag]`, kept when the title is generated automatically |
+| `--avatar name\|<image>\|<emoji>\|off` | Group photo: the initials of the name (needs `@napi-rs/canvas`) or a `.jpg`/`.png` file on the host. Topics cannot have photos, only an emoji icon |
+| `--card` / `--no-card` | Pin a project progress card in the new space (the same card as `/project`); the bot keeps it up to date with `tgmux project` |
+| `--role-profile <name>` | Every bot of the new group applies its entry of this `/role profile` (real groups only: roles are per chat) |
 | `--` | Everything after it counts as the name or the task |
 
 - Options are only recognized on the first line; from the second line on, the text is taken verbatim as the task; quote values that contain spaces. Missing values, duplicate options, bots that cannot be found and invalid branches are all reported as errors before creation.
@@ -617,8 +628,15 @@ Where `/g` opens: if sent in a Forum group, it opens in that group; elsewhere it
 **Per-bot defaults** (`bots[].groupCreation`; options in the command take precedence):
 
 ```json
-{ "name": "main", "groupCreation": { "agents": ["codex"], "autoStart": true, "dir": "~/projects/app", "backend": "auto", "privateReplyMode": "chat" } }
+{ "name": "main", "groupCreation": { "agents": ["codex"], "autoStart": true, "dir": "~/projects/app", "backend": "auto", "privateReplyMode": "chat", "tag": "ops", "avatar": "name", "card": false, "roleProfile": "collab-main" } }
 ```
+
+**Inside a `/g` space**:
+
+- `/invite all`: creates an invite link and sends it privately to the people who wrote in the chat `/g` came from (those who never started the bot cannot be messaged by it; the reply says how many). For a topic, the message also carries a link to join the workspace group.
+- `/dismiss`: in a topic, closes its sessions and closes the topic (messages are kept; the workspace is not left). In a group, closes every session of this daemon's bots and they leave. Bots cannot delete groups; for a group created with your account, `/dismiss delete` deletes it with that account. Only the creator of the space or an admin can use either.
+
+**Dashboard**: Collaboration → "Create group" is the same form (bot, space, name, task, other bots, directory, branch, tag, avatar, role profile, card). It acts as if you sent `/g` in your private chat with the bot: receipts, the group picker and private topics go there.
 
 ### `/t`, `/tw`: open a topic in the current Forum group
 
@@ -645,7 +663,7 @@ tgmux group status
 tgmux group logout    # revokes the session on the Telegram side and deletes the local copy
 ```
 
-After logging in, set `"group": { "backend": "mtproto" }` (or `"auto"`: use real groups if logged in), or use `/g --real` each time. `/g` then uses your account to create a supergroup (`channels.createChannel`, megagroup), adds the bot and makes it an admin (it sees all messages, unaffected by privacy mode; it can rename the group, manage topics and invite people, but cannot add admins), and exports an invite link back to you. tgmux records which groups were created this way, and each such group is one session. This mode uses [gramjs](https://github.com/gram-js/gramjs) (npm package `telegram`, an optional dependency loaded only when used). gramjs only supports SOCKS or MTProxy, not HTTP proxies: when needed, set `group.mtproto.proxy` (`{ "ip", "port", "socksType": 5 }`) or `group.mtproto.useWSS: true`.
+After logging in, set `"group": { "backend": "mtproto" }` (or `"auto"`: use real groups if logged in), or use `/g --real` each time. `/g` then uses your account to create a supergroup (`channels.createChannel`, megagroup), adds the bot and makes it an admin (it sees all messages, unaffected by privacy mode; it can rename the group, manage topics and invite people, but cannot add admins), and exports an invite link back to you. tgmux records which groups were created this way, and each such group is one session. This mode needs an MTProto library, installed by you and loaded only when used: [teleproto](https://www.npmjs.com/package/teleproto) (preferred: the maintained fork of gramjs) or [gramjs](https://github.com/gram-js/gramjs) (npm package `telegram`, archived upstream). tgmux tries `teleproto` first, then `telegram`; teleproto keeps the gramjs calls tgmux uses and reads gramjs session strings, so switching needs no new login (`npm uninstall telegram && npm install teleproto`). Only SOCKS or MTProxy proxies are supported, not HTTP proxies: when needed, set `group.mtproto.proxy` (`{ "ip", "port", "socksType": 5 }`) or `group.mtproto.useWSS: true` (with teleproto this becomes its WebSocket transport).
 
 **Risks; please read before enabling**:
 
@@ -867,12 +885,71 @@ tgmux hub token revoke <id>
 - The daemon always keeps a local record; before pushing it writes to a local spool, retries with backoff when the hub is unreachable, and resumes pushing after a restart, so no data is lost. When the hub cannot be read, it reads locally instead.
 - API: `POST /v1/events` (batched, idempotent by message key), `GET /v1/history`, `GET /v1/search`, `GET /healthz`. Authentication uses `Authorization: Bearer <token>`, and the hub stores only the SHA-256 of the token. Each token can be restricted by bot, chat, and read/write permission.
 - The API also has `GET /v1/search?q=…` (full-text search, same rules as above) or `?reply_to=<message number>`, and `GET /v1/history` also accepts `reply_to`; the `replyTo` field in records is stored as is. `GET|POST /v1/bots` is the cross-machine bot roster (see "Multi-bot collaboration").
-- **TLS**: `tgmux hub serve --tls-cert cert.pem --tls-key key.pem` serves HTTPS directly (the PEM files are read at startup, so replacing the certificate requires a restart). You can also still put a TLS reverse proxy (Caddy, nginx) in front, or go through an SSH tunnel / WireGuard; do not expose the plaintext port directly to the network.
+- **TLS**: `tgmux hub serve --tls-cert cert.pem --tls-key key.pem` serves HTTPS directly (the PEM files are re-read when they change, so renewing a certificate needs no restart). You can also still put a TLS reverse proxy (Caddy, nginx) in front, or go through an SSH tunnel / WireGuard; do not expose the plaintext port directly to the network.
 - **Rate limiting**: each token may make at most `--rate` requests per minute (default 600, `0` turns it off; `--rate-burst` is how many can be made back to back), with a search counting as 5; a source IP with failed authentication gets at most 30 attempts per minute. When exceeded, it returns `429` with a `Retry-After` header, the daemon waits accordingly when pushing, and the event is recorded in the hub's audit log (`hub.rate_limited`).
+- **Several hub processes**: by default the rate-limit buckets, node last-seen, primary/standby leases and the bot roster live in small locked files under the data directory (`state/`, `bots.json`), so several `tgmux hub serve` processes on the same `--data` (for example behind one load balancer) share one per-token budget. Across machines this needs a shared file system with atomic `O_EXCL` create and rename (NFSv3+); otherwise run one hub. `--memory-state` keeps that state per process.
+
+### Credential hot reload
+
+A running hub re-reads `tokens.json`, the certificate files and the revocation list within 2 seconds of a change, and `kill -HUP <hub pid>` forces it. `tgmux hub token revoke` and `tgmux hub cert revoke` therefore take effect at once. On the daemon side the token in `hub.tokenFile` and the client certificate in `hub.tls` are read again when they change, so rotating a node credential is: create the new one, replace the file on the node, revoke the old one. No restarts.
+
+### Mutual TLS (optional)
+
+```bash
+# hub machine (needs openssl)
+tgmux hub cert init --san hub.example.com --san 10.0.0.5   # private CA + hub server certificate in <data>/pki
+tgmux hub serve --mtls --host 0.0.0.0                      # HTTPS; clients must present a certificate from that CA
+tgmux hub cert issue laptop --out ./laptop-cert            # laptop.key, laptop.crt, ca.crt for that node
+tgmux hub cert list
+tgmux hub cert revoke laptop                               # or a serial number
+tgmux hub cert renew-server --san hub.example.com          # new server certificate, picked up live
+```
+
+```jsonc
+// config.json on the node
+"hub": { "url": "https://hub.example.com:8787", "tokenFile": "~/.tgmux/hub.token",
+         "tls": { "ca": "~/.tgmux/hub/ca.crt", "cert": "~/.tgmux/hub/laptop.crt", "key": "~/.tgmux/hub/laptop.key" } }
+```
+
+The bearer token is still required: the certificate proves the machine, the token decides what it may read and write. The CA key stays in `<data>/pki` (mode 600); client keys are written only to `--out`. Revocation is a serial list in `<data>/pki/index.json` that the hub checks on every request (no CRL to distribute: the hub is the only party that checks these certificates). `hub.tls.ca` alone (no `cert`/`key`) is also useful: plain TLS with a private CA.
+
+Without openssl, make the files by hand and start with `--tls-cert server.crt --tls-key server.key --tls-ca ca.crt`:
+
+```bash
+openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.crt -days 3650 -subj "/CN=tgmux hub CA"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout server.key -out server.csr -subj "/CN=hub"
+printf "subjectAltName=DNS:hub.example.com\nextendedKeyUsage=serverAuth\n" > server.ext
+openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -extfile server.ext -out server.crt
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout laptop.key -out laptop.csr -subj "/CN=laptop"
+printf "extendedKeyUsage=clientAuth\n" > client.ext
+openssl x509 -req -in laptop.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile client.ext -out laptop.crt
+```
+
+Any other tool that makes a CA and certificates with those key usages works too (for example step-ca or cfssl). To revoke a hand-made certificate, add `{ "serial": "<hex>", "name": "laptop", "kind": "client", "notAfter": "…", "issuedAt": "…", "revokedAt": "<now>" }` to `certs` in `<data>/pki/index.json` (or pass `--tls-ca` and keep your own list there).
+
+### Primary / standby daemons
+
+Run the same bots on two machines; only the one that holds the hub lease polls Telegram:
+
+```jsonc
+"hub": { "url": "…", "primary": { "enabled": true, "ttlSeconds": 30 } }
+```
+
+- At start the daemon asks the hub for the lease of its first bot (`POST /v1/lease`). Held: it starts normally and renews every `ttlSeconds / 3`. Taken: it logs `telegram: standby` and checks again on the same interval, taking over once the lease expires.
+- A primary that cannot renew (the hub is unreachable for most of a lease, or someone else holds it) stops and exits with code 75; the service manager restarts it and it comes back as a standby. A clean stop releases the lease, so the standby takes over at once.
+- The lease holder is `hub.primary.holder`, else `hub.machineName`, else the host name, so a quick restart keeps the lease.
+- The hub token needs write scope for that bot.
+- What does not move: sessions, tmux panes and `state.json` stay on each machine, so a standby that takes over starts with no running sessions (history is on the hub). This is the part of botmux's `BOTMUX_COORDINATION_MODE=primary` that fits Telegram: botmux also moves sessions, schedules and dashboard logins between replicas through an external coordination store, which tgmux does not have.
+
+### Hub status
+
+`GET /v1/status` lists nodes (one per token), last seen, rate-limit use, client certificates, certificate expiry and leases; tokens made with `tgmux hub token create --admin` see every node, other tokens only their own. `tgmux hub status` prints the same from the data directory, and the daemon dashboard has a "Hub" page (`/api/hub`).
 
 ## Development
 
 ```bash
 npm run build && npm test
 ```
+
+The QA end-to-end suite (`test/e2e-*.test.ts`, `test/ext-e2e.test.ts`) starts the real daemon in a child process against a fake Telegram Bot API, a fake Claude TUI and an isolated tmux server, and checks what a user would see in the chat (messages, edits, buttons). The harness is `test/fixtures/e2e.ts`. It runs as part of `npm test`.
 

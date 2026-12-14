@@ -25,9 +25,15 @@
 - ✅ 真群組後端（選用）：`tgmux group login|logout|status`（gramjs，session 加密存放），建超級群、加 bot 並設管理員、邀請連結；整個群一個會話（不用 @）
 - ✅ `--start`（來源標註、轉發引用訊息）、`--agents`（含 @ 提及、選出負責建立的 bot）、`--dir`、`--branch`（git worktree，安全檢查）、`groupCreation` 預設值、自動標題（一次性 CLI，haiku，清理環境變數、逾時、重試、退回前 20 字、沙箱時關閉、手動改名優先）
 - ✅ `/t`、`/tw`、私聊 `/reply-mode chat|topic|group`
-- ⬜ botmux 的 `--tag`／`--avatar`／`--card`／`--role-profile`、`/dismiss`、Dashboard 建群頁、`/invite all`
-- ⬜ 真群組模式：改用 Bot API 10.x 的 `request_chat`（KeyboardButtonRequestChat，使用者在選單裡自己建群、bot 自動成為管理員）當作不需要帳號登入的第三種方式
-- ⬜ 真群組模式未在真帳號上驗證（測試全用假 client）；gramjs（`telegram`）已封存，之後可換成維護中的分支 `teleproto`（程式已會自動嘗試載入）
+- ✅ 第三種後端 `request_chat`（不用登入）：私聊送 KeyboardButtonRequestChat 鍵盤（`chat_is_created`、bot／使用者管理員權限、要群名和 username），收 `chat_shared` 後綁成整群會話；名稱、`--start`、`--dir`／`--branch`、`--agents`（附 `startgroup` 一鍵加 bot 連結）；基本群升級成超級群組時跟著 `migrate_to_chat_id`；`✖️ 取消建群`、一天過期；`group.backend: request_chat`、`/g --space topic|group|real`
+- ✅ `--tag`（話題顏色／圖示，或名稱前綴 `[標籤]`，自動標題保留前綴）、`--avatar`（真群組 setChatPhoto：名稱縮寫或圖片；話題用 emoji 圖示）、`--card`（新空間釘選專案卡）、`--role-profile`（真群組裡每個 bot 套用）；`groupCreation` 可設預設值
+- ✅ `/dismiss`：話題→關會話＋closeForumTopic（不退出工作區）；群組→關會話＋所有 bot 退群；MTProto 建的群可 `/dismiss delete` 用帳號刪除；`/invite all`：邀請連結私訊給來源聊天的發言者
+- ✅ Dashboard「建立群組」頁（`/api/group-create`，和 `/g` 同一條建立流程）
+- ✅ MTProto 函式庫改為先載 `teleproto`（gramjs 維護分支，API 相容、session 字串通用，`useWSS` 換成它的 WebSocketTransport），再退回 `telegram`
+- ⬜ `request_chat` 未在真 Telegram 客戶端驗證：選單裡「建立新群組」的出現條件、bot 是否以要求的權限加入、新群是否為基本群（升級後 chat id 會變）
+- ⬜ 真群組模式未在真帳號上驗證（測試全用假 client），`/dismiss delete`（channels.DeleteChannel）同樣只測過假 client
+- ⬜ `--role-profile` 在話題後端不套用（角色以整個聊天室為單位）；`--avatar name` 需要主機有 `@napi-rs/canvas` 和 CJK 字型
+- ⬜ botmux `--tag` 是飛書側邊欄分組、`--card` 是互動建群卡片（選目錄／分支），Telegram 沒有對應物；tgmux 改成話題圖示／名稱前綴和專案卡
 
 ## 回覆方式（對齊 botmux 的 `botmux send`）
 - ✅ `replyMode: "send"`（預設）：agent 用 `tgmux send --response-kind progress|final|auxiliary` 回覆；每輪一次 final、final 後拒絕 progress、排隊訊息自動切到下一輪；`--mention`／`--mention-back`／`--no-mention`（群組三選一）、`--images|--files|--videos`、`--buttons`、`--content-file`／heredoc；JSON 輸出與 stderr 下一步提示
@@ -80,13 +86,6 @@
 - ✅ `/admin` 依 bot 分開的權限（`bots[].admins`，沒寫就用全域 `admins`；有自己名單的 bot 只管自己的會話）；指令選單依身分顯示（預設 scope 給所有人，管理者私聊加 `/admin`，promote／demote／revoke／首次配對時更新，啟動時清掉非管理者殘留的選單）
 - ⬜ 群組裡依身分顯示選單：Telegram 只能依群組管理員（`chat_administrators`）或逐人逐群（`chat_member`）設定，和 tgmux 的管理者對不上，暫不做
 
-## 管理後台（subagent B）
-- ✅ Web Dashboard：會話列表、中斷、關閉、狀態、設定（遮蔽機敏欄位）、agents 執行檔檢查、日誌
-- ✅ Web 終端（tmux，唯讀和可寫兩種；可寫連結每個會話各自簽發、會過期）、`/term` 私訊連結
-- ✅ Dashboard 登入：token 和 cookie、CSRF 與同源檢查、輪換，對齊 botmux 的 dashboard current/rotate
-- ✅ 後台「已關閉」分頁：列出關閉的會話、一鍵恢復（沿用 `/sessions` ▶ 的恢復邏輯，回到原聊天／話題）
-- ✅ 網頁終端：同一會話的多個 viewer 共用一個擷取迴圈；只送變動的列（含捲動偵測），每 15 秒補完整畫面，前端可要求重送
-
 ## 安全與上下文（subagent C）
 - ✅ 機敏資料加密存放：AES-256-GCM、0600 金鑰檔或 `TGMUX_MASTER_KEY`、拒絕不安全權限和 symlink、舊 token 自動遷移（`tgmux secret`）
 - ✅ 訊息紀錄（JSONL，依聊天室／話題）＋ `tgmux history`（session／topic／chat 範圍、時間與全文搜尋、`--reply-to`、保存期限）
@@ -99,12 +98,15 @@
 - ✅ 每回合輪換的 IPC 憑證（tmux：0600 token 檔；headless：每行程環境變數；對聊天室動作的指令只在回合中與寬限期有效；`/close`、`/restart` 作廢；`ipc.sessionSecret` 控制舊 secret）
 - ✅ 每回合憑證：daemon 重啟後保留進行中回合的憑證（只存雜湊與到期時間，0600；實測重啟後 `tgmux send` 成功）；hook 改用每次啟動輪換的行程憑證，新啟動的 CLI 環境變數不再帶長期 secret（`ipc.secretInEnv` 可回復舊行為）
 - ✅ hub 速率限制（每 token 令牌桶、認證失敗每 IP 限制，429 + `Retry-After`，客戶端照著退避）、`hub serve --tls-cert --tls-key` 直接 HTTPS、引用訊息（`replyTo`）存進紀錄並可用 `reply_to` 查詢
-- ⬜ hub：多個 hub 行程間共用速率限制狀態、憑證熱更新、mTLS
+- ✅ hub 第二輪（feat/hub2）：多個 hub 行程共用速率限制／節點／租約／名冊（資料目錄下加鎖檔案，`--memory-state` 關閉）；token、憑證、撤銷清單熱更新（2 秒內，SIGHUP 立即；daemon 端 tokenFile、用戶端憑證也重讀）；選用雙向 TLS（`tgmux hub cert init|issue|revoke|list|renew-server`、`hub serve --mtls`，沒有 openssl 時 README 有手動步驟）；daemon 主備（`hub.primary`，hub 租約、過期接手、失去租約以代碼 75 結束）；`GET /v1/status`、`tgmux hub status`、`token create --admin`、後台「Hub」頁（`/api/hub`）
+- ⬜ hub 主備：接手的備援不會帶走會話／tmux／state.json（只有 hub 上的紀錄）；群組每分鐘訊息額度（`ChatBudget`）在切換後從零開始計算，最多一分鐘內可能略超
+- ⬜ hub 跨機器多行程：需要共用檔案系統；沒有外部協調儲存（botmux 的 durable coordination provider）
 
 ## 之後
 - ✅ 用量帳本（usage ledger，`~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`）、回覆結尾的 token 與上下文用量、`/usage`、`tgmux usage`、後台「用量」頁（Claude、Codex、ACP、agy、OpenCode 的 runner 都已回報 `usage`）
 - ✅ Workflow（精簡版）：`~/.tgmux/workflows/*.json`，依序的 prompt／send 步驟、跨 bot、等回合結束、輸出傳遞、`when`／`abortIf`／`onError`、逾時、取消、狀態訊息、執行紀錄；`/workflow`、`tgmux workflow`
-- ⬜ Workflow：平行分支／DAG、迴圈、人工核准節點、daemon 重啟後接續、botmux 那種多群目標編排與進度看板（刻意不做，見 README）
+- ✅ Workflow v2（feat/workflow2，`src/workflow/*`）：DAG 平行分支、條件、迴圈、人工核准節點（gate 按鈕）、節點各自的 bot／agent／模型／目錄與話題、daemon 重啟後接續、進度看板、`/workflow new` 草稿確認、流程庫、後台 DAG／時間軸
+- ⬜ Workflow 尚未對齊 botmux 的部分：執行中改版本、外發節點裡建定時任務、`botmux report` 式交棒、側欄 H5 檢視；botmux 那種多群 goal 編排刻意不做（見 README）
 - ✅ 用量依自備價目表估算（`pricing`，帳本另存 `estCostUsd`，不內建價格）；每聊天／bot 每日預算，80% 提醒、100% 暫停新回合、管理者 `/budget override`
 - ✅ 原生串流 sendMessageDraft（私聊，`"streamMode": "draft"`，失敗自動退回編輯）
 - ✅ Rich Messages（Bot API 10.1 `sendRichMessage`／`sendRichMessageDraft`／`editMessageText` 的 `rich_message`）：`"streamMode": "rich"`，伺服器不支援或內容被拒時退回 HTML；只用假 Bot API 測過，尚未在真的 Telegram 上驗證顯示效果
@@ -127,3 +129,6 @@
 - ✅ 多 bot：跨機器 bot 名冊（hub `/v1/bots`，`tgmux bots` 列出其他機器，自我回報）、`/context-sharing on|off|default` 聊天室層級開關、編輯過的訊息以新版本取代
 - ⬜ 撤回（刪除）訊息從近況與紀錄中移除：Telegram Bot API 不送刪除事件，做不到（已寫進 README／SECURITY.md）
 - ⬜ 引用訊息：quote 的部分引用只取文字；引用的是很舊或 bot 看不到的訊息時，Telegram 仍會附上內容，但附件可能已過期無法下載
+
+## 已完成（摘要）
+- 管理後台（subagent B）：Web Dashboard（會話、中斷／關閉、設定遮蔽、agents 檢查、日誌）、Web 終端（唯讀／可寫、每會話簽發會過期的連結、`/term`、共用擷取迴圈與逐列差異）、登入（token＋cookie、CSRF、同源、輪換）、「已關閉」分頁一鍵恢復

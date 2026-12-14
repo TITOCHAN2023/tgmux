@@ -178,7 +178,7 @@ test('api tokens: hashed at rest, verify / revoke, scope', () => {
   const { token, rec } = tokens.create('ci', { bots: ['main'], chats: [-100], trigger: true });
   assert.match(token, /^tga_[0-9a-f]{12}_[\w-]{43}$/);
   const file = fs.readFileSync(path.join(home, 'api', 'tokens.json'), 'utf8');
-  assert.ok(!file.includes(token.split('_')[2]));
+  assert.ok(!file.includes(token.slice('tga_'.length + 12 + 1)));
   assert.equal(fs.statSync(path.join(home, 'api', 'tokens.json')).mode & 0o777, 0o600);
   assert.equal(tokens.verify(token)?.id, rec.id);
   assert.equal(tokens.verify(token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A')), undefined);

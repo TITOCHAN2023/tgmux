@@ -13,9 +13,17 @@ export interface GroupArgs {
   branch?: string;
   backend?: GroupBackendKind;
   color?: string;
+  /** Topic color / icon, or a title prefix. */
+  tag?: string;
+  /** name | off | image path (real groups) | emoji (topics). */
+  avatar?: string;
+  /** Pin a project card in the new space. */
+  card?: boolean;
+  /** /role profile applied to the bots of the new space. */
+  roleProfile?: string;
 }
 
-type Key = 'agents' | 'start' | 'dir' | 'branch' | 'backend' | 'color';
+type Key = 'agents' | 'start' | 'dir' | 'branch' | 'backend' | 'color' | 'tag' | 'avatar' | 'card' | 'roleProfile';
 
 type Flag =
   | { kind: 'value'; key: Key; apply(bag: Bag, v: string): void }
@@ -28,7 +36,14 @@ interface Bag {
   branch?: string;
   backend?: GroupBackendKind;
   color?: string;
+  tag?: string;
+  avatar?: string;
+  card?: boolean;
+  roleProfile?: string;
 }
+
+/** `--space` values: topic, group (request_chat picker), real (MTProto account). */
+const SPACES: Record<string, GroupBackendKind> = { topic: 'topic', group: 'request_chat', request_chat: 'request_chat', picker: 'request_chat', real: 'mtproto', mtproto: 'mtproto' };
 
 const FLAGS: Record<string, Flag> = {
   agents: {
@@ -48,7 +63,39 @@ const FLAGS: Record<string, Flag> = {
   topic: { kind: 'switch', key: 'backend', apply: (bag) => void (bag.backend = 'topic') },
   real: { kind: 'switch', key: 'backend', apply: (bag) => void (bag.backend = 'mtproto') },
   color: { kind: 'value', key: 'color', apply: (bag, v) => void (bag.color = v) },
+  space: {
+    kind: 'value',
+    key: 'backend',
+    apply(bag, v) {
+      const b = SPACES[v.toLowerCase()];
+      if (!b) throw new Error(t('automation.group.args.badSpace'));
+      bag.backend = b;
+    },
+  },
+  tag: {
+    kind: 'value',
+    key: 'tag',
+    apply(bag, v) {
+      if (Array.from(v).length > 60) throw new Error(t('automation.group.args.tagLong'));
+      bag.tag = v;
+    },
+  },
+  'no-tag': { kind: 'switch', key: 'tag', apply: (bag) => void (bag.tag = undefined) },
+  avatar: { kind: 'value', key: 'avatar', apply: (bag, v) => void (bag.avatar = v) },
+  card: { kind: 'switch', key: 'card', apply: (bag) => void (bag.card = true) },
+  'no-card': { kind: 'switch', key: 'card', apply: (bag) => void (bag.card = false) },
+  'role-profile': {
+    kind: 'value',
+    key: 'roleProfile',
+    apply(bag, v) {
+      if (!PROFILE_RE.test(v)) throw new Error(t('automation.group.args.badProfile'));
+      bag.roleProfile = v;
+    },
+  },
 };
+
+/** Same rule as src/roles/store.ts profile names. */
+const PROFILE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 /**
  * Parse `/g` arguments (botmux's contract):
@@ -57,7 +104,15 @@ const FLAGS: Record<string, Flag> = {
  *  - unknown `--xxx` stays in the name; a bare `--` ends the options (the rest is name / task).
  */
 export function parseGroupArgs(raw: string, defaults: GroupCreationDefaults = {}): GroupArgs {
-  const bag: Bag = { agents: [...(defaults.agents ?? [])], autoStart: defaults.autoStart === true, dir: defaults.dir };
+  const bag: Bag = {
+    agents: [...(defaults.agents ?? [])],
+    autoStart: defaults.autoStart === true,
+    dir: defaults.dir,
+    tag: defaults.tag,
+    avatar: defaults.avatar,
+    card: defaults.card,
+    roleProfile: defaults.roleProfile,
+  };
   const first = raw.search(/\S/);
   const nl = first < 0 ? -1 : raw.indexOf('\n', first);
   const line = nl < 0 ? raw : raw.slice(0, nl);
@@ -129,6 +184,10 @@ export function parseGroupArgs(raw: string, defaults: GroupCreationDefaults = {}
     ...(bag.branch ? { branch: bag.branch } : {}),
     ...(bag.backend ? { backend: bag.backend } : {}),
     ...(bag.color ? { color: bag.color } : {}),
+    ...(bag.tag ? { tag: bag.tag } : {}),
+    ...(bag.avatar && bag.avatar.toLowerCase() !== 'off' ? { avatar: bag.avatar } : {}),
+    ...(bag.card ? { card: true } : {}),
+    ...(bag.roleProfile ? { roleProfile: bag.roleProfile } : {}),
   };
 }
 
@@ -138,7 +197,7 @@ export function parseGroupCreationDefaults(v: unknown): GroupCreationDefaults {
   if (typeof v !== 'object' || Array.isArray(v)) throw new Error(t('automation.group.cfg.notObject'));
   const o = v as Record<string, unknown>;
   for (const k of Object.keys(o)) {
-    if (!['agents', 'autoStart', 'dir', 'backend', 'privateReplyMode'].includes(k)) throw new Error(t('automation.group.cfg.unknownField', { field: k }));
+    if (!['agents', 'autoStart', 'dir', 'backend', 'privateReplyMode', 'tag', 'avatar', 'card', 'roleProfile'].includes(k)) throw new Error(t('automation.group.cfg.unknownField', { field: k }));
   }
   const out: GroupCreationDefaults = {};
   if (o.agents !== undefined) {
@@ -154,8 +213,18 @@ export function parseGroupCreationDefaults(v: unknown): GroupCreationDefaults {
     out.dir = o.dir.trim();
   }
   if (o.backend !== undefined) {
-    if (!['topic', 'mtproto', 'auto'].includes(o.backend as string)) throw new Error(t('automation.group.cfg.backend'));
+    if (!['topic', 'request_chat', 'mtproto', 'auto'].includes(o.backend as string)) throw new Error(t('automation.group.cfg.backend'));
     out.backend = o.backend as GroupCreationDefaults['backend'];
+  }
+  for (const k of ['tag', 'avatar', 'roleProfile'] as const) {
+    if (o[k] === undefined) continue;
+    if (typeof o[k] !== 'string' || !(o[k] as string).trim()) throw new Error(t('automation.group.cfg.string', { field: k }));
+    out[k] = (o[k] as string).trim();
+  }
+  if (out.roleProfile && !PROFILE_RE.test(out.roleProfile)) throw new Error(t('automation.group.args.badProfile'));
+  if (o.card !== undefined) {
+    if (typeof o.card !== 'boolean') throw new Error(t('automation.group.cfg.card'));
+    out.card = o.card;
   }
   if (o.privateReplyMode !== undefined) {
     if (!isReplyMode(o.privateReplyMode)) throw new Error(t('automation.group.cfg.replyMode'));
@@ -178,6 +247,29 @@ export const TOPIC_COLORS: Record<string, number> = {
   red: 0xfb6f5f,
 };
 const COLOR_VALUES = Object.values(TOPIC_COLORS);
+
+/** The color a `--tag` names (blue, #6fb9f0, ...), or undefined when the tag is not a color. */
+export function tagColor(tag: string | undefined): number | undefined {
+  if (!tag) return undefined;
+  const s = tag.trim().toLowerCase();
+  if (TOPIC_COLORS[s] !== undefined) return TOPIC_COLORS[s];
+  const n = Number(s.startsWith('#') ? `0x${s.slice(1)}` : NaN);
+  return COLOR_VALUES.includes(n) ? n : undefined;
+}
+
+/** Leading emoji test (a tag / avatar that is an emoji maps to a topic icon). */
+export function isEmoji(s: string | undefined): boolean {
+  return !!s && /^\p{Extended_Pictographic}/u.test(s.trim()) && Array.from(s.trim()).length <= 4;
+}
+
+/**
+ * Title prefix of a tag: "[tag] ", or "🔥 " for an emoji. Topics (`colorIsIcon`) take a color tag as
+ * the icon color instead, so it is no prefix there.
+ */
+export function tagPrefix(tag: string | undefined, colorIsIcon = true): string {
+  if (!tag || (colorIsIcon && tagColor(tag) !== undefined)) return '';
+  return isEmoji(tag) ? `${tag.trim()} ` : `[${tag.trim()}] `;
+}
 
 /** Resolve a color option (name, number, "auto") to one of Telegram's values; `seed` picks the auto color. */
 export function topicColor(v: number | string | undefined, seed: number): number {
