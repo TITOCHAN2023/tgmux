@@ -73,6 +73,14 @@ test('handlePairMessage ignores other text and explains usage', () => {
   const lim = new P.PairLimiter();
   assert.equal(P.handlePairMessage('hello', 1, lim), undefined);
   assert.equal(P.handlePairMessage('/pairing x', 1, lim), undefined);
-  assert.match(P.handlePairMessage('/pair', 1, lim)!.reply, /用法/);
+  assert.match(P.handlePairMessage('/pair', 1, lim)!.reply, /請傳配對碼/);
+  // The message after a bare /pair is taken as the code (once).
+  assert.match(P.handlePairMessage('ZZZZ-ZZZZ', 1, lim)!.reply, /沒有有效/);
+  assert.equal(P.handlePairMessage('ZZZZ-ZZZZ', 1, lim), undefined);
+  // Another user's bare /pair does not arm it for user 1; long text is never a code.
+  P.handlePairMessage('/pair', 2, lim);
+  assert.equal(P.handlePairMessage('ZZZZ-ZZZZ', 1, lim), undefined);
+  P.handlePairMessage('/pair', 1, lim);
+  assert.equal(P.handlePairMessage('please let me in, I am the owner of this bot', 1, lim), undefined);
   assert.match(P.handlePairMessage('/pair@my_bot ZZZZZZZZ', 1, lim)!.reply, /沒有有效/);
 });

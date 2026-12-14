@@ -92,6 +92,18 @@ export type PairResult =
 /** Per-user sliding window of wrong attempts. Lives in the daemon's memory. */
 export class PairLimiter {
   private fails = new Map<number, number[]>();
+  private awaiting = new Map<number, number>();
+
+  /** Remember that `user` sent a bare /pair; their next message (within 5 minutes) is the code. */
+  awaitCode(user: number, now = Date.now()): void {
+    this.awaiting.set(user, now);
+  }
+
+  takeAwaiting(user: number, now = Date.now()): boolean {
+    const t = this.awaiting.get(user);
+    this.awaiting.delete(user);
+    return t !== undefined && now - t < 5 * 60_000;
+  }
   constructor(private max = USER_MAX_FAILS, private windowMs = USER_WINDOW_MS) {}
 
   private recent(user: number, now: number): number[] {
@@ -193,9 +205,19 @@ export function pairReplyText(r: PairResult, userId: number): string {
  */
 export function handlePairMessage(text: string, userId: number, limiter: PairLimiter, now = Date.now()): { paired: boolean; reply: string } | undefined {
   const m = text.trim().match(/^\/pair(?:@\w+)?(?:\s+([\s\S]*))?$/i);
-  if (!m) return undefined;
-  const code = (m[1] || '').trim();
-  if (!code) return { paired: false, reply: '用法：/pair <配對碼>（在主機上執行 tgmux pair 取得）' };
+  let code: string;
+  if (m) {
+    code = (m[1] || '').trim();
+    if (!code) {
+      // Bare /pair (e.g. tapped from the command menu): take the next message as the code.
+      limiter.awaitCode(userId, now);
+      return { paired: false, reply: '請傳配對碼（在主機上執行 tgmux pair 取得）。' };
+    }
+  } else if (limiter.takeAwaiting(userId, now) && /^[A-Za-z0-9][A-Za-z0-9 _-]{3,20}$/.test(text.trim())) {
+    code = text.trim();
+  } else {
+    return undefined;
+  }
   const r = redeemPairingCode(userId, code, limiter, now);
   return { paired: r.ok, reply: pairReplyText(r, userId) };
 }
