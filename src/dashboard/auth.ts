@@ -269,3 +269,59 @@ export class FailureLimiter {
     if (this.hits.size > 10_000) for (const [k, v] of this.hits) if (v.until <= now) this.hits.delete(k);
   }
 }
+
+// ---------------------------------------------------------------- Mini App user sessions (additive)
+//
+// Token logins keep the v1 cookie above and are the host "owner". A Telegram Mini App login
+// (src/dashboard/miniapp.ts) gets a v2 cookie that names the Telegram user and the role it had
+// at login; the server re-checks that role against the live config on every request, so
+// removing someone from allowedUsers / admins takes effect at once. Both kinds die with the token.
+
+/** How long a Mini App login stays valid (the Mini App logs in again whenever it is opened). */
+export const USER_COOKIE_MAX_AGE_S = 24 * 3600;
+
+export type UserRole = 'admin' | 'viewer';
+
+export interface SessionInfo {
+  kind: 'owner' | 'user';
+  role: 'owner' | UserRole;
+  userId?: number;
+  bot?: string;
+  iat: number;
+}
+
+/** `v2.<iat>.<role>.<userId>.<bot>.<hmac>`. */
+export function mintUserCookie(token: string, u: { role: UserRole; userId: number; bot: string }, now = Date.now()): string {
+  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(u.bot)) throw new Error('bad bot name');
+  if (!Number.isSafeInteger(u.userId) || u.userId <= 0) throw new Error('bad user id');
+  const iat = Math.floor(now / 1000);
+  const body = `${iat}.${u.role}.${u.userId}.${u.bot}`;
+  return `v2.${body}.${hmac(token, `user:${body}`)}`;
+}
+
+/** Decode and verify a session cookie of either kind. */
+export function readSessionCookie(token: string | null, value: string | undefined, now = Date.now()): SessionInfo | null {
+  if (!token || !value) return null;
+  if (value.startsWith('v1.')) {
+    if (!verifySessionCookie(token, value, now)) return null;
+    return { kind: 'owner', role: 'owner', iat: Number(value.split('.')[1]) };
+  }
+  const m = /^v2\.((\d{1,12})\.(admin|viewer)\.(\d{1,16})\.([a-z0-9][a-z0-9_-]{0,31}))\.([A-Za-z0-9_-]{43})$/.exec(value);
+  if (!m) return null;
+  const iat = Number(m[2]);
+  const nowS = Math.floor(now / 1000);
+  if (iat > nowS + 60 || nowS - iat > USER_COOKIE_MAX_AGE_S) return null;
+  if (!safeEqual(m[6], hmac(token, `user:${m[1]}`))) return null;
+  const userId = Number(m[4]);
+  if (!Number.isSafeInteger(userId)) return null;
+  return { kind: 'user', role: m[3] as UserRole, userId, bot: m[5], iat };
+}
+
+export function buildSetUserCookie(value: string, secure: boolean): string {
+  // Mini Apps on Telegram Web run in a cross-site iframe; there the page keeps the session in
+  // memory and sends it as a header instead (X-Tgmux-Session), so the cookie stays Strict.
+  return `${COOKIE_NAME}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${USER_COOKIE_MAX_AGE_S}${secure ? '; Secure' : ''}`;
+}
+
+/** Header a Mini App page uses when it cannot rely on cookies (embedded in Telegram Web). */
+export const SESSION_HEADER = 'x-tgmux-session';

@@ -27,8 +27,18 @@ import {
   verifyTermGrant,
   wsOriginAllowed,
   type TermScope,
+  buildSetUserCookie,
+  mintUserCookie,
+  readSessionCookie,
+  SESSION_HEADER,
+  type UserRole,
 } from './auth.js';
-import { baseUrl, dashboardSettings, isLoopbackHost, type DashboardSettings } from './settings.js';
+import { baseUrl, dashboardSettings, isLoopbackHost, miniAppSettings, type DashboardSettings } from './settings.js';
+// ---- dashboard2: route registry, roles, Mini App login
+import { adminsFor, allowedFor } from '../admin.js';
+import { ApiError, RouteRegistry, requiredRole, roleAtLeast, routes as sharedRoutes, type Principal, type Role } from './routes.js';
+import { verifyAgainstBots } from './miniapp.js';
+import { registerCoreRoutes, type CoreBackend } from './core-api.js';
 import type { ScheduleBackend } from '../schedule/index.js';
 import { captureScreen, pasteText, sendKeys, sendText, MAX_PASTE, type Screen } from './terminal.js';
 import { FrameEncoder, TerminalHub } from './termhub.js';
@@ -60,6 +70,17 @@ export interface DashboardBackend {
   workflows?: { dir: string; engine: WorkflowEngine };
   /** Full-text history search (local store). */
   historySearch?(q: { query?: string; chatId?: number; bot?: string; limit?: number }): Promise<HistoryEvent[]>;
+  // ---- dashboard2 (src/dashboard/core-api.ts): every member optional; missing = feature hidden
+  /** Bot tokens for Mini App initData checks. Server-side only: never serialised. */
+  botTokens?(): { name: string; token: string }[];
+}
+
+/** Everything the dashboard can use (legacy backend + core-api extras). */
+export type FullBackend = DashboardBackend & CoreBackend;
+
+export interface DashboardOptions {
+  /** Feature routes registered by other packages (default: the process-wide registry). */
+  routes?: RouteRegistry;
 }
 
 const USAGE_GROUPS: UsageGroupBy[] = ['day', 'agent', 'chat', 'session', 'model'];
@@ -74,15 +95,15 @@ export interface TerminalIo {
 
 const defaultIo: TerminalIo = { capture: captureScreen, keys: sendKeys, text: sendText, paste: pasteText };
 
-const STATIC: Record<string, [string, string]> = {
-  '/assets/app.js': ['app.js', 'text/javascript; charset=utf-8'],
-  '/assets/term.js': ['term.js', 'text/javascript; charset=utf-8'],
-  '/assets/style.css': ['style.css', 'text/css; charset=utf-8'],
-};
+/** /assets/<file>.js|css and /assets/tabs/<tab>.js (per-tab modules). */
+const ASSET_RE = /^\/assets\/((?:tabs\/)?[a-z0-9][a-z0-9-]*)\.(js|css)$/;
+const ASSET_TYPES: Record<string, string> = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8' };
+/** Telegram Web runs Mini Apps in an iframe; only /app may be framed, and only by Telegram. */
+const MINIAPP_FRAME = "frame-ancestors https://web.telegram.org https://*.telegram.org";
 
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Frame-Options': 'DENY',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
@@ -92,7 +113,11 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 const SESSION_ID_RE = /^[0-9a-f-]{36}$/;
+const HOST_TERM_RE = /^tgmux-host-[0-9a-z]{1,12}$/;
 const MAX_FORM_BODY = 16 * 1024;
+
+/** A request's caller: role plus the session value the CSRF token is bound to. */
+type Caller = Principal & { session: string };
 
 function readBody(req: http.IncomingMessage, limit: number): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -121,19 +146,35 @@ export class Dashboard {
   /** One capture loop per session, shared by all its web terminal viewers. */
   readonly termHub: TerminalHub;
   private port = 0;
+  /** Built-in feature routes (core-api.ts); `extRoutes` holds other packages' routes. */
+  readonly coreRoutes = new RouteRegistry();
+  private extRoutes: RouteRegistry;
+  private miniLimiter = new FailureLimiter(20, 60_000);
 
   constructor(
     private cfg: Config,
-    private backend: DashboardBackend,
+    private backend: FullBackend,
     settings?: DashboardSettings,
     private io: TerminalIo = defaultIo,
+    opts: DashboardOptions = {},
   ) {
     this.settings = settings ?? dashboardSettings(cfg);
     this.tokens = new TokenSource(this.settings.tokenFile);
+    this.extRoutes = opts.routes ?? sharedRoutes;
     this.termHub = new TerminalHub(async (sid) => {
-      const name = this.backend.terminalOf(sid);
+      // Host terminals (owner only) are tmux sessions named tgmux-host-*.
+      const name = sid.startsWith('host:') ? this.backend.hostTerminals?.has(sid.slice(5)) && sid.slice(5) : this.backend.terminalOf(sid);
       if (!name) throw new NoTerminal(sid);
       return this.io.capture(name);
+    });
+    registerCoreRoutes(this.coreRoutes, {
+      cfg: this.cfg,
+      backend: this.backend,
+      settings: this.settings,
+      termLink: (id, scope) => this.termLink(id, scope),
+      hostLink: (name) => `/host/${name}`,
+      extRoutes: () => this.extRoutes.list(),
+      io: this.io,
     });
   }
 
@@ -206,13 +247,41 @@ export class Dashboard {
     return !!this.settings.publicUrl?.startsWith('https://');
   }
 
-  private cookieOf(req: http.IncomingMessage): string | undefined {
-    const v = parseCookies(req.headers.cookie)[COOKIE_NAME];
-    return verifySessionCookie(this.tokens.current(), v) ? v : undefined;
-  }
-
   private remote(req: http.IncomingMessage): string {
     return req.socket.remoteAddress || '?';
+  }
+
+  /**
+   * Caller of a request: the cookie (browser) or the X-Tgmux-Session header (a Mini App
+   * embedded in Telegram Web, where cross-site cookies are not sent). Mini App users are
+   * re-checked against the live config on every request.
+   */
+  private caller(req: http.IncomingMessage): Caller | undefined {
+    const token = this.tokens.current();
+    const h = req.headers[SESSION_HEADER];
+    const fromHeader = Array.isArray(h) ? h[0] : h;
+    const value = fromHeader || parseCookies(req.headers.cookie)[COOKIE_NAME];
+    const s = readSessionCookie(token, value);
+    if (!s || !value) return undefined;
+    if (s.kind === 'owner') return { role: 'owner', session: value };
+    const role = this.userRole(s.userId!, s.bot!);
+    // A user may keep a lower role than they logged in with, never a higher one.
+    if (!role || (role === 'admin' && s.role === 'viewer')) return role ? { role: 'viewer', userId: s.userId, bot: s.bot, session: value } : undefined;
+    return { role, userId: s.userId, bot: s.bot, session: value };
+  }
+
+  /** Role of a Telegram user right now (admins of the bot or globally; allowed users when viewers are on). */
+  /** Telegram opens Mini Apps over https only: without an https publicUrl the Telegram login is off. */
+  private miniAppOn(): boolean {
+    return miniAppSettings(this.cfg).enabled && this.secure() && !!this.backend.botTokens;
+  }
+
+  private userRole(uid: number, bot: string): UserRole | undefined {
+    const m = miniAppSettings(this.cfg);
+    if (!this.miniAppOn()) return undefined;
+    if (adminsFor(this.cfg, bot).includes(uid) || this.cfg.admins.includes(uid)) return 'admin';
+    if (m.viewers && (allowedFor(this.cfg, bot).includes(uid) || this.cfg.allowedUsers.includes(uid))) return 'viewer';
+    return undefined;
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -228,19 +297,41 @@ export class Dashboard {
 
     if (method === 'GET' || method === 'HEAD') {
       if (p === '/') return this.file(res, 'index.html', 'text/html; charset=utf-8');
-      if (/^\/term\/[0-9a-f-]{36}$/.test(p)) return this.file(res, 'term.html', 'text/html; charset=utf-8');
-      if (STATIC[p]) return this.file(res, STATIC[p][0], STATIC[p][1]);
+      if (p === '/app') {
+        // Telegram Mini App entry: same shell, framable by Telegram Web only.
+        res.removeHeader('X-Frame-Options');
+        res.setHeader('Content-Security-Policy', SECURITY_HEADERS['Content-Security-Policy'].replace("frame-ancestors 'none'", MINIAPP_FRAME));
+        return this.file(res, 'index.html', 'text/html; charset=utf-8');
+      }
+      if (/^\/term\/[0-9a-f-]{36}$/.test(p) || /^\/host\/tgmux-host-[0-9a-z]{1,12}$/.test(p)) {
+        // Terminal pages may be embedded by our own pages (workbench, monitor room).
+        res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+        res.setHeader('Content-Security-Policy', SECURITY_HEADERS['Content-Security-Policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+        return this.file(res, 'term.html', 'text/html; charset=utf-8');
+      }
+      const asset = ASSET_RE.exec(p);
+      if (asset) return this.file(res, `${asset[1]}.${asset[2]}`, ASSET_TYPES[asset[2]]);
       if (p === '/favicon.ico') return this.text(res, 404, '');
     }
 
     if (!p.startsWith('/api/')) return this.text(res, 404, 'not found');
-    const cookie = this.cookieOf(req);
+    if (p === '/api/auth/telegram' && method === 'POST') return this.miniAppLogin(req, res);
+    const who = this.caller(req);
+    const cookie = who?.session;
 
     if (p === '/api/me' && method === 'GET') {
       const token = this.tokens.current();
-      return this.json(res, 200, cookie && token ? { authed: true, csrf: csrfFor(token, cookie) } : { authed: false });
+      if (!who || !token) return this.json(res, 200, { authed: false, miniApp: this.miniAppOn() });
+      return this.json(res, 200, {
+        authed: true,
+        csrf: csrfFor(token, who.session),
+        role: who.role,
+        ...(who.userId ? { userId: who.userId, bot: who.bot } : {}),
+        apis: [...this.coreRoutes.list(), ...this.extRoutes.list()],
+      });
     }
-    if (!cookie) return this.json(res, 401, { error: 'unauthorized' });
+    if (!who || !cookie) return this.json(res, 401, { error: 'unauthorized' });
+    const need = (r: Role) => roleAtLeast(who.role, r);
 
     if (method === 'GET') {
       if (p === '/api/sessions') return this.json(res, 200, { sessions: this.backend.listSessions() });
@@ -250,7 +341,10 @@ export class Dashboard {
       }
       if (p === '/api/schedules') {
         const sb = this.backend.schedules;
-        return sb ? this.json(res, 200, { schedules: sb.list(), tz: sb.tz, ...(sb.meta ? { meta: sb.meta() } : {}) }) : this.json(res, 404, { error: 'schedules unavailable' });
+        if (!sb) return this.json(res, 404, { error: 'schedules unavailable' });
+        // Read-only viewers see when tasks run, not what they say (botmux public read-only).
+        const list = need('admin') ? sb.list() : sb.list().map((x: any) => ({ ...x, prompt: '（僅管理者可見）', precondition: undefined }));
+        return this.json(res, 200, { schedules: list, tz: sb.tz, ...(sb.meta && need('admin') ? { meta: sb.meta() } : {}) });
       }
       const runs = /^\/api\/schedules\/([0-9a-f]{8})\/runs$/.exec(p);
       if (runs) {
@@ -258,10 +352,7 @@ export class Dashboard {
         if (!sb?.runs || !sb.has(runs[1])) return this.json(res, 404, { error: '找不到這個定時任務' });
         return this.json(res, 200, { runs: sb.runs(runs[1]), tz: sb.tz });
       }
-      if (p === '/api/agents') return this.json(res, 200, { agents: this.agents() });
-      if (p === '/api/config') return this.json(res, 200, { config: redact(this.cfg), dashboard: this.publicSettings() });
       if (p === '/api/usage') return this.usage(res, url);
-      // ---- data: workflows and history search (GET only)
       if (p === '/api/workflows') {
         const wf = this.backend.workflows;
         return wf ? this.json(res, 200, { dir: wf.dir, workflows: listWorkflows(wf.dir), runs: wf.engine.list(undefined, 50) }) : this.json(res, 404, { error: 'workflows unavailable' });
@@ -275,6 +366,11 @@ export class Dashboard {
           return this.json(res, 404, { error: e?.message || 'not found' });
         }
       }
+      // Everything below shows configuration, message content or logs: admins only.
+      const legacyAdmin = p === '/api/agents' || p === '/api/config' || p === '/api/history/search' || p === '/api/logs';
+      if (legacyAdmin && !need('admin')) return this.json(res, 403, { error: '需要管理者權限' });
+      if (p === '/api/agents') return this.json(res, 200, { agents: this.agents() });
+      if (p === '/api/config') return this.json(res, 200, { config: redact(this.cfg), dashboard: this.publicSettings() });
       if (p === '/api/history/search') {
         if (!this.backend.historySearch) return this.json(res, 404, { error: 'history unavailable' });
         const q = url.searchParams.get('q')?.slice(0, 500) || undefined;
@@ -291,7 +387,7 @@ export class Dashboard {
         const n = Math.min(1000, Math.max(1, Number(url.searchParams.get('n')) || 200));
         return this.json(res, 200, { lines: recentLogs(n) });
       }
-      return this.json(res, 404, { error: 'not found' });
+      return this.dispatch(req, res, url, who);
     }
 
     if (method !== 'POST') return this.json(res, 405, { error: 'method not allowed' });
@@ -299,16 +395,22 @@ export class Dashboard {
     if (!isSameOrigin(req.headers, this.origins())) return this.json(res, 403, { error: 'cross-origin request refused' });
     const csrf = req.headers[CSRF_HEADER];
     if (!verifyCsrf(this.tokens.current(), cookie, Array.isArray(csrf) ? csrf[0] : csrf)) return this.json(res, 403, { error: 'bad csrf token' });
+    if (p === '/api/logout') {
+      req.resume();
+      res.setHeader('Set-Cookie', buildClearCookie(this.secure()));
+      return this.json(res, 200, { ok: true });
+    }
+    const legacyPost = /^\/api\/schedules(\/preview|\/[0-9a-f]{8}\/(update|pause|resume|remove|run))?$/.test(p) || /^\/api\/sessions\/[0-9a-f-]{36}\/(resume|close|interrupt|term-link)$/.test(p);
+    if (!legacyPost) return this.dispatch(req, res, url, who);
+    if (!need('admin')) {
+      req.resume();
+      return this.json(res, 403, { error: '唯讀登入不能修改' });
+    }
     // Schedule create / edit / preview carry a JSON body; every other POST has none.
     const withBody = p === '/api/schedules' || p === '/api/schedules/preview' || /^\/api\/schedules\/[0-9a-f]{8}\/update$/.test(p);
     if (Number(req.headers['content-length'] || 0) > (withBody ? MAX_FORM_BODY : 1024)) return this.json(res, 413, { error: 'body too large' });
     if (withBody) return this.scheduleWrite(req, res, p);
     req.resume();
-
-    if (p === '/api/logout') {
-      res.setHeader('Set-Cookie', buildClearCookie(this.secure()));
-      return this.json(res, 200, { ok: true });
-    }
     const sm = /^\/api\/schedules\/([0-9a-f]{8})\/(pause|resume|remove|run)$/.exec(p);
     if (sm) {
       const sb = this.backend.schedules;
@@ -387,6 +489,101 @@ export class Dashboard {
     } catch (e: any) {
       return this.json(res, 400, { error: String(e?.message || e) });
     }
+  }
+
+  /** Registered routes: built-in features first, then other packages'. Auth (and CSRF for POST) already passed. */
+  private async dispatch(req: http.IncomingMessage, res: http.ServerResponse, url: URL, who: Caller): Promise<void> {
+    const method = req.method === 'HEAD' ? 'GET' : req.method || 'GET';
+    let hit = this.coreRoutes.match(method, url.pathname);
+    if (hit === undefined) hit = this.extRoutes.match(method, url.pathname);
+    if (!hit || hit === 'method') {
+      req.resume();
+      return this.json(res, hit ? 405 : 404, { error: hit ? 'method not allowed' : 'not found' });
+    }
+    const { def, params } = hit;
+    if (!roleAtLeast(who.role, requiredRole(def))) {
+      req.resume();
+      return this.json(res, 403, { error: who.role === 'viewer' ? '唯讀登入不能使用這個功能' : '需要主機管理者（token 登入）' });
+    }
+    let body: unknown;
+    if (method === 'POST') {
+      const limit = def.body ? def.maxBody ?? 64 * 1024 : 1024;
+      if (Number(req.headers['content-length'] || 0) > limit) {
+        req.resume();
+        return this.json(res, 413, { error: 'body too large' });
+      }
+      if (def.body) {
+        if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+          req.resume();
+          return this.json(res, 415, { error: 'expected application/json' });
+        }
+        try {
+          body = JSON.parse((await readBody(req, limit)) || '{}');
+        } catch {
+          return this.json(res, 400, { error: 'bad JSON body' });
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return this.json(res, 400, { error: 'bad JSON body' });
+      } else req.resume();
+    }
+    try {
+      const out = await def.handler({ req, url, params, body, who: { role: who.role, userId: who.userId, bot: who.bot }, remote: this.remote(req) });
+      return this.json(res, 200, out ?? { ok: true });
+    } catch (e: any) {
+      if (e instanceof ApiError) return this.json(res, e.status, { error: e.message, ...e.extra });
+      if (typeof e?.status === 'number' && e.status >= 400 && e.status < 500) return this.json(res, e.status, { error: String(e.message), ...(e.field ? { field: e.field } : {}) });
+      throw e;
+    }
+  }
+
+  /**
+   * POST /api/auth/telegram {initData, embedded?}: Telegram Mini App login. initData is checked
+   * against each bot's token (HMAC "WebAppData", auth_date freshness); the user must be an admin
+   * (or an allowed user when read-only viewers are on). The token itself never leaves the daemon.
+   */
+  private async miniAppLogin(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const who = this.remote(req);
+    const m = miniAppSettings(this.cfg);
+    if (!this.miniAppOn() || !this.backend.botTokens) {
+      req.resume();
+      return this.json(res, 404, { error: 'Mini App 登入未啟用' });
+    }
+    if (!isSameOrigin(req.headers, this.origins())) {
+      req.resume();
+      return this.json(res, 403, { error: 'cross-origin request refused' });
+    }
+    if (this.miniLimiter.blocked(who)) {
+      req.resume();
+      return this.json(res, 429, { error: '嘗試次數過多，請稍後再試' });
+    }
+    if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+      req.resume();
+      return this.json(res, 415, { error: 'expected application/json' });
+    }
+    let body: any;
+    try {
+      body = JSON.parse(await readBody(req, 12 * 1024));
+    } catch {
+      return this.json(res, 400, { error: 'bad JSON body' });
+    }
+    const token = this.tokens.current();
+    if (!token) return this.json(res, 503, { error: 'dashboard token unavailable' });
+    const r = verifyAgainstBots(String(body?.initData ?? ''), this.backend.botTokens(), { maxAgeS: m.maxAgeS });
+    if (!r.ok) {
+      this.miniLimiter.fail(who);
+      audit('dashboard.login', { remote: who, ok: false, via: 'miniapp', reason: r.reason });
+      return this.json(res, 401, { error: r.reason === 'expired' ? '登入資料已過期，請關掉 Mini App 再開一次' : 'Telegram 登入資料無效' });
+    }
+    const role = this.userRole(r.user.id, r.bot);
+    if (!role) {
+      this.miniLimiter.fail(who);
+      audit('dashboard.login', { remote: who, ok: false, via: 'miniapp', userId: r.user.id, bot: r.bot, reason: 'not_allowed' });
+      return this.json(res, 403, { error: `你的 Telegram 帳號（${r.user.id}）沒有管理後台權限` });
+    }
+    const session = mintUserCookie(token, { role, userId: r.user.id, bot: r.bot });
+    audit('dashboard.login', { remote: who, ok: true, via: 'miniapp', userId: r.user.id, bot: r.bot, role });
+    log(`dashboard: Mini App login ${r.user.id} (${role}) via ${r.bot} from ${who}`);
+    res.setHeader('Set-Cookie', buildSetUserCookie(session, this.secure()));
+    return this.json(res, 200, { ok: true, role, userId: r.user.id, bot: r.bot, csrf: csrfFor(token, session), ...(body?.embedded === true ? { session } : {}) });
   }
 
   private login(req: http.IncomingMessage, res: http.ServerResponse, url: URL, presented: string): void {
@@ -478,11 +675,13 @@ export class Dashboard {
     const reject = (code: number, msg: string) => {
       socket.end(`HTTP/1.1 ${code} ${msg}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     };
-    const m = /^\/ws\/term\/([0-9a-f-]{36})$/.exec(new URL(req.url || '/', 'http://x').pathname);
-    if (!m || !SESSION_ID_RE.test(m[1])) return reject(404, 'Not Found');
+    const pathname = new URL(req.url || '/', 'http://x').pathname;
+    const m = /^\/ws\/term\/([0-9a-f-]{36})$/.exec(pathname);
+    const h = /^\/ws\/host\/(tgmux-host-[0-9a-z]{1,12})$/.exec(pathname);
+    if ((!m || !SESSION_ID_RE.test(m[1])) && (!h || !HOST_TERM_RE.test(h[1]))) return reject(404, 'Not Found');
     if (!this.hostAllowed(req)) return reject(421, 'Misdirected Request');
     if (!wsOriginAllowed(req.headers, this.origins())) return reject(403, 'Forbidden');
-    const sid = m[1];
+    const sid = m ? m[1] : `host:${h![1]}`;
     const cookieAtConnect = parseCookies(req.headers.cookie)[COOKIE_NAME];
     this.wss.handleUpgrade(req, socket, head, (ws) => this.terminalSession(ws, sid, cookieAtConnect, this.remote(req)));
   }
@@ -501,21 +700,34 @@ export class Dashboard {
       ws.close(code, reason);
     };
 
+    const host = sid.startsWith('host:') ? sid.slice(5) : undefined;
+    /** Role of the browser session (cookie, or `s` in the auth message for header-mode Mini Apps). */
+    const sessionRole = (): Role | undefined => {
+      const token = this.tokens.current();
+      const v = readSessionCookie(token, cookie);
+      if (!v) return undefined;
+      if (v.kind === 'owner') return 'owner';
+      return this.userRole(v.userId!, v.bot!) === 'admin' && v.role === 'admin' ? 'admin' : 'viewer';
+    };
+    const alive = () => (host ? !!this.backend.hostTerminals?.has(host) : this.backend.isActiveSession(sid));
     /** Current access level: 'write' | 'read' | null. Re-evaluated so rotation and expiry bite on open sockets. */
     const access = (): TermScope | null => {
       const token = this.tokens.current();
-      if (!this.backend.isActiveSession(sid)) return null;
+      if (!alive()) return null;
+      // Host shells: the token owner only, always writable.
+      if (host) return sessionRole() === 'owner' ? 'write' : null;
       if (grant) {
         const g = verifyTermGrant(token, grant, sid);
         if (g.ok) return g.grant.scope;
       }
-      return verifySessionCookie(token, cookie) ? 'read' : null;
+      const r = sessionRole();
+      return r && roleAtLeast(r, 'admin') ? 'read' : null;
     };
 
     const recheck = () => {
       if (ws.readyState !== ws.OPEN) return;
       const a = access();
-      if (!a) return bye(4401, this.backend.isActiveSession(sid) ? 'expired' : 'session_closed');
+      if (!a) return bye(4401, alive() ? 'expired' : 'session_closed');
       if (writable && a !== 'write') {
         writable = false;
         send({ type: 'mode', writable: false, reason: 'expired' });
@@ -552,13 +764,15 @@ export class Dashboard {
         if (msg?.type !== 'auth') return bye(4400, 'expected_auth');
         clearTimeout(authTimer);
         if (typeof msg.k === 'string' && msg.k) grant = msg.k;
+        // Header-mode Mini App (no cookies in Telegram Web's iframe) passes its session here.
+        if (!cookie && typeof msg.s === 'string' && msg.s.length < 512) cookie = msg.s;
         const a = access();
         if (!a) return bye(4401, grant ? 'invalid_link' : 'unauthorized');
         authed = true;
         writable = a === 'write';
         const g = grant ? verifyTermGrant(this.tokens.current(), grant, sid) : undefined;
-        log(`web terminal: ${sid.slice(0, 8)} opened (${writable ? 'writable' : 'read-only'}) from ${who}`);
-        send({ type: 'hello', writable, exp: g?.ok ? g.grant.exp : undefined, session: sid.slice(0, 8) });
+        log(`web terminal: ${host ?? sid.slice(0, 8)} opened (${writable ? 'writable' : 'read-only'}) from ${who}`);
+        send({ type: 'hello', writable, exp: g?.ok ? g.grant.exp : undefined, session: host ?? sid.slice(0, 8) });
         authTimer2 = setInterval(recheck, 2000);
         unsubscribe = this.termHub.subscribe(sid, viewer);
         return;
@@ -571,7 +785,7 @@ export class Dashboard {
         writable = false;
         return send({ type: 'mode', writable: false, reason: 'read_only' });
       }
-      const name = this.backend.terminalOf(sid);
+      const name = host ?? this.backend.terminalOf(sid);
       if (!name) return bye(4404, 'no_terminal');
       try {
         if (msg.type === 'keys' && Array.isArray(msg.keys)) await this.io.keys(name, msg.keys);
@@ -647,9 +861,15 @@ export function redact(v: unknown, key = ''): unknown {
 }
 
 /** Start the dashboard if enabled; never throws (a busy port must not take the bot down). */
-export async function startDashboard(cfg: Config, backend: DashboardBackend): Promise<Dashboard | undefined> {
+export async function startDashboard(cfg: Config, backend: FullBackend): Promise<Dashboard | undefined> {
   const s = dashboardSettings(cfg);
   if (!s.enabled) return undefined;
+  // UI development / screenshots: fixture versions of the APIs other packages provide.
+  if (process.env.TGMUX_DASHBOARD_FIXTURES === '1') {
+    const { registerFixtureRoutes } = await import('./fixtures.js');
+    const added = registerFixtureRoutes(sharedRoutes);
+    if (added.length) warn(`dashboard: FIXTURE data served for ${added.join(', ')} (TGMUX_DASHBOARD_FIXTURES=1)`);
+  }
   const d = new Dashboard(cfg, backend, s);
   try {
     await d.start();

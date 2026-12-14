@@ -1,0 +1,670 @@
+/**
+ * Built-in dashboard feature APIs (package A), registered on the Dashboard's own route
+ * registry. Every daemon capability arrives through optional `CoreBackend` members; a missing
+ * member makes the route answer 404 and the UI hides the feature.
+ *
+ * Shapes are documented in docs/dashboard-api.md.
+ */
+import { audit } from '../audit.js';
+import type { Config } from '../config.js';
+import { applyConfigPatch, configSchema, configValues, ConfigValidationError, readRawConfig } from '../config-writer.js';
+import { log } from '../log.js';
+import type { SessionView } from '../manager.js';
+import { snapshot, type MonitorConfig, type SessionCounts } from '../monitor.js';
+import type { TermScope } from './auth.js';
+import type { HostTerminals } from './host-terminal.js';
+import { summarizeInsights, type InsightsLedger } from './insights.js';
+import { ApiError, type RouteDef, type RouteRegistry } from './routes.js';
+import { cleanupIdle, kanbanColumn, parseIdleHours } from './session-cleanup.js';
+import type { SessionMeta } from './session-meta.js';
+import type { DashboardSettings } from './settings.js';
+import type { DashboardBackend, TerminalIo } from './server.js';
+
+/** Minimal Bot API surface (grammY `Api`), so tests can fake it. */
+export type BotApi = Record<string, (...args: any[]) => Promise<any>>;
+
+export interface BotInfo {
+  name: string;
+  username?: string;
+  id?: number;
+  primary: boolean;
+  /** Logged in to Telegram (console mode: true). */
+  online: boolean;
+  defaultAgent?: string;
+  description?: string;
+}
+
+export interface ChatRef {
+  bot: string;
+  chatId: number;
+  /** Last activity seen (ms). */
+  lastAt?: number;
+  /** Forum topics seen in this chat. */
+  threads?: number[];
+}
+
+/**
+ * One per-chat × bot setting shown on the 群組 page. Package B registers more
+ * (mention mode, oncall dir, default model, idle close, ...) with `registerChatSetting()`.
+ */
+export interface ChatSettingProvider {
+  key: string;
+  label: string;
+  type: 'bool' | 'enum' | 'string' | 'int';
+  values?: string[];
+  help?: string;
+  /** 'group' = groups only, 'private' = private chats only, 'any' (default). */
+  chats?: 'group' | 'private' | 'any';
+  get(bot: string, chatId: number): unknown;
+  /** undefined value = back to the default. Throw an Error with a zh-TW message to refuse. */
+  set(bot: string, chatId: number, value: unknown, by: string): void | Promise<void>;
+}
+
+const chatSettingProviders: ChatSettingProvider[] = [];
+
+export function registerChatSetting(p: ChatSettingProvider): void {
+  if (chatSettingProviders.some((x) => x.key === p.key)) throw new Error(`chat setting ${p.key} already registered`);
+  chatSettingProviders.push(p);
+}
+
+export function chatSettings(): ChatSettingProvider[] {
+  return [...chatSettingProviders];
+}
+
+/** Daemon capabilities beyond the legacy DashboardBackend. All optional. */
+export interface CoreBackend {
+  restartById?(id: string): Promise<string>;
+  /** Workbench: send text to the session's chat as if typed there; `by` is shown in the chat. */
+  sendToSession?(id: string, text: string, by: string): Promise<{ sessionId: string }>;
+  /** Why the session waits for the user (open question / permission), else undefined. */
+  attentionOf?(id: string): string | undefined;
+  sessionMeta?: SessionMeta;
+  bots?(): BotInfo[];
+  botApi?(name: string): BotApi | undefined;
+  /** Owner only: register another bot (token → secret store, config bots[]). */
+  addBot?(name: string, token: string, agent?: string): Promise<{ name: string; username?: string; secret: string }>;
+  chats?(): Promise<ChatRef[]> | ChatRef[];
+  /** Outbound messages of a bot in a chat (for recall), newest first. */
+  botMessages?(bot: string, chatId: number, limit: number): Promise<{ messageId: number; threadId?: number; text: string; ts: number }[]>;
+  hostTerminals?: HostTerminals;
+  insights?: InsightsLedger;
+}
+
+export interface CoreDeps {
+  cfg: Config;
+  backend: DashboardBackend & CoreBackend;
+  settings: DashboardSettings;
+  termLink(id: string, scope: TermScope): { url: string; exp: number };
+  hostLink(name: string): string;
+  extRoutes(): string[];
+  io: TerminalIo;
+}
+
+const SID = /^[0-9a-f-]{36}$/;
+const BOT = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+function need<T>(v: T | undefined | null, what = '這個功能'): T {
+  if (v === undefined || v === null) throw new ApiError(404, `${what}目前無法使用`);
+  return v;
+}
+
+function sid(id: string): string {
+  if (!SID.test(id)) throw new ApiError(400, 'bad session id');
+  return id;
+}
+
+function chatIdOf(s: string): number {
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n === 0) throw new ApiError(400, 'bad chat id');
+  return n;
+}
+
+function botOf(s: string): string {
+  if (!BOT.test(s)) throw new ApiError(400, 'bad bot');
+  return s;
+}
+
+/** https://t.me/c/<internal id>/<thread> for supergroups; the bot's chat for private chats. */
+export function telegramLink(chatId: number, threadId?: number, botUsername?: string): string | undefined {
+  const s = String(chatId);
+  if (s.startsWith('-100')) return `https://t.me/c/${s.slice(4)}${threadId ? `/${threadId}` : ''}`;
+  if (chatId > 0 && botUsername) return `https://t.me/${botUsername}`;
+  return undefined;
+}
+
+const SECRET_FLAG = /(token|secret|passw|api[-_]?key|access[-_]?key|credential|cookie|auth|private)/i;
+
+function shq(s: string): string {
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A command that reproduces the session's CLI launch on the host (secret-looking flags masked). */
+export function reproCommand(cfg: Config, s: SessionView): string {
+  const spec = cfg.agents[s.agent];
+  if (!spec) return `# agent「${s.agent}」已不在設定中`;
+  const argv = [...spec.command];
+  if (spec.driver === 'claude-tmux' || spec.driver === 'claude-stream') argv.push('--permission-mode', cfg.permissionMode, ...cfg.extraArgs);
+  const masked = argv.map((x, i) => {
+    if (/^--?[\w-]+=/.test(x) && SECRET_FLAG.test(x.split('=')[0])) return `${x.split('=')[0]}=••••••`;
+    const prev = argv[i - 1];
+    if (prev && /^--?[\w-]+$/.test(prev) && SECRET_FLAG.test(prev)) return '••••••';
+    return x;
+  });
+  const lines = [`cd ${shq(s.cwd)} && ${masked.map(shq).join(' ')}`];
+  if (s.attach) lines.push(`# 進入正在執行的終端：${s.attach}`);
+  return lines.join('\n');
+}
+
+function counts(sessions: SessionView[], attention: (id: string) => string | undefined): SessionCounts {
+  const c: SessionCounts = { active: sessions.length, busy: 0, idle: 0, stopped: 0, needsYou: 0 };
+  for (const s of sessions) {
+    c[s.status]++;
+    if (attention(s.id)) c.needsYou++;
+  }
+  return c;
+}
+
+function sinceParam(url: URL, def = '7d'): number {
+  const v = url.searchParams.get('since') || def;
+  const m = /^(\d{1,3})([hd])$/.exec(v);
+  if (!m) throw new ApiError(400, 'bad since');
+  return Date.now() - Number(m[1]) * (m[2] === 'h' ? 3600_000 : 86400_000);
+}
+
+export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
+  const b = d.backend;
+  const attention = (id: string) => b.attentionOf?.(id);
+  const usernameOf = (bot?: string) => b.bots?.().find((x) => x.name === (bot ?? x.name) && (bot ? true : x.primary))?.username;
+  const by = (c: { who: { role: string; userId?: number }; remote: string }) => (c.who.userId ? `tg:${c.who.userId}` : `owner@${c.remote}`);
+  const active = (id: string) => {
+    if (!b.isActiveSession(sid(id))) throw new ApiError(404, '找不到這個會話（可能已關閉）');
+    return b.listSessions().find((s) => s.id === id);
+  };
+
+  // ---------------------------------------------------------------- sessions v2
+  const sessionRoutes: RouteDef[] = [
+    {
+      method: 'GET',
+      path: '/board',
+      role: 'viewer',
+      handler: (c) => {
+        const admin = c.who.role !== 'viewer';
+        const list = b.listSessions().map((s) => {
+          const att = attention(s.id);
+          return {
+            ...s,
+            ...(admin ? {} : { attach: undefined, cwd: '' }),
+            locked: b.sessionMeta?.isLocked(s.id) ?? false,
+            attention: att,
+            column: kanbanColumn({ status: s.status, attention: att }),
+            link: telegramLink(s.target.chatId, s.target.threadId, usernameOf(s.target.bot)),
+          };
+        });
+        const closed = (b.listClosed?.() ?? []).slice(0, 30).map((s) => ({
+          ...s,
+          ...(admin ? {} : { cwd: '', lastPrompt: undefined }),
+          column: 'closed',
+          link: telegramLink(s.target.chatId, s.target.threadId, usernameOf(s.target.bot)),
+        }));
+        return { sessions: list, closed, bots: (b.bots?.() ?? []).map((x) => x.name), agents: Object.keys(d.cfg.agents) };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/batch-close',
+      body: true,
+      handler: async (c) => {
+        const ids: unknown = c.body.ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 100) throw new ApiError(400, '要給 1 到 100 個會話 id');
+        const results: { id: string; ok: boolean }[] = [];
+        for (const raw of ids) {
+          const id = sid(String(raw));
+          results.push({ id, ok: b.isActiveSession(id) ? await b.closeById(id) : false });
+        }
+        log(`dashboard: batch close ${results.filter((r) => r.ok).length}/${results.length} from ${c.remote}`);
+        audit('dashboard.batch_close', { count: results.length, by: by(c) });
+        return { results };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/cleanup',
+      body: true,
+      handler: async (c) => {
+        const hours = parseIdleHours(c.body.hours);
+        if (hours === null) throw new ApiError(400, 'hours 只能是 1 / 24 / 72 / 168 / 336 / 720 / 0');
+        const rows = b.listSessions().map((s) => ({ id: s.id, status: s.status, updatedAt: s.updatedAt, locked: b.sessionMeta?.isLocked(s.id), attention: attention(s.id) }));
+        const r = await cleanupIdle(rows, hours, (id) => b.closeById(id), { dryRun: c.body.dryRun === true });
+        if (c.body.dryRun !== true) {
+          log(`dashboard: clean idle >${hours}h closed ${r.closed}/${r.matched} from ${c.remote}`);
+          audit('dashboard.cleanup', { hours, matched: r.matched, closed: r.closed, by: by(c) });
+        }
+        return r;
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:id/lock',
+      body: true,
+      handler: (c) => {
+        const meta = need(b.sessionMeta, '鎖定');
+        active(c.params.id);
+        meta.setLocked(c.params.id, c.body.locked !== false, by(c));
+        audit('dashboard.lock', { session: c.params.id, locked: c.body.locked !== false, by: by(c) });
+        return { locked: meta.isLocked(c.params.id) };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:id/restart',
+      handler: async (c) => {
+        const fn = need(b.restartById, '重啟 CLI');
+        active(c.params.id);
+        const msg = await fn(c.params.id);
+        audit('dashboard.restart', { session: c.params.id, by: by(c) });
+        return { message: msg.replace(/<[^>]+>/g, '') };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/:id/repro',
+      handler: (c) => {
+        const s = need(active(c.params.id), '會話');
+        return { command: reproCommand(d.cfg, s) };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:id/send',
+      body: true,
+      maxBody: 16 * 1024,
+      handler: async (c) => {
+        const fn = need(b.sendToSession, '從後台傳訊息');
+        active(c.params.id);
+        const text = typeof c.body.text === 'string' ? c.body.text.trim() : '';
+        if (!text || text.length > 8000) throw new ApiError(400, '內容要是 1 到 8000 字');
+        const r = await fn(c.params.id, text, by(c));
+        log(`dashboard: message to ${c.params.id.slice(0, 8)} from ${c.remote}`);
+        audit('dashboard.send', { session: c.params.id, by: by(c), chars: text.length });
+        return r;
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:id/term-grant',
+      body: true,
+      handler: (c) => {
+        active(c.params.id);
+        if (!b.terminalOf(c.params.id)) throw new ApiError(409, '這個會話目前沒有運作中的 tmux 終端');
+        const scope: TermScope = c.body.scope === 'write' ? 'write' : 'read';
+        const link = d.termLink(c.params.id, scope);
+        if (scope === 'write') audit('dashboard.term_link', { session: c.params.id, remote: c.remote, by: by(c) });
+        const u = new URL(link.url);
+        return { path: u.pathname + u.hash, exp: link.exp, scope };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/:id/messages',
+      handler: async (c) => {
+        const s = need(b.listSessions().find((x) => x.id === sid(c.params.id)) ?? b.listClosed?.().find((x) => x.id === c.params.id) as SessionView | undefined, '會話');
+        const search = need(b.historySearch, '訊息紀錄');
+        const limit = Math.min(100, Math.max(1, Number(c.url.searchParams.get('limit')) || 30));
+        const events = await search({ chatId: s.target.chatId, bot: s.target.bot, limit: limit * 3 });
+        const mine = events.filter((e) => (s.target.threadId ? (e.threadId ?? 0) === s.target.threadId : true)).slice(-limit);
+        return { messages: mine.map((e) => ({ ts: e.ts, direction: e.direction, from: e.sender?.name ?? e.sender?.username, text: e.text.slice(0, 4000), messageId: e.messageId })) };
+      },
+    },
+  ];
+  reg.register('/api/sessions', sessionRoutes);
+
+  // ---------------------------------------------------------------- settings (config writer)
+  reg.register('/api/settings', [
+    {
+      method: 'GET',
+      path: '',
+      handler: () => {
+        const { raw, rev } = readRawConfig();
+        return { rev, ...configSchema(raw), values: configValues(raw), agents: Object.keys(d.cfg.agents) };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/patch',
+      body: true,
+      handler: (c) => {
+        try {
+          const r = applyConfigPatch({ ops: c.body.ops, rev: typeof c.body.rev === 'string' ? c.body.rev : undefined }, { live: d.cfg as any, by: by(c) });
+          log(`dashboard: config patch ${r.changed.join(', ') || '(no change)'} from ${c.remote}`);
+          return r;
+        } catch (e) {
+          if (e instanceof ConfigValidationError) throw new ApiError(e.status, e.message, e.field ? { field: e.field } : undefined);
+          throw e;
+        }
+      },
+    },
+  ]);
+
+  // ---------------------------------------------------------------- bots
+  const api = (name: string): BotApi => {
+    const a = b.botApi?.(botOf(name));
+    if (!a) throw new ApiError(409, `bot「${name}」沒有連上 Telegram（console 模式或啟動失敗）`);
+    return a;
+  };
+  reg.register('/api/bots', [
+    {
+      method: 'GET',
+      path: '',
+      role: 'viewer',
+      handler: (c) => ({ bots: (b.bots?.() ?? []).map((x) => (c.who.role === 'viewer' ? { name: x.name, username: x.username, online: x.online, primary: x.primary } : x)), canAdd: !!b.addBot && c.who.role === 'owner' }),
+    },
+    {
+      method: 'POST',
+      path: '',
+      role: 'owner',
+      body: true,
+      handler: async (c) => {
+        const fn = need(b.addBot, '新增 bot');
+        const name = String(c.body.name ?? '').trim().toLowerCase();
+        const token = String(c.body.token ?? '').trim();
+        const agent = c.body.agent ? String(c.body.agent) : undefined;
+        if (!BOT.test(name)) throw new ApiError(400, 'bot 名稱：1–32 個小寫英數、_ 或 -，開頭是英數');
+        if (agent && !d.cfg.agents[agent]) throw new ApiError(400, `沒有這個 agent：${agent}`);
+        try {
+          const r = await fn(name, token, agent);
+          log(`dashboard: added bot ${r.name} from ${c.remote}`);
+          return { ...r, restartRequired: true };
+        } catch (e: any) {
+          throw new ApiError(400, String(e?.message || e));
+        }
+      },
+    },
+    {
+      method: 'GET',
+      path: '/:name/profile',
+      handler: async (c) => {
+        const a = api(c.params.name);
+        const [n, desc, short] = await Promise.all([a.getMyName(), a.getMyDescription(), a.getMyShortDescription()]);
+        return { name: n?.name ?? '', description: desc?.description ?? '', shortDescription: short?.short_description ?? '' };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:name/profile',
+      body: true,
+      handler: async (c) => {
+        const a = api(c.params.name);
+        const done: string[] = [];
+        const str = (k: string, max: number) => {
+          const v = c.body[k];
+          if (v === undefined) return undefined;
+          if (typeof v !== 'string' || v.length > max) throw new ApiError(400, `${k} 最多 ${max} 字`);
+          return v;
+        };
+        const name = str('name', 64);
+        const description = str('description', 512);
+        const shortDescription = str('shortDescription', 120);
+        if (name !== undefined) await a.setMyName({ name }).then(() => done.push('name'));
+        if (description !== undefined) await a.setMyDescription({ description }).then(() => done.push('description'));
+        if (shortDescription !== undefined) await a.setMyShortDescription({ short_description: shortDescription }).then(() => done.push('shortDescription'));
+        audit('dashboard.bot_profile', { bot: c.params.name, fields: done.join(','), by: by(c) });
+        return { updated: done };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:name/photo',
+      body: true,
+      maxBody: 3 * 1024 * 1024,
+      handler: async (c) => {
+        const a = api(c.params.name);
+        if (!a.setMyProfilePhoto) throw new ApiError(501, '這版 Bot API 程式庫不支援 setMyProfilePhoto，請用 @BotFather 設定頭像');
+        const b64 = String(c.body.jpegBase64 ?? '');
+        const buf = Buffer.from(b64, 'base64');
+        if (buf.length < 100 || buf[0] !== 0xff || buf[1] !== 0xd8) throw new ApiError(400, '頭像要是 JPEG 圖片');
+        const { InputFile } = await import('grammy');
+        await a.setMyProfilePhoto({ type: 'static', photo: new InputFile(buf, 'avatar.jpg') });
+        audit('dashboard.bot_photo', { bot: c.params.name, by: by(c) });
+        return { ok: true };
+      },
+    },
+  ]);
+
+  // ---------------------------------------------------------------- chats (群組)
+  const chatInfoCache = new Map<string, { at: number; v: any }>();
+  const chatInfo = async (bot: string, chatId: number): Promise<any> => {
+    const k = `${bot}/${chatId}`;
+    const hit = chatInfoCache.get(k);
+    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.v;
+    const a = b.botApi?.(bot);
+    let v: any = { reachable: undefined };
+    if (a) {
+      try {
+        const chat = await a.getChat(chatId);
+        v = { reachable: true, title: chat.title ?? [chat.first_name, chat.last_name].filter(Boolean).join(' '), type: chat.type, isForum: !!chat.is_forum, username: chat.username };
+      } catch (e: any) {
+        v = { reachable: false, error: String(e?.description || e?.message || e).slice(0, 200) };
+      }
+    }
+    chatInfoCache.set(k, { at: Date.now(), v });
+    return v;
+  };
+  reg.register('/api/chats', [
+    {
+      method: 'GET',
+      path: '',
+      handler: async () => {
+        const refs = await need(b.chats, '聊天清單')();
+        const sessions = b.listSessions();
+        const rows = await Promise.all(
+          refs.slice(0, 300).map(async (r) => ({
+            ...r,
+            ...(await chatInfo(r.bot, r.chatId)),
+            activeSessions: sessions.filter((s) => s.target.chatId === r.chatId && (s.target.bot ?? '') === (r.bot ?? '')).length,
+            link: telegramLink(r.chatId, undefined, usernameOf(r.bot)),
+          })),
+        );
+        return { chats: rows, settings: chatSettingProviders.map(({ get: _g, set: _s, ...p }) => p) };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/:bot/:chatId',
+      handler: async (c) => {
+        const bot = botOf(c.params.bot);
+        const chatId = chatIdOf(c.params.chatId);
+        const info = await chatInfo(bot, chatId);
+        const a = b.botApi?.(bot);
+        let admins: { id: number; name: string; status: string; isBot: boolean }[] | undefined;
+        let botStatus: string | undefined;
+        if (a && chatId < 0 && info.reachable) {
+          try {
+            const list = await a.getChatAdministrators(chatId);
+            admins = list.map((m: any) => ({ id: m.user.id, name: [m.user.first_name, m.user.last_name].filter(Boolean).join(' ') || m.user.username, status: m.status, isBot: !!m.user.is_bot }));
+            const me = b.bots?.().find((x) => x.name === bot)?.id;
+            botStatus = admins!.find((x) => x.id === me)?.status ?? 'member';
+          } catch {
+            admins = undefined;
+          }
+        }
+        const kind = chatId > 0 ? 'private' : 'group';
+        const settings = chatSettingProviders
+          .filter((p) => !p.chats || p.chats === 'any' || p.chats === kind)
+          .map(({ get, set: _s, ...p }) => ({ ...p, value: get(bot, chatId) }));
+        return { bot, chatId, ...info, admins, botStatus, settings, link: telegramLink(chatId, undefined, usernameOf(bot)) };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:bot/:chatId/settings',
+      body: true,
+      handler: async (c) => {
+        const bot = botOf(c.params.bot);
+        const chatId = chatIdOf(c.params.chatId);
+        const changed: string[] = [];
+        for (const [k, v] of Object.entries(c.body)) {
+          const p = chatSettingProviders.find((x) => x.key === k);
+          if (!p) throw new ApiError(400, `不認得的設定 ${k}`, { field: k });
+          if (v !== null && v !== undefined) {
+            const ok = p.type === 'bool' ? typeof v === 'boolean' : p.type === 'enum' ? typeof v === 'string' && !!p.values?.includes(v) : p.type === 'int' ? Number.isInteger(v) : typeof v === 'string' && v.length <= 1024;
+            if (!ok) throw new ApiError(400, `${p.label}：值不合法`, { field: k });
+          }
+          try {
+            await p.set(bot, chatId, v === null ? undefined : v, by(c));
+          } catch (e: any) {
+            throw new ApiError(400, `${p.label}：${e?.message || e}`, { field: k });
+          }
+          changed.push(k);
+        }
+        audit('dashboard.chat_settings', { bot, chatId, keys: changed.join(','), by: by(c) });
+        return { changed };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/:bot/:chatId/messages',
+      handler: async (c) => {
+        const fn = need(b.botMessages, '訊息紀錄');
+        const list = await fn(botOf(c.params.bot), chatIdOf(c.params.chatId), 200);
+        const cutoff = Date.now() - 48 * 3600_000;
+        return { messages: list.map((m) => ({ ...m, text: m.text.slice(0, 300), recallable: m.ts > cutoff })) };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:bot/:chatId/recall',
+      body: true,
+      handler: async (c) => {
+        const bot = botOf(c.params.bot);
+        const chatId = chatIdOf(c.params.chatId);
+        const ids: unknown = c.body.messageIds;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 50) throw new ApiError(400, '一次撤回 1 到 50 則');
+        // Only the bot's own messages from its history are offered; re-check here.
+        const own = new Set((await need(b.botMessages, '訊息紀錄')(bot, chatId, 500)).map((m) => m.messageId));
+        const a = api(bot);
+        const results: { messageId: number; ok: boolean; error?: string }[] = [];
+        for (const raw of ids) {
+          const id = Number(raw);
+          if (!Number.isSafeInteger(id) || !own.has(id)) {
+            results.push({ messageId: id, ok: false, error: '不是這個 bot 發的訊息' });
+            continue;
+          }
+          try {
+            await a.deleteMessage(chatId, id);
+            results.push({ messageId: id, ok: true });
+          } catch (e: any) {
+            results.push({ messageId: id, ok: false, error: String(e?.description || e?.message || e).slice(0, 200) });
+          }
+        }
+        audit('dashboard.recall', { bot, chatId, ok: results.filter((r) => r.ok).length, total: results.length, by: by(c) });
+        return { results };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:bot/:chatId/leave',
+      handler: async (c) => {
+        const bot = botOf(c.params.bot);
+        const chatId = chatIdOf(c.params.chatId);
+        if (chatId > 0) throw new ApiError(400, '私聊不能退出');
+        await api(bot).leaveChat(chatId);
+        chatInfoCache.delete(`${bot}/${chatId}`);
+        log(`dashboard: bot ${bot} left chat ${chatId} (by ${by(c)})`);
+        audit('dashboard.leave_chat', { bot, chatId, by: by(c) });
+        return { ok: true };
+      },
+    },
+  ]);
+
+  // ---------------------------------------------------------------- monitor / overview / insights
+  reg.register('/api/monitor', [
+    {
+      method: 'GET',
+      path: '',
+      role: 'viewer',
+      handler: async () => snapshot(counts(b.listSessions(), attention), (d.cfg as any).monitor as MonitorConfig | undefined),
+    },
+  ]);
+
+  reg.register('/api/overview', [
+    {
+      method: 'GET',
+      path: '',
+      role: 'viewer',
+      handler: (c) => {
+        const sessions = b.listSessions();
+        const admin = c.who.role !== 'viewer';
+        const view = (s: SessionView) => ({ id: s.id, title: s.title, agent: s.agent, target: s.target, status: s.status, updatedAt: s.updatedAt, attention: attention(s.id), link: telegramLink(s.target.chatId, s.target.threadId, usernameOf(s.target.bot)) });
+        const dayStart = new Date();
+        dayStart.setHours(0, 0, 0, 0);
+        let usage: unknown;
+        try {
+          usage = b.usageSummary?.({ since: dayStart.getTime(), by: 'agent' }).total;
+        } catch {
+          usage = undefined;
+        }
+        const sched = b.schedules?.list() ?? [];
+        const next = sched.filter((x: any) => x.enabled && x.state === 'active' && x.nextRun).sort((x: any, y: any) => x.nextRun - y.nextRun)[0] as any;
+        return {
+          bots: (b.bots?.() ?? []).map((x) => ({ name: x.name, username: x.username, online: x.online })),
+          counts: counts(sessions, attention),
+          needsYou: sessions.filter((s) => attention(s.id)).map(view),
+          running: sessions.filter((s) => s.status === 'busy').map(view),
+          usageToday: usage,
+          budgets: admin ? (d.cfg as any).budgets : undefined,
+          schedules: { enabled: sched.filter((x: any) => x.enabled && x.state === 'active').length, nextRun: next?.nextRun, nextName: admin ? next?.name ?? next?.id : undefined },
+        };
+      },
+    },
+  ]);
+
+  reg.register('/api/insights', [
+    {
+      method: 'GET',
+      path: '',
+      handler: (c) => {
+        const ledger = need(b.insights, '數據洞察');
+        const events = ledger.read(sinceParam(c.url, '7d'));
+        const agent = c.url.searchParams.get('agent');
+        return { ...summarizeInsights(agent ? events.filter((e) => e.agent === agent) : events), since: sinceParam(c.url, '7d') };
+      },
+    },
+  ]);
+
+  // ---------------------------------------------------------------- host terminal (owner only)
+  reg.register('/api/host-terminals', [
+    {
+      method: 'GET',
+      path: '',
+      role: 'owner',
+      handler: async () => ({ terminals: (await need(b.hostTerminals, '主機終端').list()).map((t) => ({ ...t, path: d.hostLink(t.name) })) }),
+    },
+    {
+      method: 'POST',
+      path: '',
+      role: 'owner',
+      handler: async (c) => {
+        try {
+          const t = await need(b.hostTerminals, '主機終端').create();
+          log(`dashboard: host terminal ${t.name} opened from ${c.remote}`);
+          audit('dashboard.host_terminal', { name: t.name, action: 'create', remote: c.remote });
+          return { ...t, path: d.hostLink(t.name) };
+        } catch (e: any) {
+          if (e instanceof ApiError) throw e;
+          throw new ApiError(409, String(e?.message || e));
+        }
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:name/kill',
+      role: 'owner',
+      handler: async (c) => {
+        const ok = await need(b.hostTerminals, '主機終端').kill(c.params.name);
+        if (!ok) throw new ApiError(404, '找不到這個終端');
+        audit('dashboard.host_terminal', { name: c.params.name, action: 'kill', remote: c.remote });
+        return { ok };
+      },
+    },
+  ]);
+}

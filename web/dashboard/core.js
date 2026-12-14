@@ -1,0 +1,188 @@
+// Shared helpers for the dashboard shell (app.js) and the per-tab modules (tabs/*.js).
+// Plain ES modules, no framework, no CDN; CSP allows only same-origin scripts.
+
+export const state = {
+  csrf: '',
+  role: '',
+  userId: 0,
+  bot: '',
+  apis: new Set(),
+  /** Mini App inside Telegram Web (cross-site iframe, no cookies): session sent as a header. */
+  session: sessionStorage.getItem('tgmux-session') || '',
+  onUnauthorized: () => {},
+};
+
+export const $ = (id) => document.getElementById(id);
+
+export async function api(path, opts = {}) {
+  const method = opts.method || 'GET';
+  const headers = {};
+  if (method === 'POST') headers['X-Tgmux-Csrf'] = state.csrf;
+  if (state.session) headers['X-Tgmux-Session'] = state.session;
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(path, { method, credentials: 'same-origin', headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    state.onUnauthorized();
+    throw new ApiErr('unauthorized', 401, body);
+  }
+  if (!res.ok) throw new ApiErr(body.error || `HTTP ${res.status}`, res.status, body);
+  return body;
+}
+
+export class ApiErr extends Error {
+  constructor(msg, status, body) {
+    super(msg);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k === 'style') e.style.cssText = v; // CSSOM: allowed under style-src 'self'
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'checked' || k === 'disabled' || k === 'value' || k === 'selected') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) e.append(c);
+  return e;
+}
+
+export const can = {
+  admin: () => state.role === 'admin' || state.role === 'owner',
+  owner: () => state.role === 'owner',
+};
+
+/** Optional API present (registered by the daemon or another package)? */
+export const has = (prefix) => state.apis.has(prefix);
+
+const pad = (n) => String(n).padStart(2, '0');
+
+export function fmtTime(ms) {
+  if (!ms) return '—';
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function fmtAgo(ms) {
+  if (!ms) return '—';
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return `${s} 秒前`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分鐘前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小時前`;
+  return `${Math.floor(s / 86400)} 天前`;
+}
+
+export function fmtDur(ms) {
+  if (ms == null) return '';
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} 秒`;
+  if (ms < 3600000) return `${Math.floor(ms / 60000)} 分 ${Math.round((ms % 60000) / 1000)} 秒`;
+  return `${Math.floor(ms / 3600000)} 小時 ${Math.round((ms % 3600000) / 60000)} 分`;
+}
+
+export function fmtBytes(n) {
+  if (n == null) return '—';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n.toFixed(n < 10 && i ? 1 : 0)} ${u[i]}`;
+}
+
+export function fmtTok(n) {
+  if (n == null) return '—';
+  if (n < 1000) return String(Math.round(n));
+  if (n < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}k`;
+  return `${(n / 1e6).toFixed(n < 1e7 ? 2 : 1)}M`;
+}
+
+export function where(t) {
+  if (!t) return '';
+  return (t.bot ? `${t.bot} · ` : '') + (t.threadId ? `${t.chatId} / ${t.threadId}` : String(t.chatId));
+}
+
+export const STATUS = { busy: '執行中', idle: '閒置', stopped: '未啟動' };
+
+export function statusDot(status, label) {
+  return el('span', { class: `status ${status}`, text: label || STATUS[status] || status });
+}
+
+let toastTimer = 0;
+/** One-line notice at the bottom of the page. kind: '' | 'error'. */
+export function toast(msg, kind = '') {
+  const t = $('toast');
+  if (!t) return;
+  t.textContent = msg || '';
+  t.className = `toast ${kind}`;
+  t.hidden = !msg;
+  clearTimeout(toastTimer);
+  if (msg) toastTimer = setTimeout(() => (t.hidden = true), kind === 'error' ? 8000 : 3500);
+}
+
+export function showError(msg) {
+  toast(msg, 'error');
+}
+
+/** Standard page header: title, meta text, extra controls. */
+export function head(title, ...extras) {
+  const meta = el('span', { class: 'muted meta' });
+  const h = el('div', { class: 'head' }, el('h1', { text: title }), meta, ...extras);
+  h.meta = meta;
+  return h;
+}
+
+/** Table with a header row; returns { wrap, tbody }. */
+export function table(headers) {
+  const tbody = el('tbody');
+  const wrap = el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ...headers.map((h) => el('th', { text: h })))), tbody));
+  return { wrap, tbody };
+}
+
+/** Placeholder for an optional API that is not there (another package has not landed, or disabled). */
+export function unavailable(what, apiPath) {
+  return el('div', { class: 'empty' },
+    el('p', { text: `${what}目前不可用。` }),
+    el('p', { class: 'muted small' }, '這個頁面使用 ', el('code', { text: apiPath }), '，daemon 還沒有提供（功能未啟用，或對應的後端尚未安裝）。介面格式見 docs/dashboard-api.md。'),
+  );
+}
+
+export function button(text, onclick, cls = 'link', attrs = {}) {
+  return el('button', { class: cls, text, onclick, ...attrs });
+}
+
+/** Run an action with error reporting; returns its result or undefined. */
+export async function act(fn, okMsg) {
+  try {
+    const r = await fn();
+    if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg);
+    return r;
+  } catch (e) {
+    if (e.message !== 'unauthorized') showError(`操作失敗：${e.message}`);
+    return undefined;
+  }
+}
+
+/** A labelled form field. */
+export function field(label, input, help) {
+  return el('label', { class: 'field' }, el('span', { class: 'lbl', text: label }), input, help ? el('span', { class: 'muted small', text: help }) : null);
+}
+
+export function copyText(text) {
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).then(() => toast('已複製'), () => window.prompt('複製：', text));
+  window.prompt('複製：', text);
+}
+
+export function telegramLink(t, botUsername) {
+  const s = String(t.chatId);
+  if (s.startsWith('-100')) return `https://t.me/c/${s.slice(4)}${t.threadId ? `/${t.threadId}` : ''}`;
+  if (t.chatId > 0 && botUsername) return `https://t.me/${botUsername}`;
+  return '';
+}
