@@ -191,7 +191,7 @@ async function waitReady(offset: number, childPid: number | undefined, timeoutMs
   while (Date.now() < until) {
     await sleep(300);
     const out = readFrom(offset);
-    if (/telegram: polling|console mode/.test(out)) return 'ready';
+    if (/telegram: polling|telegram: standby|console mode/.test(out)) return 'ready';
     if (childPid !== undefined && !isAlive(childPid)) return 'died';
     if (childPid === undefined && !daemonPid() && (systemdState() === 'failed' || /Error|error:|no bot token/.test(out))) return 'died';
   }

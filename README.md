@@ -32,7 +32,12 @@ Use Claude Code from Telegram. One private chat or one forum topic maps to one C
 - Scheduled tasks: `/schedule` and `tgmux schedule` (cron, `every 2h`, `30m`, `每天9:00` ("every day 9:00"), `--until-done` follow-ups); work calendar, Bash preconditions, a new topic per run, per-task agent / model, consecutive-failure notifications, run history; message triggers (a message in a group or from another bot fires a task); the dashboard can add, edit and preview
 - `/g`: one dedicated space per task (a new topic, or optionally a real group created with your own account), the whole space being one session; `--start` begins work right away, `--agents` brings in other bots, `--dir` / `--branch` bind a directory and git worktree, automatic titles; `/t`, `/tw`, and `/reply-mode` in private chats
 - One daemon runs several bots that divide the work in the same group; `tgmux bots` and `tgmux handoff` let bots hand off to each other; group context sharing (a bot that gets called first catches up on group messages it missed; each group can toggle it with `/context-sharing`), `/introduce` for self-introduction; with a hub connected, `tgmux bots` also lists bots on other machines
-- Workflow: multi-step flow graphs (parallel, conditional branches, loops, manual approval buttons, per-node bot / agent / model / directory, a new topic per node, outputs passed downstream, a progress board, resume after restart), `/workflow run <name>`, `/workflow new <goal>` (the agent drafts it, you confirm with buttons), a workflow library and a dashboard flow chart
+- Workflows v2: multi-step flow graphs (parallel, conditional branches, loops, manual approval buttons, per-node bot / agent / model / directory, a new topic per node, outputs passed downstream, a progress board, resume after restart), `/workflow run <name>`, `/workflow new <goal>` (the agent drafts it, you confirm with buttons), a workflow library and a dashboard flow chart
+- Plugins: installable packages (`tgmux plugin install`) that add slash commands, skills, MCP servers and a supervised host service, enabled per bot; see [docs/plugins-api.md](docs/plugins-api.md)
+- Model proxy: an optional local proxy in front of the model APIs (Anthropic / OpenAI protocols) with per-session tokens, upstream fallback, keys in the encrypted secret store and a dashboard page; agents opt in with `agents.<id>.options.modelProxy`
+- Decision board: an agent asks for a human decision with `tgmux decide ask`; the card with option buttons goes to a steward chat, the answer flows back into the session, and the dashboard "Decisions" page lists them
+- Languages: English and Traditional Chinese for chat replies, menus, CLI and dashboard; `/lang` per chat (see "Language")
+- Several machines: a central hub shares message history and the bot roster; tokens and client certificates rotate without restarts, optional mutual TLS, rate limits shared across hub processes, and primary / standby daemons (see "Central hub")
 - Full-text search over message history (`tgmux history --query`, hub `/v1/search`; even two-character Chinese terms are found); reply to (quote) a message and then address the bot, and the bot sees the quoted content and attachments
 
 ## Installation
@@ -867,12 +872,71 @@ tgmux hub token revoke <id>
 - The daemon always keeps a local record; before pushing it writes to a local spool, retries with backoff when the hub is unreachable, and resumes pushing after a restart, so no data is lost. When the hub cannot be read, it reads locally instead.
 - API: `POST /v1/events` (batched, idempotent by message key), `GET /v1/history`, `GET /v1/search`, `GET /healthz`. Authentication uses `Authorization: Bearer <token>`, and the hub stores only the SHA-256 of the token. Each token can be restricted by bot, chat, and read/write permission.
 - The API also has `GET /v1/search?q=…` (full-text search, same rules as above) or `?reply_to=<message number>`, and `GET /v1/history` also accepts `reply_to`; the `replyTo` field in records is stored as is. `GET|POST /v1/bots` is the cross-machine bot roster (see "Multi-bot collaboration").
-- **TLS**: `tgmux hub serve --tls-cert cert.pem --tls-key key.pem` serves HTTPS directly (the PEM files are read at startup, so replacing the certificate requires a restart). You can also still put a TLS reverse proxy (Caddy, nginx) in front, or go through an SSH tunnel / WireGuard; do not expose the plaintext port directly to the network.
+- **TLS**: `tgmux hub serve --tls-cert cert.pem --tls-key key.pem` serves HTTPS directly (the PEM files are re-read when they change, so renewing a certificate needs no restart). You can also still put a TLS reverse proxy (Caddy, nginx) in front, or go through an SSH tunnel / WireGuard; do not expose the plaintext port directly to the network.
 - **Rate limiting**: each token may make at most `--rate` requests per minute (default 600, `0` turns it off; `--rate-burst` is how many can be made back to back), with a search counting as 5; a source IP with failed authentication gets at most 30 attempts per minute. When exceeded, it returns `429` with a `Retry-After` header, the daemon waits accordingly when pushing, and the event is recorded in the hub's audit log (`hub.rate_limited`).
+- **Several hub processes**: by default the rate-limit buckets, node last-seen, primary/standby leases and the bot roster live in small locked files under the data directory (`state/`, `bots.json`), so several `tgmux hub serve` processes on the same `--data` (for example behind one load balancer) share one per-token budget. Across machines this needs a shared file system with atomic `O_EXCL` create and rename (NFSv3+); otherwise run one hub. `--memory-state` keeps that state per process.
+
+### Credential hot reload
+
+A running hub re-reads `tokens.json`, the certificate files and the revocation list within 2 seconds of a change, and `kill -HUP <hub pid>` forces it. `tgmux hub token revoke` and `tgmux hub cert revoke` therefore take effect at once. On the daemon side the token in `hub.tokenFile` and the client certificate in `hub.tls` are read again when they change, so rotating a node credential is: create the new one, replace the file on the node, revoke the old one. No restarts.
+
+### Mutual TLS (optional)
+
+```bash
+# hub machine (needs openssl)
+tgmux hub cert init --san hub.example.com --san 10.0.0.5   # private CA + hub server certificate in <data>/pki
+tgmux hub serve --mtls --host 0.0.0.0                      # HTTPS; clients must present a certificate from that CA
+tgmux hub cert issue laptop --out ./laptop-cert            # laptop.key, laptop.crt, ca.crt for that node
+tgmux hub cert list
+tgmux hub cert revoke laptop                               # or a serial number
+tgmux hub cert renew-server --san hub.example.com          # new server certificate, picked up live
+```
+
+```jsonc
+// config.json on the node
+"hub": { "url": "https://hub.example.com:8787", "tokenFile": "~/.tgmux/hub.token",
+         "tls": { "ca": "~/.tgmux/hub/ca.crt", "cert": "~/.tgmux/hub/laptop.crt", "key": "~/.tgmux/hub/laptop.key" } }
+```
+
+The bearer token is still required: the certificate proves the machine, the token decides what it may read and write. The CA key stays in `<data>/pki` (mode 600); client keys are written only to `--out`. Revocation is a serial list in `<data>/pki/index.json` that the hub checks on every request (no CRL to distribute: the hub is the only party that checks these certificates). `hub.tls.ca` alone (no `cert`/`key`) is also useful: plain TLS with a private CA.
+
+Without openssl, make the files by hand and start with `--tls-cert server.crt --tls-key server.key --tls-ca ca.crt`:
+
+```bash
+openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.crt -days 3650 -subj "/CN=tgmux hub CA"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout server.key -out server.csr -subj "/CN=hub"
+printf "subjectAltName=DNS:hub.example.com\nextendedKeyUsage=serverAuth\n" > server.ext
+openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -extfile server.ext -out server.crt
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout laptop.key -out laptop.csr -subj "/CN=laptop"
+printf "extendedKeyUsage=clientAuth\n" > client.ext
+openssl x509 -req -in laptop.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile client.ext -out laptop.crt
+```
+
+Any other tool that makes a CA and certificates with those key usages works too (for example step-ca or cfssl). To revoke a hand-made certificate, add `{ "serial": "<hex>", "name": "laptop", "kind": "client", "notAfter": "…", "issuedAt": "…", "revokedAt": "<now>" }` to `certs` in `<data>/pki/index.json` (or pass `--tls-ca` and keep your own list there).
+
+### Primary / standby daemons
+
+Run the same bots on two machines; only the one that holds the hub lease polls Telegram:
+
+```jsonc
+"hub": { "url": "…", "primary": { "enabled": true, "ttlSeconds": 30 } }
+```
+
+- At start the daemon asks the hub for the lease of its first bot (`POST /v1/lease`). Held: it starts normally and renews every `ttlSeconds / 3`. Taken: it logs `telegram: standby` and checks again on the same interval, taking over once the lease expires.
+- A primary that cannot renew (the hub is unreachable for most of a lease, or someone else holds it) stops and exits with code 75; the service manager restarts it and it comes back as a standby. A clean stop releases the lease, so the standby takes over at once.
+- The lease holder is `hub.primary.holder`, else `hub.machineName`, else the host name, so a quick restart keeps the lease.
+- The hub token needs write scope for that bot.
+- What does not move: sessions, tmux panes and `state.json` stay on each machine, so a standby that takes over starts with no running sessions (history is on the hub). This is the part of botmux's `BOTMUX_COORDINATION_MODE=primary` that fits Telegram: botmux also moves sessions, schedules and dashboard logins between replicas through an external coordination store, which tgmux does not have.
+
+### Hub status
+
+`GET /v1/status` lists nodes (one per token), last seen, rate-limit use, client certificates, certificate expiry and leases; tokens made with `tgmux hub token create --admin` see every node, other tokens only their own. `tgmux hub status` prints the same from the data directory, and the daemon dashboard has a "Hub" page (`/api/hub`).
 
 ## Development
 
 ```bash
 npm run build && npm test
 ```
+
+The QA end-to-end suite (`test/e2e-*.test.ts`, `test/ext-e2e.test.ts`) starts the real daemon in a child process against a fake Telegram Bot API, a fake Claude TUI and an isolated tmux server, and checks what a user would see in the chat (messages, edits, buttons). The harness is `test/fixtures/e2e.ts`. It runs as part of `npm test`.
 
