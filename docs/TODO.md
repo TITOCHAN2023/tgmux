@@ -33,10 +33,14 @@
 - 🚧 Dashboard 登入：token 和 cookie、輪換，對齊 botmux 的 dashboard current/rotate
 
 ## 安全與上下文（subagent C）
-- 🚧 機敏資料加密存放（bot token 等），對齊 botmux 的做法
-- 🚧 訊息紀錄（Bot API 讀不到歷史，所以自己存）＋ `tgmux history`
-- 🚧 中心化 hub 服務：多台機器共用上下文（HTTP、bearer token、TLS 由反向代理處理）
-- 🚧 稽核日誌
+- ✅ 機敏資料加密存放：AES-256-GCM、0600 金鑰檔或 `TGMUX_MASTER_KEY`、拒絕不安全權限和 symlink、舊 token 自動遷移（`tgmux secret`）
+- ✅ 訊息紀錄（JSONL，依聊天室／話題）＋ `tgmux history`（session／topic／chat 範圍、時間與關鍵字篩選、保存期限）
+- ✅ 中心化 hub：`tgmux hub serve`、token 雜湊存放與 bot／chat 範圍、冪等寫入、本機 spool 重試
+- ✅ 稽核日誌（`~/.tgmux/audit/`），onboarding 和 dashboard 可直接呼叫 `audit()`
+- ⬜ 主金鑰輪換（re-key）、系統 keychain 後端（macOS Keychain、libsecret）
+- ⬜ 歷史改用 SQLite（介面已抽出 `HistoryBackend`）、全文索引
+- ⬜ 每回合輪換的 IPC 憑證（botmux 的 per-turn credentials）；目前是每會話固定 secret
+- ⬜ hub 速率限制、hub 端 TLS 直接支援、引用訊息（reply_to）存進紀錄
 
 ## 之後
 - ⬜ 定時任務（`/schedule`、`tgmux schedule`）

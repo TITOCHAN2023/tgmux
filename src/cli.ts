@@ -3,12 +3,17 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ensureHome, loadConfig, loadToken, paths, writeDefaultConfig } from './config.js';
+import os from 'node:os';
+import { ensureHome, loadConfig, loadToken, paths, secrets, writeDefaultConfig } from './config.js';
 import { ConsoleTransport, readConsoleLines } from './console.js';
 import { callIpc, serveIpc } from './ipc.js';
 import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
-import { Store } from './store.js';
+import { createHistory } from './history/index.js';
+import { inboundEvent, RecordingTransport } from './history/recorder.js';
+import { handleHistoryIpc } from './history/cli.js';
+import { historyCmd, hubCmd, secretCmd } from './security-cli.js';
+import { keyOf, Store } from './store.js';
 import { runTelegram } from './tg.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -22,6 +27,10 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux list                 list active sessions
   tgmux attach <id-prefix>   attach to a tmux-mode session
   tgmux send [--file F]... [text]   (inside a session) push a message/file to the chat; text may come from stdin
+  tgmux history [--scope session|topic|chat] [--limit N] [--since T] [--until T] [--query Q] [--json]
+                             (inside a session) read earlier messages of this chat/topic
+  tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
+  tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -35,6 +44,13 @@ async function main(argv: string[]): Promise<number> {
       return send(rest);
     case 'hook':
       return hook(rest[0]);
+    case 'history':
+      return historyCmd(rest);
+    case 'hub':
+      return hubCmd(rest);
+    case 'secret':
+    case 'secrets':
+      return secretCmd(rest);
     case 'list':
     case 'status':
       return list();
@@ -75,11 +91,22 @@ async function start(consoleMode: boolean): Promise<number> {
   let manager!: Manager;
   let stop: () => Promise<void>;
 
+  // Message history: local JSONL, optionally pushed to a central hub.
+  const token = consoleMode ? undefined : loadToken();
+  const bot = token ? token.split(':')[0] : 'console';
+  const history = createHistory({ home: paths.home, cfg: cfg.history, hub: cfg.hub, getSecret: (n) => secrets().get(n) });
+  const sessionFor = (t: { chatId: number; threadId?: number }) => store.activeFor(keyOf(t))?.id;
+  let recorder: RecordingTransport | undefined;
+  const wrap = (tx: import('./transport.js').Transport) =>
+    history ? (recorder = new RecordingTransport(tx, { bot, sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: os.hostname() })) : tx;
+  const recordInbound = (m: Omit<Parameters<typeof inboundEvent>[0], 'bot'>) => history?.record(inboundEvent({ ...m, bot, sessionId: sessionFor(m.target), unstableIds: consoleMode, host: os.hostname() }));
+
   if (consoleMode) {
-    const tx = new ConsoleTransport();
+    const tx = wrap(new ConsoleTransport());
     manager = new Manager(cfg, store, tx, BIN_DIR);
     const target = { chatId: 0 };
     readConsoleLines(async (line) => {
+      if (!line.startsWith('/btn')) queueMicrotask(() => recordInbound({ target, text: line, from: { first_name: 'console' } }));
       const m = line.match(/^\/([a-z_]+)\s*(.*)$/i);
       try {
         if (m && m[1] === 'btn') {
@@ -100,11 +127,15 @@ async function start(consoleMode: boolean): Promise<number> {
     stop = () => manager.shutdown();
     log('console mode: type a message and press Enter');
   } else {
-    const token = loadToken();
-    stop = await runTelegram(cfg, token, (tx) => (manager = new Manager(cfg, store, tx, BIN_DIR)));
+    stop = await runTelegram(cfg, token!, (tx) => (manager = new Manager(cfg, store, tx, BIN_DIR)), {
+      wrapTransport: wrap,
+      onInbound: recordInbound,
+    });
   }
 
-  const ipc = serveIpc(paths.sock, (req) => manager.onIpc(req));
+  const ipc = serveIpc(paths.sock, (req) =>
+    req.op === 'history' ? handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot }) : manager.onIpc(req),
+  );
   log(`ipc listening on ${paths.sock}`);
 
   let exiting = false;
@@ -114,6 +145,8 @@ async function start(consoleMode: boolean): Promise<number> {
     log(`${sig}: shutting down`);
     ipc.close();
     await stop().catch((e) => warn('shutdown', e?.message));
+    recorder?.flush();
+    await history?.close().catch((e) => warn('history close', e?.message));
     try {
       if (Number(fs.readFileSync(paths.pid, 'utf8')) === process.pid) fs.unlinkSync(paths.pid);
     } catch {}

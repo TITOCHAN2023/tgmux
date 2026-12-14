@@ -1,0 +1,140 @@
+import { audit } from '../audit.js';
+import { timingSafeEqualStr } from '../secure-fs.js';
+import type { SessionRec } from '../store.js';
+import { clampLimit, type HistoryBackend, type HistoryEvent, type HistoryQuery } from './types.js';
+
+export type HistoryScope = 'session' | 'topic' | 'chat';
+
+export interface HistoryArgs {
+  scope: HistoryScope;
+  limit?: number;
+  since?: number;
+  until?: number;
+  query?: string;
+  json: boolean;
+}
+
+export const HISTORY_USAGE =
+  'tgmux history [--scope session|topic|chat] [--limit N] [--since T] [--until T] [--query text] [--json]\n' +
+  '  T: ISO time (2026-12-14T09:00) or relative (30m, 2h, 7d)';
+
+/** ISO date/time or a relative duration ago ("90s", "30m", "2h", "7d"). */
+export function parseTime(s: string, now = Date.now()): number {
+  const rel = s.trim().match(/^(\d+(?:\.\d+)?)\s*(s|m|h|d|w)$/i);
+  if (rel) {
+    const mult = { s: 1e3, m: 60e3, h: 3600e3, d: 86400e3, w: 604800e3 }[rel[2].toLowerCase() as 's'];
+    return now - Number(rel[1]) * mult;
+  }
+  if (/^\d{10,13}$/.test(s)) return s.length === 10 ? Number(s) * 1000 : Number(s);
+  const t = Date.parse(s);
+  if (!Number.isFinite(t)) throw new Error(`bad time: ${s}`);
+  return t;
+}
+
+export function parseHistoryArgs(argv: string[], now = Date.now()): HistoryArgs {
+  const a: HistoryArgs = { scope: 'topic', json: false };
+  const seen = new Set<string>();
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    const val = () => {
+      const v = argv[++i];
+      if (v === undefined) throw new Error(`${flag} needs a value`);
+      return v;
+    };
+    if (flag !== '--json' && seen.has(flag)) throw new Error(`duplicate ${flag}`);
+    seen.add(flag);
+    switch (flag) {
+      case '--scope': {
+        const v = val();
+        if (v === 'thread') a.scope = 'topic'; // botmux spelling
+        else if (v === 'session' || v === 'topic' || v === 'chat') a.scope = v;
+        else throw new Error(`--scope must be session, topic or chat`);
+        break;
+      }
+      case '--limit':
+      case '-n': {
+        const n = Number(val());
+        if (!Number.isInteger(n) || n <= 0) throw new Error('--limit must be a positive integer');
+        a.limit = clampLimit(n);
+        break;
+      }
+      case '--since':
+        a.since = parseTime(val(), now);
+        break;
+      case '--until':
+        a.until = parseTime(val(), now);
+        break;
+      case '--query':
+      case '-q':
+        a.query = val();
+        break;
+      case '--json':
+        a.json = true;
+        break;
+      default:
+        throw new Error(`unknown option ${flag}\n${HISTORY_USAGE}`);
+    }
+  }
+  return a;
+}
+
+/** Build the query for a session. The chat/topic always come from the session record, never from the caller. */
+export function scopedQuery(rec: SessionRec, bot: string | undefined, a: Omit<HistoryArgs, 'json'>): HistoryQuery {
+  const q: HistoryQuery = { bot, chatId: rec.target.chatId, since: a.since, until: a.until, query: a.query, limit: a.limit };
+  if (a.scope === 'topic' || a.scope === 'session') q.threadId = rec.target.threadId ?? 0;
+  if (a.scope === 'session') q.sessionId = rec.id;
+  return q;
+}
+
+export interface HistoryIpcReq {
+  op: 'history';
+  session: string;
+  secret: string;
+  scope?: HistoryScope;
+  limit?: number;
+  since?: number;
+  until?: number;
+  query?: string;
+}
+
+/** Daemon side of `tgmux history`: authenticate the session, then read only its own chat/topic. */
+export async function handleHistoryIpc(
+  req: HistoryIpcReq,
+  deps: { getSession: (id: string) => SessionRec | undefined; history?: HistoryBackend; bot?: string },
+): Promise<HistoryEvent[]> {
+  const rec = typeof req.session === 'string' ? deps.getSession(req.session) : undefined;
+  if (!rec || typeof req.secret !== 'string' || !timingSafeEqualStr(rec.secret, req.secret)) {
+    audit('ipc.auth_failed', { op: 'history', session: String(req.session).slice(0, 64) });
+    throw new Error('unknown session or bad secret');
+  }
+  if (!deps.history) throw new Error('history is disabled in config (history.enabled = false)');
+  const scope: HistoryScope = req.scope === 'session' || req.scope === 'chat' ? req.scope : 'topic';
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const q = scopedQuery(rec, deps.bot, {
+    scope,
+    limit: clampLimit(num(req.limit)),
+    since: num(req.since),
+    until: num(req.until),
+    query: typeof req.query === 'string' ? req.query.slice(0, 500) : undefined,
+  });
+  audit('history.read', { session: rec.id, scope, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0 });
+  return deps.history.query(q);
+}
+
+function fmtTime(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export function formatEvents(events: HistoryEvent[]): string {
+  if (!events.length) return '（沒有符合的訊息）';
+  return events
+    .map((e) => {
+      const who = e.direction === 'out' ? 'bot' : e.sender.name || (e.sender.username ? '@' + e.sender.username : `user ${e.sender.id ?? '?'}`);
+      const att = e.attachments?.length ? `\n  [附件] ${e.attachments.join(', ')}` : '';
+      const topic = e.threadId ? ` #${e.threadId}` : '';
+      return `[${fmtTime(e.ts)}${topic}] ${who}${e.messageId ? ` (msg ${e.messageId})` : ''}: ${e.text}${att}`;
+    })
+    .join('\n');
+}

@@ -1,0 +1,143 @@
+import crypto from 'node:crypto';
+import type { Target } from '../store.js';
+import type { SendOpts, Transport } from '../transport.js';
+import type { HistoryEvent } from './types.js';
+
+export interface RecorderOpts {
+  bot: string;
+  /** Session id active for a chat/topic (looked up at record time). */
+  sessionFor: (t: Target) => string | undefined;
+  record: (e: HistoryEvent) => void;
+  /** Message ids are not unique across runs (console mode): add a per-run nonce to keys. */
+  unstableIds?: boolean;
+  /** Streaming replies are edited many times; only record the text once it settles. */
+  editDebounceMs?: number;
+  host?: string;
+}
+
+/** HTML (Telegram subset) → plain text for storage. */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/**
+ * Transport decorator that records every outbound bot message into history, so the
+ * manager and reply code do not need to know about history at all.
+ */
+export class RecordingTransport implements Transport {
+  private run = crypto.randomBytes(3).toString('hex');
+  private pendingEdits = new Map<string, { timer: NodeJS.Timeout; ev: HistoryEvent }>();
+  private sentAt = new Map<string, number>();
+
+  constructor(
+    private inner: Transport,
+    private o: RecorderOpts,
+  ) {}
+
+  keyFor(t: Target, messageId: number): string {
+    return `${this.o.bot}:${t.chatId}:${this.o.unstableIds ? this.run + '-' : ''}${messageId}`;
+  }
+
+  private event(t: Target, key: string, text: string, messageId?: number, attachments?: string[]): HistoryEvent {
+    const now = Date.now();
+    return {
+      key,
+      rev: now,
+      bot: this.o.bot,
+      chatId: t.chatId,
+      ...(t.threadId ? { threadId: t.threadId } : {}),
+      ...(messageId !== undefined ? { messageId } : {}),
+      direction: 'out',
+      sender: { isBot: true },
+      text,
+      ...(attachments ? { attachments } : {}),
+      ts: this.sentAt.get(key) ?? now,
+      sessionId: this.o.sessionFor(t),
+      ...(this.o.host ? { host: this.o.host } : {}),
+    };
+  }
+
+  async send(t: Target, html: string, opts?: SendOpts): Promise<number> {
+    const id = await this.inner.send(t, html, opts);
+    const key = this.keyFor(t, id);
+    this.sentAt.set(key, Date.now());
+    if (this.sentAt.size > 5000) this.sentAt.delete(this.sentAt.keys().next().value!);
+    this.o.record(this.event(t, key, opts?.plain ?? htmlToText(html), id));
+    return id;
+  }
+
+  async edit(t: Target, messageId: number, html: string, opts?: SendOpts): Promise<void> {
+    await this.inner.edit(t, messageId, html, opts);
+    const key = this.keyFor(t, messageId);
+    const ev = this.event(t, key, opts?.plain ?? htmlToText(html), messageId);
+    const prev = this.pendingEdits.get(key);
+    if (prev) clearTimeout(prev.timer);
+    const timer = setTimeout(() => {
+      this.pendingEdits.delete(key);
+      this.o.record(ev);
+    }, this.o.editDebounceMs ?? 3000);
+    timer.unref?.();
+    this.pendingEdits.set(key, { timer, ev });
+  }
+
+  async sendFile(t: Target, file: string, caption?: string): Promise<void> {
+    await this.inner.sendFile(t, file, caption);
+    this.o.record(this.event(t, `${this.o.bot}:${t.chatId}:f-${crypto.randomUUID()}`, caption ?? '', undefined, [file]));
+  }
+
+  typing(t: Target): Promise<void> {
+    return this.inner.typing(t);
+  }
+
+  react(t: Target, messageId: number, emoji: string): Promise<void> {
+    return this.inner.react(t, messageId, emoji);
+  }
+
+  /** Record edits still waiting for their debounce (call on shutdown). */
+  flush(): void {
+    for (const [key, p] of this.pendingEdits) {
+      clearTimeout(p.timer);
+      this.o.record(p.ev);
+      this.pendingEdits.delete(key);
+    }
+  }
+}
+
+/** Inbound user message → event. */
+export function inboundEvent(a: {
+  bot: string;
+  target: Target;
+  messageId?: number;
+  from?: { id?: number; first_name?: string; last_name?: string; username?: string; is_bot?: boolean };
+  text: string;
+  attachments?: string[];
+  ts?: number;
+  sessionId?: string;
+  unstableIds?: boolean;
+  host?: string;
+}): HistoryEvent {
+  const ts = a.ts ?? Date.now();
+  const name = [a.from?.first_name, a.from?.last_name].filter(Boolean).join(' ') || undefined;
+  return {
+    key: a.messageId !== undefined && !a.unstableIds ? `${a.bot}:${a.target.chatId}:${a.messageId}` : `${a.bot}:${a.target.chatId}:in-${crypto.randomUUID()}`,
+    rev: ts,
+    bot: a.bot,
+    chatId: a.target.chatId,
+    ...(a.target.threadId ? { threadId: a.target.threadId } : {}),
+    ...(a.messageId !== undefined ? { messageId: a.messageId } : {}),
+    direction: 'in',
+    sender: { id: a.from?.id, name, username: a.from?.username, isBot: a.from?.is_bot || undefined },
+    text: a.text,
+    ...(a.attachments?.length ? { attachments: a.attachments } : {}),
+    ts,
+    sessionId: a.sessionId,
+    ...(a.host ? { host: a.host } : {}),
+  };
+}

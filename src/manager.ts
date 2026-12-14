@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { audit } from './audit.js';
+import { timingSafeEqualStr } from './secure-fs.js';
 import type { AgentSpec, Config } from './config.js';
 import { expandHome, paths } from './config.js';
 import type { IpcRequest } from './ipc.js';
@@ -52,6 +54,8 @@ To push an extra message or a file to the same chat, run:
   tgmux send 'text'            (markdown ok; use a quoted heredoc for multi-line text)
   tgmux send --file /abs/path  (repeatable; optional caption as text)
 Files the user uploads are saved locally and their absolute paths are given in the message.
+To read earlier messages of this chat (Telegram bots cannot fetch history themselves), run:
+  tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query text] [--json]
 Keep replies concise; long outputs are split into several Telegram messages.`;
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
@@ -246,7 +250,10 @@ export class Manager {
       }));
     }
     const rec = this.store.get(req.session);
-    if (!rec || rec.secret !== req.secret) throw new Error('unknown session or bad secret');
+    if (!rec || typeof req.secret !== 'string' || !timingSafeEqualStr(rec.secret, req.secret)) {
+      audit('ipc.auth_failed', { op: req.op, session: String(req.session).slice(0, 64) });
+      throw new Error('unknown session or bad secret');
+    }
     if (req.op === 'hook') {
       const live = this.live.get(rec.id);
       if (live?.runner instanceof TmuxRunner) live.runner.onHook(req.event, req.payload as any);
@@ -304,6 +311,7 @@ export class Manager {
     const key = keyOf(target);
     const rec = this.store.create(target, cwd ?? this.prefCwd(key), this.prefAgent(key));
     log(`session ${rec.id.slice(0, 8)} created for ${key} (${rec.agent}, ${rec.cwd})`);
+    audit('session.create', { session: rec.id, chatId: target.chatId, threadId: target.threadId ?? 0, agent: rec.agent, cwd: rec.cwd });
     return rec;
   }
 
@@ -338,6 +346,7 @@ export class Manager {
   }
 
   private async closeSession(rec: SessionRec): Promise<void> {
+    audit('session.close', { session: rec.id, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0 });
     const live = this.live.get(rec.id);
     if (live) {
       live.stopping = true;
