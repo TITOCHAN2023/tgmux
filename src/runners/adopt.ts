@@ -273,7 +273,7 @@ export class AdoptRunner implements Runner {
     // One line at a time: a literal newline would submit early in most TUIs.
     const lines = text.split('\n');
     for (const [i, l] of lines.entries()) {
-      if (l) await this.tmux(['send-keys', '-t', this.pane, '-l', l]);
+      if (l) await this.tmux(['send-keys', '-t', this.pane, '-l', '--', l]);
       if (i < lines.length - 1) await this.tmux(['send-keys', '-t', this.pane, 'M-Enter']);
     }
     await this.tmux(['send-keys', '-t', this.pane, 'Enter']);

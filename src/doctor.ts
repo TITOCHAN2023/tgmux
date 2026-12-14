@@ -15,6 +15,7 @@ import { calendarFile, WorkCalendars } from './schedule/calendar.js';
 import { secrets } from './config.js';
 import { groupChecks } from './group/setup.js';
 import { t } from './i18n/index.js';
+import { agentsWithoutUsage } from './proxy/config.js';
 
 export type Status = 'ok' | 'warn' | 'fail' | 'info';
 export interface Check {
@@ -172,6 +173,9 @@ export async function runDoctor(opts: { offline?: boolean } = {}): Promise<numbe
 
   if (cfg) {
     for (const c of agentChecks(cfg)) print(c);
+    // ---- runners: send-mode TUIs report usage only through the model proxy (opt-in per agent)
+    const noUsage = agentsWithoutUsage(cfg);
+    if (noUsage.length) print({ status: 'info', title: t('cli.doctor.usageTitle'), detail: t('cli.doctor.usageMissing', { agents: noUsage.join(t('cli.doctor.listSep')) }), hint: t('cli.doctor.usageHint') });
     print(
       fs.existsSync(cfg.defaultCwd)
         ? { status: 'ok', title: t('cli.doctor.cwdTitle'), detail: cfg.defaultCwd }

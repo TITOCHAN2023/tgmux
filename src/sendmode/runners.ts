@@ -6,11 +6,17 @@
  *    Per-process flags only: --append-system-prompt (routing), --plugin-dir (skills),
  *    --session-id (so tgmux knows the id to resume without a SessionStart hook),
  *    --allowedTools for tgmux's own commands.
+ *  - Codex (codex-tmux): the app-server + `codex --remote` hybrid stays (thread id, /rename, /fork,
+ *    tool events, collab agents and usage come over the protocol), but input is typed into the TUI
+ *    and the turn ends on the screen like botmux's codex TUI driver (composer `›`, no
+ *    "esc to interrupt"), held while the app-server still reports the turn running.
  *  - Other TUI profiles keep their screen / OSC 7501 turn detection; their transcript / database
  *    bridges and usage readers are dropped.
  */
 import crypto from 'node:crypto';
 import { TuiRunner, tuiProfile, type TuiProfile, type TuiRunnerOptions } from '../runners/tui.js';
+import { CodexTmuxRunner } from '../runners/codex.js';
+import { tmuxHasSession, TMUX_SOCKET } from '../runners/tmux.js';
 import type { AgentSpec } from '../config.js';
 import type { Runner, RunnerEvents, RunnerOptions } from '../runners/types.js';
 
@@ -27,6 +33,17 @@ export const CLAUDE_READY = /^\s*❯(?!\s*\d+\.)/m;
 export const CLAUDE_BUSY = /esc to interrupt/i;
 /** Selection dialogs (permission, AskUserQuestion, plan approval): ask the user in Telegram. */
 export const CLAUDE_PROMPT = /^\s*❯\s*\d+\.\s|Enter to select|Esc to cancel/m;
+/**
+ * Claude's footer while background work runs ("2 background tasks", "1 shell running", …).
+ * Best effort: matched only in the bottom lines of the screen; not verified on every Claude build.
+ */
+export const CLAUDE_BACKGROUND = /\b(\d+)\s+(?:background\s+(?:tasks?|agents?|shells?|jobs?)|(?:local\s+)?(?:agents?|shells?|tasks?|bash(?:es)?)\s+running)\b/i;
+
+/** Codex TUI (0.16x) screen, as botmux's codex driver: composer `›` (not a numbered menu), busy line. */
+export const CODEX_READY = /[›»](?!\s*\d+\.)|\d+% (?:context )?left/;
+export const CODEX_BUSY = /esc to interrupt/i;
+/** Approval / selection dialogs of the Codex TUI. */
+export const CODEX_PROMPT = /Would you like to (?:run|make|apply|allow)|Yes, (?:proceed|and don't ask)|^\s*[›»]\s*\d+\.\s/m;
 
 export function claudeSendProfile(o: SendRunnerOptions, sessionId: string | undefined): TuiProfile {
   return {
@@ -47,7 +64,155 @@ export function claudeSendProfile(o: SendRunnerOptions, sessionId: string | unde
     trustPattern: /trust (the files in )?this folder|Yes, I trust|Yes, proceed/i,
     // Routing goes into the system prompt; the first message needs no preamble.
     preamble: false,
+    backgroundPattern: CLAUDE_BACKGROUND,
   };
+}
+
+/** Screen side of the Codex send runner (the `tui` window). `busy`: the app-server's turn state. */
+export function codexSendProfile(busy: () => boolean): TuiProfile {
+  return {
+    argv: (ro: RunnerOptions) => [...ro.command],
+    input: 'bracketed',
+    readyPattern: CODEX_READY,
+    busyPattern: CODEX_BUSY,
+    promptPattern: CODEX_PROMPT,
+    // The routing block is the thread's developer instructions (protocol), not a first-message preamble.
+    preamble: false,
+    busy,
+  };
+}
+
+/**
+ * codex-tmux in send mode: CodexTmuxRunner for the protocol side (screenTurns: it never ends a
+ * turn itself) plus a TuiRunner on the `tui` window for input and turn ends.
+ */
+export class CodexSendRunner implements Runner {
+  readonly persistent = true;
+  readonly setNameWhileBusy = true;
+  readonly proto: CodexTmuxRunner;
+  private screen?: TuiRunner;
+  private screenReady?: Promise<void>;
+  private exited = false;
+
+  constructor(private o: SendRunnerOptions, private ev: RunnerEvents) {
+    const drop = () => {};
+    this.proto = new CodexTmuxRunner(
+      o,
+      {
+        init: (id, file) => ev.init(id, file),
+        // Protocol text is not the reply in send mode (the agent runs `tgmux send`).
+        text: drop,
+        textBreak: drop,
+        tool: (sum, id) => ev.tool(sum, id),
+        toolResult: (id, ok) => ev.toolResult?.(id, ok),
+        thinking: (d) => ev.thinking?.(d),
+        // Only before the TUI window exists (first turn of a fresh thread): the protocol ends it.
+        turnEnd: (info) => ev.turnEnd(info),
+        exit: (code, detail) => this.exit(code, detail),
+        permission: ev.permission && ((r) => ev.permission!(r)),
+        usage: (u) => ev.usage?.(u),
+        ask: ev.ask && ((r) => ev.ask!(r)),
+        title: (n) => ev.title?.(n),
+        background: (n) => ev.background?.(n),
+      },
+      // --no-alt-screen: the conversation stays in the pane's scrollback (sentinel check, screenshots).
+      { tuiFlags: ['--no-alt-screen'] },
+    );
+  }
+
+  async start(): Promise<void> {
+    let mode: 'fresh' | 'reattach' = tmuxHasSession(this.o.sessionName) ? 'reattach' : 'fresh';
+    this.proto.onTui = () => {
+      this.screenReady = this.attachScreen(mode).catch((e) => {
+        this.screenReady = undefined;
+        throw e;
+      });
+    };
+    await this.proto.start();
+    mode = 'fresh'; // a window opened later (after the first turn) is new
+    await this.screenReady;
+  }
+
+  /** Watch the `tui` window: input goes there and turns end on its screen. */
+  private async attachScreen(mode: 'fresh' | 'reattach'): Promise<void> {
+    const screen = new TuiRunner(
+      { ...this.o, window: 'tui', external: mode },
+      codexSendProfile(() => this.proto.protocolBusy),
+      {
+        init: () => {},
+        text: () => {},
+        textBreak: () => {},
+        tool: () => {},
+        turnEnd: (info) => {
+          this.proto.flushUsage();
+          this.ev.turnEnd(info);
+          if (this.proto.runningAgents) this.ev.background?.(this.proto.runningAgents);
+        },
+        exit: (code, detail) => this.exit(code, detail),
+        prompt: (m) => this.ev.prompt?.(m),
+      },
+    );
+    this.proto.useScreenTurns(true);
+    this.screen = screen;
+    await screen.start();
+  }
+
+  async send(text: string): Promise<void> {
+    if (!this.screen && this.screenReady) await this.screenReady;
+    // A fresh thread has no TUI yet (it opens after the first turn): the first prompt goes over the protocol.
+    if (!this.screen) return this.proto.send(text);
+    await this.screen.send(text);
+  }
+
+  turnStarted(): void {
+    this.screen?.turnStarted();
+  }
+
+  async interrupt(): Promise<boolean> {
+    if (!this.screen) return this.proto.interrupt();
+    await this.proto.interrupt().catch(() => false);
+    return this.screen.interrupt();
+  }
+
+  async stop(): Promise<void> {
+    this.exited = true;
+    await this.screen?.stop();
+    await this.proto.stop();
+  }
+
+  private exit(code: number | null, detail?: string): void {
+    if (this.exited) return;
+    this.exited = true;
+    this.ev.exit(code, detail);
+  }
+
+  alive(): boolean {
+    return !this.exited && this.proto.alive();
+  }
+
+  answerPermission(id: string, optionId: string): void {
+    this.proto.answerPermission(id, optionId);
+  }
+
+  answerAsk(id: string, answers: string[][] | undefined): void {
+    this.proto.answerAsk(id, answers);
+  }
+
+  setName(name: string): Promise<boolean> {
+    return this.proto.setName(name);
+  }
+
+  capture(lines: number): Promise<string> {
+    return this.screen ? this.screen.capture(lines) : Promise.resolve('');
+  }
+
+  sendKeys(...keys: string[]): Promise<void> {
+    return this.screen ? this.screen.sendKeys(...keys) : Promise.resolve();
+  }
+
+  attachCommand(): string {
+    return `tmux -L ${TMUX_SOCKET} attach -t ${this.o.sessionName}`;
+  }
 }
 
 /** Claude in tmux without hooks. Reports the session id it chose (no SessionStart hook to tell us). */
@@ -79,6 +244,7 @@ export function stripObservers(p: TuiProfile): TuiProfile {
 /** The runner for a tmux agent in send mode, or undefined to use the default one (headless drivers). */
 export function sendModeRunner(spec: AgentSpec, opts: SendRunnerOptions, ev: RunnerEvents): Runner | undefined {
   if (spec.driver === 'claude-tmux') return new ClaudeSendRunner(opts, ev);
+  if (spec.driver === 'codex-tmux') return new CodexSendRunner(opts, ev);
   if (spec.driver === 'tui') {
     const profile = stripObservers(tuiProfile(typeof spec.options?.profile === 'string' ? spec.options.profile : undefined));
     if (typeof spec.options?.readyPattern === 'string') profile.readyPattern = new RegExp(spec.options.readyPattern, 'm');

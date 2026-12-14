@@ -9,7 +9,7 @@
 - ✅ 串流回覆（節流編輯、4096 字分段）、⏹ 停止、權限按鈕
 - ✅ 會話持久化；重啟後 tmux 接回、headless 用 resume 接續
 - ✅ 回合跨 daemon 重啟：進行中的回合存進 state.json，Claude tmux 重啟後接回同一則回覆、從回合起點重讀 transcript，停機期間漏掉的 Stop hook 用 transcript 回合結束紀錄或畫面閒置補上；SIGTERM 先送出待送編輯；`tgmux stop|restart` 等執行中的回合（`--force`）、`tgmux status --json`
-- ⬜ codex-tmux／TUI 回合跨重啟：目前重啟後把回覆標成已中斷（無法重播停機期間的輸出）
+- ✅ codex-tmux／TUI 回合跨重啟（對齊 botmux）：接回 pane、沿用同一則回覆繼續回合。Codex（observe）用 `thread/resume` 回傳的 turn items 重播回合起點之後的輸出，回合仍在跑就接著收通知、停機期間已結束就照紀錄收尾；TUI 從回合起點重讀 transcript（agy）／資料庫（OpenCode），畫面型只收重新接上之後的新行；停機期間 OSC 7501 已回報 done 的回合重啟時直接收尾；send 模式照舊從畫面判斷、final 走 `tgmux send`。pane 已不在時才標成已中斷
 - ✅ 私聊原生串流（Bot API 10.3）：`sendRichMessageDraft` 草稿含狀態列與即時秒數、工具步驟、`<tg-thinking>`、回覆文字，`can_stop` 停止鍵對應 ⏹（`stopped_message_generation`），結束時 `sendRichMessage` 留存；每個聊天自動降級
 - ✅ 即時截圖對齊 botmux：tmux 型會話預設開啟，新圖貼上再刪舊圖，最終回覆排在最後一張截圖之後
 - ✅ `tgmux send`（文字和檔案），附件傳入
@@ -42,10 +42,15 @@
 - ✅ 狀態卡承載 progress（私聊原生草稿），final 取代卡片成為留存的 rich／HTML 訊息（頁尾＋🔁／📸＋使用者按鈕）；send 狀態存進 `rec.turn.send`，重啟不依賴 transcript
 - ✅ 協定型 agent（claude-headless、codex、ACP）用協定最終文字當沒有 final 時的後備
 - ✅ `replyMode: "observe"`：保留舊的 transcript／hook 行為（標明會介入）
-- ⬜ `send` 模式下 Claude（tmux）／agy 的用量：目前不顯示（沒有不入侵的來源）
-- ⬜ `observe` 對齊 botmux `replyDelivery: "transcript"`：只轉發最後一則、靜默標記、送過 final 就不轉發
-- ⬜ codex-tmux 在 `send` 模式：目前走 app-server 協定（協定文字後備），未接畫面判斷
-- ⬜ `send` 模式的 agy／OpenCode／其他 TUI 未用真模型實測（Claude tmux + haiku 已實測）
+- ✅（附註）`send` 模式下 Claude（tmux）／agy／其他 TUI 的用量：改由 model proxy 記（`modelProxy` + agent `options.modelProxy`，逐 agent 選用；agy 只有在它的模型走 Anthropic／OpenAI 相容端點時才算得到）；沒開時 `tgmux doctor` 和 `/usage` 會說明怎麼開。Codex tmux 在 send 模式仍由 app-server 協定回報用量
+- ✅ `observe` 對齊 botmux `replyDelivery: "transcript"`：回合結束時只留最後一則 assistant 訊息、最後一則是 `TGMUX_NOTHING_TO_SEND` 就不轉發（卡片註明「沒有要回覆的內容」）、回合中用 `tgmux send --response-kind final` 送過就不再轉發 transcript 文字；系統提示補上這兩條規則
+- ✅ codex-tmux 在 `send` 模式（CodexSendRunner）：保留 app-server + `codex --remote` 混合架構（thread id、/rename、/fork、工具事件、collab、用量走協定），輸入改打進 TUI 視窗、回合結束看畫面（`›` 輸入框、沒有 `esc to interrupt`，app-server 仍回報回合進行中時不結束），不用協定文字後備、靜默標記從畫面判斷；TUI 加 `--no-alt-screen`、`-c check_for_update_on_startup=false`。新 thread 在第一個回合完成前沒有 rollout，`codex resume --remote` 會失敗（0.163 實測），所以第一則訊息走協定 `turn/start`，回合結束後才開 TUI 視窗（observe 模式同樣延後開窗，修掉新會話 TUI 視窗直接死掉的問題）
+- 🚧 `send` 模式真模型實測（每個 CLI 一個極小回合，最便宜模型，環境清掉 BOTMUX_*／CLAUDECODE／CLAUDE_CODE_*）：見下方「實測紀錄」；其他 TUI（Cursor、Kimi、Copilot、Gemini）本機沒有
+
+### 實測紀錄（send 模式，2026-12-15）
+- codex 0.163.0（gpt-5.6-luna、low）：✅ 25 秒內收到 `tgmux send --response-kind final` 的答覆，卡片轉成 final；第一則走協定、回合結束後 TUI 視窗開啟。codex 自己的 workspace-write 沙箱第一次擋了 unix socket（EPERM），agent 自行重試成功；TUI 打字路徑只用假 TUI 測過（每個 CLI 只跑一個回合）
+- agy（gemini-4-hydrogen-low）：🚧 第一次實測發現既有 bug：plain 輸入用 `send-keys -l` 送以 `-` 開頭的行（路由規則的清單項）被 tmux 當成旗標，整則訊息送不出去；已修（`-l --`，adopt 一併修）。修好後 agy 收到訊息並執行 `tgmux send --response-kind final`，但 agy 自己對 `tgmux send` 跳出權限確認（`auto` 模式也會），tgmux 已把對話框轉成 🔐 按鈕；實測環境沒人按，所以沒有收到 final
+- OpenCode 1.19.4（opencode/deepseek-v4.1-flash-free）：✅ 43 秒內收到 final（`tgmux send`），之後模型輸出 `TGMUX_NOTHING_TO_SEND`，卡片轉成 final、沒有重複訊息
 
 ## CLI 接入（tmux 優先）
 - ✅ Claude Code：tmux TUI，用 hooks 和 transcript 取得輸出
@@ -69,8 +74,8 @@
 - ✅ 截圖：游標方塊（`cursor_x/y`、`cursor_flag`）、OSC 8 連結畫成底線、copy mode 截捲動後的區段（`scroll_position`）、缺字替換（⏵⏴⏺⎿✻✶…，用 `fc-list` 判斷主機有沒有字型）；遠端（無終端）agent 明確說明沒有畫面
 - 🚧 畫面擷取型 TUI 的工具結果 ✓／✗、思考片段：generic／cursor 用保守的通用規則、gemini 用 Gemini 規則，可用 `toolPattern`／`thinkingPattern` 自訂；只用畫面樣本測過，cursor、gemini 沒有實機驗證（本機沒有可用的 CLI）
 - ✅ 狀態列：botmux 配色（🔵 進行中、🟡 等你、🟢 完成、🔴 出錯／無進展、🟠 中斷）、「⚠️ 長時間無進展 · 最後動作 Xm 前」（2 分鐘無事件，附建議按鈕和 🔄 重啟 CLI）、Claude Task／Agent 子任務數
-- ⬜ Codex collab agent 的子任務數：status 已認得 collab 工具名稱，但 Codex runner 還沒把 `collabAgentToolCall` 轉成工具事件（runners 範圍）
-- ⬜ 背景子任務在主回合結束後仍在跑的狀態（botmux 的「主回合已結束 · 後台子任務運行中」）：需要 CLI 回報背景工作，目前沒有來源
+- ✅ Codex collab agent 的子任務數：`spawnAgent` 是子任務（狀態列計數），一直開著到被派出的 agent 結束（`agentsStates`、子 thread 的 `turn/completed`／`thread/status/changed`）；`wait`／`sendInput`／`closeAgent` 等顯示成一般工具 `agents.<tool>`
+- ✅ 背景子任務在主回合結束後仍在跑：卡片標頭改成「⏳ 主回合已結束 · 後台子任務運行中（N）」，結束後回到完成。來源：Claude tmux（observe）讀 transcript、Claude stream-json 讀事件（背景 Agent／Task 的 `isAsync`／`async_launched`、Bash `backgroundTaskId`，以 `<task-notification>` 終止狀態或 TaskStop 結束；Monitor 不計）、Codex collab agent（協定）；Claude tmux send 模式只能看畫面頁尾（`N background tasks` 之類，盡力而為、未在真機驗證）
 
 ## Onboarding（subagent A）
 - ✅ `tgmux setup` 互動式引導：驗證 token、配對白名單、選預設 agent 和工作目錄；`--non-interactive` 腳本模式
@@ -108,7 +113,7 @@
 - ✅ 選用檔案沙箱（bwrap，`"sandbox": true`）：tmpfs 根目錄、私有家目錄、工作目錄與 CLI 狀態目錄可寫
 - ✅ 沙箱網路限制（`"sandbox": {"net": false}` → `--unshare-net`，預設不限制）；Codex 自己的沙箱在 bwrap 裡可巢狀運作（Linux 實測 `codex sandbox`）
 - 🚧 沙箱 macOS（sandbox-exec profile 已實作並測文字，未在真機上跑過）
-- ✅ Codex `collabAgentToolCall` 當成工具事件（`collab: …`），狀態列可計子 agent
+- ✅ Codex `collabAgentToolCall` 當成工具事件（`collab: …`），狀態列可計子 agent（runners2：只有 spawnAgent 算子任務，跟著子 agent 結束）
 
 ## 自動化與多 bot（subagent automation）
 - ✅ 定時任務：`/schedule`、`tgmux schedule add|list|update|remove|pause|resume|run|done`；5 欄 cron（自寫解析器、依 `timezone`）、`every`、一次性（`30m`、ISO、`明天9:00`）、中文寫法；`--silent`、`--until-done`（`--deadline`、`--retry-every`）

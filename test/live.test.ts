@@ -448,25 +448,52 @@ test('restart mid-turn (claude tmux): the turn is persisted, the restarted daemo
   assert.equal(resumeOffset, 1234);
   assert.equal(tx.n, 1, 'no new message: the same reply was finished');
   assert.match(tx.html(1), /🟢 完成/);
-  assert.match(tx.html(1), /working on it\n\nfinal answer/);
-  assert.equal((tx.html(1).match(/working on it/g) ?? []).length, 1, 'nothing duplicated');
+  // observe mode delivers like botmux replyDelivery "transcript": only the last assistant message.
+  assert.match(tx.html(1), /final answer/);
+  assert.doesNotMatch(tx.html(1), /working on it/);
+  assert.equal((tx.html(1).match(/final answer/g) ?? []).length, 1, 'nothing duplicated');
   assert.equal(b.store.get(rec.id)!.turn, undefined, 'turn cleared');
 });
 
-test('restart mid-turn: drivers that cannot replay close the reply with a note; headless turns are finished on shutdown', async () => {
+test('restart mid-turn: codex tmux keeps the open turn; a dead pane closes the reply with a note; headless turns are finished on shutdown', async () => {
   const file = path.join(home, `state-${Math.random()}.json`);
   const tx = new MemTx();
   const T: Target = { chatId: 6 };
   const a = mk(file, tx, { defaultAgent: 'cx' });
   await a.m.onMessage({ target: T, text: 'hi' });
   await tick();
+  const started = a.store.activeFor('main/6:0')!.turn!.startedAt;
   await a.m.shutdown();
-  const b = mk(file, tx, { defaultAgent: 'cx' });
+  // Codex tmux: the runner gets the turn's start (it replays the thread's items) and ends the same message.
+  let at: number | undefined;
+  const b = mk(file, tx, { defaultAgent: 'cx' }, (r) => {
+    at = r.opts.resumeTurnAt;
+    queueMicrotask(() => {
+      r.ev.text('replayed answer');
+      r.ev.turnEnd({ ok: true });
+    });
+  });
   await b.m.restore();
+  await tick(60);
+  assert.equal(at, started);
+  assert.equal(tx.n, 1, 'same message');
+  assert.match(tx.html(1), /🟢 完成/);
+  assert.match(tx.html(1), /replayed answer/);
+
+  // The pane is gone: nothing to pick up, the reply is closed with a note.
+  const file2 = path.join(home, `state-${Math.random()}.json`);
+  const txd = new MemTx();
+  const d = mk(file2, txd, { defaultAgent: 'cx' });
+  await d.m.onMessage({ target: { chatId: 7 }, text: 'hi' });
   await tick();
-  assert.equal(tx.n, 1);
-  assert.match(tx.html(1), /🟠 已中斷/);
-  assert.match(tx.html(1), /daemon 重新啟動/);
+  await d.m.shutdown();
+  const e = mk(file2, txd, { defaultAgent: 'cx' });
+  e.m.tmuxAlive = () => false;
+  await e.m.restore();
+  await tick();
+  assert.equal(txd.n, 1);
+  assert.match(txd.html(1), /🟠 已中斷/);
+  assert.match(txd.html(1), /daemon 重新啟動/);
 
   // Headless (claude-stream): the process dies with the daemon, so shutdown closes the reply.
   const tx2 = new MemTx();
@@ -572,4 +599,47 @@ test('stop/restart wait for busy sessions (up to a limit), --force skips', async
   let called = false;
   assert.equal(await waitIdle({ force: true, busy: async () => ((called = true), []) }), true);
   assert.equal(called, false);
+});
+
+test('observe mode (botmux replyDelivery "transcript"): only the last message; the sentinel posts nothing; a final sent with tgmux send stops forwarding', async () => {
+  const tx = new MemTx();
+  const { m, store } = mk(path.join(home, `state-${Math.random()}.json`), tx);
+  const run = async (chatId: number, script: (r: FakeRunner, rec: any) => Promise<void> | void) => {
+    await m.onMessage({ target: { chatId }, text: 'go' });
+    await tick();
+    const rec = store.activeFor(`main/${chatId}:0`)!;
+    const live: any = (m as any).live.get(rec.id);
+    await script(live.runner as FakeRunner, rec);
+    await tick(30);
+  };
+  // Two assistant messages: only the last one stays.
+  await run(21, (r) => {
+    r.ev.textBreak();
+    r.ev.text('second message');
+    r.ev.turnEnd({ ok: true });
+  });
+  let html = [...tx.msgs.values()].at(-1)!.html;
+  assert.match(html, /second message/);
+  assert.doesNotMatch(html, /working on it/);
+  // The sentinel: nothing forwarded.
+  const before = tx.n;
+  await run(22, (r) => {
+    r.ev.textBreak();
+    r.ev.text('TGMUX_NOTHING_TO_SEND');
+    r.ev.turnEnd({ ok: true });
+  });
+  html = tx.html(before + 1);
+  assert.doesNotMatch(html, /TGMUX_NOTHING_TO_SEND|working on it/);
+  assert.match(html, /沒有要回覆的內容/);
+  // tgmux send --response-kind final during the turn: the transcript text is not forwarded.
+  await run(23, async (r, rec) => {
+    await m.sendMode.handleSend(rec, { kind: 'final', text: 'sent answer' });
+    r.ev.textBreak();
+    r.ev.text('transcript answer');
+    r.ev.turnEnd({ ok: true });
+  });
+  const all = [...tx.msgs.values()].map((x) => x.html).join('\n');
+  assert.match(all, /sent answer/);
+  assert.doesNotMatch(all, /transcript answer/);
+  assert.match(all, /已用 tgmux send 回覆/);
 });

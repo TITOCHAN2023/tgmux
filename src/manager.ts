@@ -35,7 +35,8 @@ import { addTotals, deltaOf, fmtTokens, footerText, summarize, tokensOf, UsageLe
 import { replyModeOf, SendModeController, StatusCard, type ReplyMode } from './sendmode/controller.js';
 import { ensureClaudePlugin } from './sendmode/skills.js';
 import { sendModeRunner } from './sendmode/runners.js';
-import type { ChatInfo, SenderInfo } from './sendmode/prompts.js';
+import { agentsWithoutUsage } from './proxy/config.js';
+import { splitSentinel, SENTINEL, type ChatInfo, type SenderInfo } from './sendmode/prompts.js';
 
 interface Live {
   rec: SessionRec;
@@ -62,6 +63,8 @@ interface Live {
   pendingName?: string;
   /** restore(): transcript offset to resume a turn from (Claude tmux). */
   resumeOffset?: number;
+  /** ---- runners: restore(): start of a TUI / Codex tmux turn that was in flight (picked up again). */
+  resumeTurnAt?: number;
   /** Message the current turn replies to (persisted with the turn). */
   replyTo?: number;
   /** Automation: resolved when the current turn ends (schedule run history). */
@@ -140,7 +143,8 @@ To read earlier messages of this chat (Telegram bots cannot fetch history themse
 Scheduled / recurring prompts for this chat: tgmux schedule add "<cron | every 2h | 30m | 每天9:00>" "<prompt>" [--until-done] [--workdays] [--if '<cmd>'] [--new-topic] [--on-message '<regex>'] (see tgmux schedule --help).
 Other bots of this daemon: tgmux bots lists them; tgmux handoff <bot> 'message' hands the next step to one in this chat/topic.
 Predefined multi-step workflows: tgmux workflow list / tgmux workflow run <name> [--param k=v] (runs after your turn ends).
-Keep replies concise; long outputs are split into several Telegram messages.`;
+Keep replies concise; long outputs are split into several Telegram messages.
+Only your last message of a turn is delivered as the reply. If there is nothing to say, make that last message exactly ${SENTINEL} on its own line; if you already sent the final answer with tgmux send --response-kind final, nothing else is forwarded.`;
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
 
@@ -1382,6 +1386,8 @@ export class Manager {
     const rec = this.store.activeFor(keyOf(target));
     const out: string[] = [t('core.manager.usage.title')];
     if (rec) out.push(t('core.manager.usage.session', { id: rec.id.slice(0, 8), usage: escapeHtml(usageLine(rec) || t('core.manager.usage.noneReported')) }));
+    // ---- runners: send-mode TUIs have no usage source unless the model proxy is on for the agent
+    if (rec && !usageLine(rec) && agentsWithoutUsage(this.cfg).includes(rec.agent)) out.push(t('core.manager.usage.proxyHint', { agent: escapeHtml(rec.agent) }));
     const now = Date.now();
     const dayStart = new Date(now);
     dayStart.setHours(0, 0, 0, 0);
@@ -1759,6 +1765,27 @@ export class Manager {
       }
       return;
     }
+    // ---- runners: other tmux agents (agy, OpenCode, generic TUIs, Codex tmux) keep the open turn:
+    // the reply binds to the same message, the TUI's screen / transcript / database (or Codex's thread
+    // items) are read again from the turn's start, and the turn ends on the screen or protocol as usual.
+    const driver = this.cfg.agents[rec.agent]?.driver;
+    if (alive && !this.sendMode.send && (driver === 'tui' || driver === 'codex-tmux')) {
+      log(`resume: ${driver} turn in flight in ${rec.id.slice(0, 8)} (started ${Math.round((Date.now() - turn.startedAt) / 1000)}s ago)`);
+      live.reply = this.newReply(live, turn.replyTo, snap);
+      live.busy = true;
+      this.creds.beginTurn(rec.id);
+      void live.reply.begin();
+      live.resumeTurnAt = turn.startedAt;
+      live.resumeOffset = turn.transcript && turn.transcript === rec.transcriptPath ? turn.offset : undefined;
+      try {
+        const runner = await this.ensureRunner(live);
+        runner.turnStarted?.();
+      } finally {
+        live.resumeTurnAt = undefined;
+        live.resumeOffset = undefined;
+      }
+      return;
+    }
     // Close the reply that was left open.
     const reply = this.newReply(live, turn.replyTo, snap, { quiet: true });
     const note = alive ? t('core.manager.restore.detached') : t('core.manager.restore.interrupted');
@@ -1990,6 +2017,7 @@ export class Manager {
     if (live.rec.turn) this.store.update(live.rec, { turn: undefined });
     this.creds.endTurn(live.rec.id);
     const finalText = this.sendMode.finalText(live.rec.id); // sendmode: the turn's `tgmux send` final
+    const observeNote = state === 'done' && reply?.running ? this.observeFinal(live, reply) : undefined; // ---- runners
     this.sendMode.onEndTurn(live);
     if (live.afterFinalTimer) clearTimeout(live.afterFinalTimer);
     live.afterFinalTimer = undefined;
@@ -2004,7 +2032,7 @@ export class Manager {
     // The final screenshot first, then the final reply, so the answer is the last message.
     const shotShown = this.display.isLive(live.rec);
     await this.display.turnEnd(live.rec).catch((e) => warn('final screenshot', e?.message));
-    if (reply?.running) await reply.finish(state, note, { repost: shotShown && !reply.native() });
+    if (reply?.running) await reply.finish(state, note ?? observeNote, { repost: shotShown && !reply.native() });
     try {
       this.chat?.onTurnEnd?.(live.rec, state, note);
     } catch (e: any) {
@@ -2012,6 +2040,27 @@ export class Manager {
     }
     void this.afterTurn(live).catch((e) => warn('after turn', e?.message));
     if (live.afterFinal?.length) void this.drainAfterFinal(live); // sendmode: messages that came after the final
+  }
+
+  /**
+   * ---- runners: replyMode "observe" delivers like botmux `replyDelivery: "transcript"`: only the
+   * turn's last assistant message, nothing when it is the silence sentinel, and nothing at all
+   * when the agent already sent its final with `tgmux send --response-kind final`. Returns a note.
+   */
+  private observeFinal(live: Live, reply: ReplyStream): string | undefined {
+    if (this.sendMode.send) return undefined;
+    if (this.sendMode.observeFinalSent(live.rec.id)) {
+      reply.replaceText('');
+      return t('core.manager.observe.sentFinal');
+    }
+    const last = reply.lastText();
+    const { sentinel, rest } = splitSentinel(last);
+    if (sentinel && !rest) {
+      reply.replaceText('');
+      return t('core.manager.observe.silent');
+    }
+    if (last !== reply.outputText() || sentinel) reply.replaceText(rest);
+    return undefined;
   }
 
   private async interrupt(live: Live): Promise<void> {
@@ -2071,6 +2120,7 @@ export class Manager {
       hookCommand: `${shq(process.execPath)} ${shq(path.join(this.binDir, '..', 'dist', 'cli.js'))} hook`,
       transcriptPath: rec.transcriptPath,
       resumeOffset: this.live.get(rec.id)?.resumeOffset,
+      resumeTurnAt: this.live.get(rec.id)?.resumeTurnAt, // ---- runners
       sandbox: withSandboxRo(this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined), ext.sandboxRo),
       // Claude tmux: PermissionRequest hook -> Telegram buttons (agent option "permissionHook": false turns it off).
       permissionHook: (this.cfg.agents[rec.agent]?.options as any)?.permissionHook !== false,
@@ -2174,6 +2224,11 @@ export class Manager {
         if (learned) this.writeOwnership(live);
       },
       usage: (u) => this.onUsage(live, u),
+      // ---- runners: background subtasks still running after the main turn (status card header)
+      background: (n) => {
+        live.reply?.setBackground(n);
+        if (live.lastReply !== live.reply) live.lastReply?.setBackground(n);
+      },
       // ---- sendmode: runner text is never the reply; tools / thinking only feed an open card
       text: (d) => (this.sendMode.send ? this.sendMode.onText(live, d) : this.replyFor(live).text(d)),
       textBreak: () => (this.sendMode.send ? this.sendMode.onTextBreak(live) : live.reply?.breakText()),
@@ -2546,7 +2601,8 @@ function makeRunner(spec: AgentSpec, opts: RunnerLaunchOptions, ev: RunnerEvents
 
 /** sendmode: the agent's turn and screen live in a tmux TUI (as opposed to a protocol stream). */
 function isScreenAgent(spec: AgentSpec | undefined): boolean {
-  return !!spec && (spec.driver === 'claude-tmux' || spec.driver === 'tui');
+  // codex-tmux: send mode types into the `codex --remote` TUI and ends turns on its screen (CodexSendRunner).
+  return !!spec && (spec.driver === 'claude-tmux' || spec.driver === 'tui' || spec.driver === 'codex-tmux');
 }
 
 function tmuxName(rec: SessionRec): string {

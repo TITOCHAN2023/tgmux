@@ -65,12 +65,28 @@ export interface TuiProfile {
   db?: TuiDbBridge;
   /** Screen-scraped CLIs: best-effort tool calls (✓/✗) and thinking from screen diffs (src/tui-scrape.ts). */
   scrape?: (o: RunnerOptions) => ScreenScraper;
+  /** Another source (e.g. Codex's app-server) says a turn is still running: the screen may not end it yet. */
+  busy?: () => boolean;
+  /**
+   * Footer text counting background work still running (first capture group = count), looked for
+   * in the bottom lines of the screen; reported as the runner `background` event.
+   */
+  backgroundPattern?: RegExp;
 }
 
 export interface TuiRunnerOptions extends RunnerOptions {
   sessionName: string;
   /** Transcript known from an earlier run (reattach). */
   transcriptPath?: string;
+  /** Restart mid-turn: transcript byte offset where the turn started (re-read from there). */
+  resumeOffset?: number;
+  /** tmux window the TUI runs in (default: the session's current window). */
+  window?: string;
+  /**
+   * The tmux session is created by someone else (Codex: app-server + `codex --remote` windows):
+   * 'fresh' = just started, wait for the composer; 'reattach' = it survived a daemon restart.
+   */
+  external?: 'fresh' | 'reattach';
 }
 
 const OSC_RE = /\x1b\]7501;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
@@ -105,6 +121,13 @@ export class TuiRunner implements Runner {
   private db?: TuiDbBridge;
   private dbSession?: string;
   private scrape?: ScrapeTracker;
+  /** The turn in flight was picked up after a daemon restart. */
+  private resumed = false;
+  /** OSC 7501 said done / idle / error while the daemon was down: end the resumed turn. */
+  private endedWhileDown?: { ok: boolean; error?: string };
+  /** Start of the turn for database reads (the original start after a restart). */
+  private turnSince = 0;
+  private lastBackground = 0;
 
   constructor(private o: TuiRunnerOptions, private p: TuiProfile, private ev: RunnerEvents) {
     this.pipeFile = path.join(paths.run, `${o.sessionName}.pipe`);
@@ -125,14 +148,30 @@ export class TuiRunner implements Runner {
   }
 
   private get target(): string {
-    return `=${this.o.sessionName}:`;
+    return `=${this.o.sessionName}:${this.o.window ?? ''}`;
   }
 
   async start(): Promise<void> {
-    if (tmuxHasSession(this.o.sessionName)) {
-      log(`tmux: reattach ${this.o.sessionName}`);
-      if (fs.existsSync(this.pipeFile)) this.pipeOffset = fs.statSync(this.pipeFile).size;
-      if (this.o.transcriptPath) this.follow(this.o.transcriptPath, true);
+    if (this.o.external === 'fresh') {
+      // Session created by the caller a moment ago: wait for the composer below.
+      fs.writeFileSync(this.pipeFile, '', { mode: 0o600 });
+      this.needsPreamble = !!this.p.preamble && !this.o.resumeId;
+    } else if (this.o.external === 'reattach' || tmuxHasSession(this.o.sessionName)) {
+      const midTurn = this.o.resumeTurnAt !== undefined;
+      log(`tmux: reattach ${this.o.sessionName}${midTurn ? ' (turn in flight)' : ''}`);
+      if (fs.existsSync(this.pipeFile)) {
+        this.pipeOffset = fs.statSync(this.pipeFile).size;
+        if (midTurn && this.p.osc7501) this.endedWhileDown = this.lastOscEnd();
+      }
+      if (this.o.transcriptPath) {
+        if (midTurn && this.o.resumeOffset !== undefined) this.follow(this.o.transcriptPath, false, this.o.resumeOffset);
+        else this.follow(this.o.transcriptPath, true);
+      }
+      if (midTurn) {
+        this.resumed = true;
+        // Screen-diff output: only what appears from now on (the screen before the restart is unknown).
+        this.before = new Set(TuiRunner.clean(await this.screen().catch(() => '')));
+      }
       this.ready = true;
     } else {
       fs.writeFileSync(this.pipeFile, '', { mode: 0o600 });
@@ -153,6 +192,24 @@ export class TuiRunner implements Runner {
       if (!tmuxHasSession(this.o.sessionName)) this.onDead();
     });
     if (!this.ready) await this.waitStartup();
+  }
+
+  /** The last OSC 7501 state in the pane log, if it ended a turn (done / idle / error). */
+  private lastOscEnd(): { ok: boolean; error?: string } | undefined {
+    try {
+      const size = fs.statSync(this.pipeFile).size;
+      const start = Math.max(0, size - 256 * 1024);
+      const fd = fs.openSync(this.pipeFile, 'r');
+      const buf = Buffer.alloc(size - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      fs.closeSync(fd);
+      const all = [...buf.toString('latin1').matchAll(OSC_RE)];
+      const raw = all[all.length - 1]?.[1];
+      const state = raw?.match(/(?:^|:)state=([a-z]+)/)?.[1];
+      if (state === 'done' || state === 'idle') return { ok: true };
+      if (state === 'error') return { ok: false, error: 'error' };
+    } catch {}
+    return undefined;
   }
 
   private every(ms: number, fn: () => void): void {
@@ -223,7 +280,8 @@ export class TuiRunner implements Runner {
       }
     } else if (state === 'done' || state === 'error' || state === 'idle') {
       if (!this.ready && state === 'idle') this.ready = true;
-      if (this.turn === 'working') void this.finishTurn(state !== 'error', state === 'error' ? msg || 'error' : undefined);
+      // A turn picked up after a restart may have missed its `working` report.
+      if (this.turn === 'working' || (this.resumed && this.turn === 'submitted')) void this.finishTurn(state !== 'error', state === 'error' ? msg || 'error' : undefined);
     }
   }
 
@@ -231,6 +289,7 @@ export class TuiRunner implements Runner {
   private async watchScreen(): Promise<void> {
     if (this.dead) return;
     const screen = await this.screen().catch(() => '');
+    if (this.p.backgroundPattern) this.checkBackground(screen);
     if (screen !== this.lastScreen) {
       const blinkOnly = TuiRunner.unblink(screen) === TuiRunner.unblink(this.lastScreen);
       this.lastScreen = screen;
@@ -247,6 +306,7 @@ export class TuiRunner implements Runner {
     if (this.p.osc7501 || this.turn === 'idle') return;
     if (Date.now() - this.submittedAt < 2500 || Date.now() - this.lastChange < 3000) return;
     if (this.p.busyPattern?.test(screen.split('\n').slice(-12).join('\n'))) return;
+    if (this.p.busy?.()) return;
     if (this.dialog().test(screen.split('\n').slice(-15).join('\n'))) {
       if (!this.prompted) {
         this.prompted = true;
@@ -256,6 +316,16 @@ export class TuiRunner implements Runner {
     }
     if (this.p.readyPattern && !this.p.readyPattern.test(screen)) return;
     void this.finishTurn(true);
+  }
+
+  /** Background work counted in the screen's footer (botmux 「後台子任務運行中」). */
+  private checkBackground(screen: string): void {
+    const tail = screen.replace(/\s+$/, '').split('\n').slice(-6).join('\n');
+    const m = tail.match(this.p.backgroundPattern!);
+    const n = m ? Number(m[1]) || 0 : 0;
+    if (n === this.lastBackground) return;
+    this.lastBackground = n;
+    this.ev.background?.(n);
   }
 
   private dialog(): RegExp {
@@ -302,10 +372,10 @@ export class TuiRunner implements Runner {
       }
       return;
     }
-    let turn = db.turn(this.dbSession, this.submittedAt - 1000);
+    let turn = db.turn(this.dbSession, this.turnSince - 1000);
     for (const deadline = Date.now() + 5000; !turn.done && Date.now() < deadline; ) {
       await sleep(400);
-      turn = db.turn(this.dbSession, this.submittedAt - 1000);
+      turn = db.turn(this.dbSession, this.turnSince - 1000);
     }
     if (!turn.items.length) {
       const text = await this.screenSinceAnchor().catch(() => '');
@@ -323,12 +393,17 @@ export class TuiRunner implements Runner {
     if (turn.usage) this.ev.usage?.(turn.usage);
   }
 
-  private follow(file: string, fromEnd = false): void {
+  private follow(file: string, fromEnd = false, at?: number): void {
     if (this.transcript === file) return;
     this.transcript = file;
     this.tPartial = '';
-    this.tOffset = fromEnd && fs.existsSync(file) ? fs.statSync(file).size : 0;
+    this.tOffset = at !== undefined ? at : fromEnd && fs.existsSync(file) ? fs.statSync(file).size : 0;
     this.every(500, () => this.readTranscript());
+  }
+
+  /** Transcript read position (complete lines), persisted with the turn for a daemon restart. */
+  position(): { transcript?: string; offset: number } {
+    return { transcript: this.transcript, offset: Math.max(0, this.tOffset - Buffer.byteLength(this.tPartial)) };
   }
 
   private locateTranscript(): void {
@@ -419,15 +494,16 @@ export class TuiRunner implements Runner {
     } else {
       const lines = text.split('\n');
       for (let i = 0; i < lines.length; i++) {
-        if (lines[i]) await tmux(['send-keys', '-t', this.target, '-l', lines[i]]);
+        if (lines[i]) await tmux(['send-keys', '-t', this.target, '-l', '--', lines[i]]);
         if (i < lines.length - 1) await tmux(['send-keys', '-t', this.target, this.p.newlineKey ?? 'M-Enter']);
       }
     }
     await sleep(300);
     await tmux(['send-keys', '-t', this.target, 'Enter']);
     this.turn = 'submitted';
-    this.submittedAt = Date.now();
+    this.submittedAt = this.turnSince = Date.now();
     this.lastChange = Date.now();
+    this.resumed = false;
     setTimeout(() => this.locateTranscript(), 3000);
   }
 
@@ -436,7 +512,15 @@ export class TuiRunner implements Runner {
     if (this.turn !== 'idle') return;
     this.turn = 'submitted';
     this.submittedAt = Date.now();
+    // After a restart the database query starts at the turn's original start.
+    this.turnSince = this.resumed && this.o.resumeTurnAt ? this.o.resumeTurnAt : this.submittedAt;
     this.lastChange = Date.now();
+    const ended = this.endedWhileDown;
+    this.endedWhileDown = undefined;
+    if (ended) {
+      log(`tmux: ${this.o.sessionName} finished its turn while tgmux was down`);
+      setTimeout(() => void this.finishTurn(ended.ok, ended.error), 300);
+    }
   }
 
   async interrupt(): Promise<boolean> {

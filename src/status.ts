@@ -57,6 +57,8 @@ export interface StatusModel {
   stalledMs?: number;
   /** Hint line under a stalled header (which buttons to try). */
   stallHint?: string;
+  /** Background subtasks still running after the main turn ended (botmux 「主回合已結束 · 後台子任務運行中」). */
+  background?: number;
 }
 
 /** Sub-agent tool calls still in flight. */
@@ -89,10 +91,16 @@ export function isRunning(p: Phase): boolean {
   return p !== 'done' && p !== 'error' && p !== 'interrupted';
 }
 
+/** The main turn is over but background subtasks still run (shown instead of the done label). */
+export function backgroundWait(m: Pick<StatusModel, 'phase' | 'background'>): number {
+  return m.phase === 'done' && (m.background ?? 0) > 0 ? m.background! : 0;
+}
+
 /** "<b>🔧 執行工具</b> · claude · 1m05s · <code>Bash: npm test</code>" */
 export function statusHeader(m: StatusModel, argMax = 60): string {
   const stalled = isStalled(m);
-  const parts = [`<b>${stalled ? stalledLabel() : PHASE_LABEL[m.phase]}</b>`];
+  const bg = backgroundWait(m);
+  const parts = [`<b>${stalled ? stalledLabel() : bg ? t('core.status.background', { n: bg }) : PHASE_LABEL[m.phase]}</b>`];
   if (stalled) parts.push(t('core.status.lastAction', { m: Math.floor(m.stalledMs! / 60_000) }));
   if (m.agent) parts.push(escapeHtml(m.agent));
   parts.push(fmtElapsed(m.elapsedMs));
@@ -157,5 +165,5 @@ export function statusPanel(m: StatusModel, budget: number): string {
     const s = parts.join('\n');
     if (s.length <= budget) return s;
   }
-  return `<b>${isStalled(m) ? stalledLabel() : PHASE_LABEL[m.phase]}</b>`;
+  return `<b>${isStalled(m) ? stalledLabel() : backgroundWait(m) ? t('core.status.background', { n: backgroundWait(m) }) : PHASE_LABEL[m.phase]}</b>`;
 }

@@ -55,6 +55,12 @@ export interface RunnerEvents {
   ask?(req: AskRequest): void;
   /** The CLI named its own session (Claude bare `/rename` -> transcript `custom-title`). */
   title?(name: string): void;
+  /**
+   * Background work the agent started is still running (Claude background agents / shells, Codex
+   * collab agents). Reported when the count changes; while the main turn is over and n > 0 the card
+   * shows "main turn ended · background subtasks running (n)".
+   */
+  background?(n: number): void;
 }
 
 export interface PermissionRequest {
@@ -106,6 +112,11 @@ export interface RunnerOptions {
   agentOptions: Record<string, unknown>;
   systemPrompt: string;
   env: NodeJS.ProcessEnv;
+  /**
+   * A turn that started at this time (ms) was in flight when the daemon stopped: pick it up again
+   * (Codex replays the turn's items from the thread; TUIs keep watching the screen).
+   */
+  resumeTurnAt?: number;
   /** Run the CLI inside a bubblewrap file sandbox (see sandbox.ts). */
   sandbox?: boolean | { rw?: string[]; ro?: string[]; net?: boolean };
 }

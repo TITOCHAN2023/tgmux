@@ -6,6 +6,7 @@ import { log, warn } from '../log.js';
 import { sandboxArgv } from './sandbox.js';
 import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
 import { ClaudeTranscriptUsage } from './usage.js';
+import { ClaudeBackground } from './background.js';
 
 /** How long a forwarded AskUserQuestion may wait for the Telegram answer (seconds, Claude hook timeout). */
 export const ASK_HOOK_TIMEOUT_S = 35 * 60;
@@ -76,6 +77,8 @@ export class TmuxRunner implements Runner {
   private liveTimer?: NodeJS.Timeout;
   private dead = false;
   private usage = new ClaudeTranscriptUsage();
+  /** Background agents / shells still running (status card after the main turn). */
+  private bg = new ClaudeBackground();
   /** The current turn already ended (Stop hook or turn-end marker); reset by the next prompt. */
   private turnEnded = true;
   private endedByFallback = false;
@@ -253,6 +256,7 @@ export class TmuxRunner implements Runner {
     const u = this.usage.flush();
     if (u) this.ev.usage?.(u);
     this.ev.turnEnd({ ok: true });
+    if (this.bg.count) this.ev.background?.(this.bg.count);
   }
 
   private markReady(): void {
@@ -306,6 +310,8 @@ export class TmuxRunner implements Runner {
       return;
     }
     if (e.isSidechain) return;
+    // Background work changed: report it (the card shows it once the main turn is over).
+    if (this.bg.observe(e)) this.ev.background?.(this.bg.count);
     // `/rename` (bare: Claude picks the name) is recorded as a custom-title entry.
     if (e.type === 'custom-title' && typeof e.customTitle === 'string' && e.customTitle.trim()) {
       this.ev.title?.(e.customTitle.trim().slice(0, 64));

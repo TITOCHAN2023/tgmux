@@ -104,6 +104,7 @@ export class ReplyStream {
   private note?: string;
   private endedAt = 0;
   private usageNote = '';
+  private background = 0;
   private chain: Promise<void> = Promise.resolve();
   private timer?: NodeJS.Timeout;
   private typingTimer?: NodeJS.Timeout;
@@ -301,6 +302,22 @@ export class ReplyStream {
     if (!this.running) void this.enqueue();
   }
 
+  /**
+   * Background subtasks still running (runner `background` event). Shown once the main turn is done
+   * (「主回合已結束 · 後台子任務運行中（N）」); a finished card is edited when the count changes.
+   */
+  setBackground(n: number): void {
+    const v = Math.max(0, Math.floor(n) || 0);
+    if (v === this.background) return;
+    this.background = v;
+    if (!this.running && this.phase === 'done') void this.enqueue();
+  }
+
+  /** Background subtasks known to run (tests / status). */
+  get backgroundTasks(): number {
+    return this.background;
+  }
+
   /** Drop the buttons of a finished reply (a newer reply took over). */
   clearButtons(): void {
     if (this.running || this.buttonsCleared) return;
@@ -339,8 +356,18 @@ export class ReplyStream {
       showTools: this.opts.showTools !== false,
       thinking: this.thinking,
       note: this.note,
+      ...(this.background ? { background: this.background } : {}),
       ...(stall > 0 && this.running && idle >= stall ? { stalledMs: Math.max(idle, STALL_MS), stallHint: this.stallHint() } : {}),
     };
+  }
+
+  /** The last text block (the agent's last message of the turn). */
+  lastText(): string {
+    for (let i = this.texts.length - 1; i >= 0; i--) {
+      const v = this.texts[i].replace(/^\n+/, '').replace(/\s+$/, '');
+      if (v) return v;
+    }
+    return '';
   }
 
   /** Plain text of the reply so far (workflows pass it to the next step). */
