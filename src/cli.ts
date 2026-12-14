@@ -29,6 +29,8 @@ import { runDoctor } from './doctor.js';
 import { formatCode, mintPairingCode } from './pairing.js';
 import { printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
 import { runSetup } from './setup.js';
+import { UsageLedger } from './usage/ledger.js';
+import { usageCmd } from './usage/cli.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -59,6 +61,8 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
   tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
+  tgmux usage [--since 7d] [--until T] [--by day|agent|chat|session|model] [--json]
+                             token usage from the ledger ($TGMUX_HOME/usage/usage-YYYY-MM-DD.jsonl)
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -113,6 +117,8 @@ async function main(argv: string[]): Promise<number> {
       return attach(rest[0]);
     case 'dashboard':
       return dashboardCommand(rest);
+    case 'usage':
+      return usageCmd(rest);
     default:
       process.stdout.write(USAGE);
       return cmd ? 1 : 0;
@@ -236,6 +242,15 @@ async function start(consoleMode: boolean): Promise<number> {
     bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.list(target)))}</pre>`,
   };
 
+  // Usage ledger and history access for /fork (before restore() starts any runner). One Manager serves
+  // every bot, so the bot id is resolved per session: ledger and history records keep each bot apart.
+  const configure = (m: Manager): Manager => {
+    m.setUsageLedger(new UsageLedger(path.join(paths.home, 'usage')), (name) => historyBot(name));
+    if (history) m.setHistoryReader((q) => history.query({ ...q, bot: historyBot(q.bot) }));
+    return m;
+  };
+  configure(manager);
+
   if (consoleMode) {
     // Console impersonates every configured bot; prefix a line with "@<bot> " to talk to another one.
     const shared = new ConsoleTransport();
@@ -262,7 +277,7 @@ async function start(consoleMode: boolean): Promise<number> {
         }
         if (m) {
           const out = await manager.command(target, m[1].toLowerCase(), m[2]);
-          if (out !== undefined) await router.send(target, out);
+          if (out) await router.send(target, out); // '' = the manager already replied
           if (out !== undefined || m[1] === 'stop') return;
         }
         void manager.onMessage({ target, text: line });
@@ -390,7 +405,7 @@ async function list(): Promise<number> {
   if (!rows.length) console.log('no active sessions');
   for (const r of rows) {
     const where = `${r.target.chatId}${r.target.threadId ? '/' + r.target.threadId : ''}`;
-    console.log(`${r.id.slice(0, 8)}  ${String(r.agent).padEnd(14)}  ${r.busy ? 'busy' : r.running ? 'idle' : 'stopped'}  ${where}  ${r.cwd}${r.attach ? '  → ' + r.attach : ''}`);
+    console.log(`${r.id.slice(0, 8)}${r.title ? `  [${r.title}]` : ''}  ${String(r.agent).padEnd(14)}  ${r.busy ? 'busy' : r.running ? 'idle' : 'stopped'}  ${where}  ${r.cwd}${r.attach ? '  → ' + r.attach : ''}`);
   }
   return 0;
 }

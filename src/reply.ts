@@ -16,6 +16,9 @@ export class ReplyStream {
   private rendered: string[] = [];
   private state: 'running' | EndState = 'running';
   private footer = '';
+  private endNote?: string;
+  private endSecs = 0;
+  private usageNote = '';
   private chain: Promise<void> = Promise.resolve();
   private timer?: NodeJS.Timeout;
   private typingTimer?: NodeJS.Timeout;
@@ -26,7 +29,7 @@ export class ReplyStream {
   constructor(
     private tx: Transport,
     private target: Target,
-    private opts: { intervalMs: number; stopData?: string; replyTo?: number },
+    private opts: { intervalMs: number; stopData?: string; replyTo?: number; /** Show tool-call lines (/cot). Default true. */ showTools?: boolean },
   ) {
     this.typingTimer = setInterval(() => this.tx.typing(target).catch(() => {}), 4500);
     this.tx.typing(target).catch(() => {});
@@ -56,6 +59,10 @@ export class ReplyStream {
   }
 
   tool(line: string): void {
+    if (this.opts.showTools === false) {
+      this.newTextBlock = true;
+      return;
+    }
     this.items.push({ kind: 'tool', s: line.replace(/\s+/g, ' ').slice(0, 200) });
     this.newTextBlock = true;
     this.schedule();
@@ -65,13 +72,31 @@ export class ReplyStream {
     if (this.state !== 'running') return;
     this.state = state;
     clearInterval(this.typingTimer);
-    const secs = Math.round((Date.now() - this.startedAt) / 1000);
-    const icon = state === 'done' ? '✓' : state === 'interrupted' ? '⏹' : '✗';
-    const label = state === 'done' ? '完成' : state === 'interrupted' ? '已中斷' : '出錯';
-    this.footer = `<i>${icon} ${label} · ${secs}s${note ? ' · ' + escapeHtml(note) : ''}</i>`;
+    this.endSecs = Math.round((Date.now() - this.startedAt) / 1000);
+    this.endNote = note;
+    this.renderFooter();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     await this.enqueue();
+  }
+
+  /** Token / context usage shown in the final footer. May arrive after finish(); then the footer is edited once more. */
+  setUsage(text: string): void {
+    if (text === this.usageNote) return;
+    this.usageNote = text;
+    if (this.state !== 'running') {
+      this.renderFooter();
+      void this.enqueue();
+    }
+  }
+
+  private renderFooter(): void {
+    const state = this.state;
+    const icon = state === 'done' ? '✓' : state === 'interrupted' ? '⏹' : '✗';
+    const label = state === 'done' ? '完成' : state === 'interrupted' ? '已中斷' : '出錯';
+    const note = this.endNote;
+    const usage = this.usageNote ? ` · ${escapeHtml(this.usageNote)}` : '';
+    this.footer = `<i>${icon} ${label} · ${this.endSecs}s${note ? ' · ' + escapeHtml(note) : ''}${usage}</i>`;
   }
 
   private raw(): string {

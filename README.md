@@ -17,6 +17,8 @@ Bridge Telegram chats to [Claude Code](https://docs.anthropic.com/en/docs/claude
 - `tgmux send`：Claude 可以主動傳訊息或檔案回聊天室
 - 會話持久化：daemon 重啟後，stream 模式用 `--resume` 接續，tmux 模式直接接回還在跑的 tmux
 - 使用者白名單（`allowedUsers`）
+- 會話管理：`/sessions` 列出並恢復關閉的會話、`/resume`、`/retry`、`/rename`、`/restart`、`/fork`（分叉到新話題，繼承上下文）
+- 用量帳本：每回合的 token 用量寫進 `~/.tgmux/usage/`，回覆結尾顯示輸入／輸出 token 與上下文用量，`/usage`、`tgmux usage`、後台「用量」頁可查
 - 定時任務：`/schedule` 和 `tgmux schedule`（cron、`every 2h`、`30m`、`每天9:00`、`--until-done` 跟進）
 - 一個 daemon 跑多個 bot，同一個群裡分工；`tgmux bots`、`tgmux handoff` 讓 bot 互相交接
 
@@ -78,6 +80,7 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
 | `extraArgs` | `[]` | 每次啟動 claude 時額外加上的參數 |
 | `idleMinutes` | `30` | stream 模式閒置多久就停掉行程（會話保留，下次會接續） |
 | `editIntervalMs` | `1500` | 串流訊息兩次編輯之間的最短間隔 |
+| `showUsageInFooter` | `true` | CLI 有回報用量時，在回覆結尾顯示輸入／輸出 token 和上下文用量 |
 | `timezone` | 主機時區 | 定時任務用的 IANA 時區（例如 `Asia/Taipei`）；環境變數 `TGMUX_TIMEZONE` 優先 |
 | `bots` | 無（單一 bot） | 多個 bot，見下方「多 bot 協作」 |
 | `dashboard` | `{"enabled": true, "host": "127.0.0.1", "port": 7895}` | 管理後台；另可設 `publicUrl`（反向代理後的網址）、`termLinkMinutes`（可寫終端連結有效分鐘數，預設 60） |
@@ -125,15 +128,35 @@ tgmux service uninstall
 | `/mode stream\|tmux` | 切換執行模式 |
 | `/attach` | 顯示 tmux attach 指令 |
 | `/term` | 取得可寫網頁終端連結（一律私訊給你，不會發在群組） |
-| `/close` | 關閉會話 |
+| `/close` | 關閉會話（紀錄保留，之後可用 `/resume` 回來） |
+| `/sessions` | 列出這個聊天（含所有話題）進行中和最近關閉的會話，已關閉的有「▶ 恢復」按鈕 |
+| `/resume [id]` | 恢復已關閉的會話：同一個 agent、目錄和 CLI 會話（tmux 型的會接回或用 resume 重新啟動）。不帶 id 時恢復這裡最近關閉的那個；這裡已經有會話時，不帶 id 的 `/resume` 會原樣交給 CLI。帶別的聊天的完整會話 id 時，會像 `/fork` 一樣複製一份到這裡 |
+| `/retry` | 重送這個會話的上一則訊息（10 秒冷卻；執行中要先 `/stop`） |
+| `/rename <名稱>` | 幫會話取名，顯示在 `/status`、`/sessions`、管理後台和 `tgmux list` |
+| `/restart` | 重新啟動 CLI 行程，用 resume 接續原本的上下文 |
+| `/fork <任務>` | 分叉出新會話並把任務當第一則訊息。Claude 用 `--resume <id> --fork-session`、Codex 用 `thread/fork`，完整繼承上下文；其他 CLI 會附上原會話近期對話紀錄的摘要。Forum 超級群（bot 需有管理話題權限）和開了話題的私聊會建立新話題；其他聊天則由新會話取代目前會話（原會話可用 `/resume` 回去） |
+| `/cot on\|off` | 顯示或隱藏回覆裡的工具呼叫行（🔧），整個聊天適用 |
+| `/usage` | 目前會話、這個聊天今天和近 7 天的 token 用量 |
 | `/schedule …` | 定時任務：`/schedule 每天9:00 內容` 新增，`/schedule list`、`/schedule remove\|pause\|resume\|run <id>` 管理 |
 | `/bots` | 列出這個 daemon 的 bot 和它們在不在這個聊天室 |
 
 其他以 `/` 開頭的訊息會原樣交給 Claude。
 
+## 用量帳本與 `tgmux usage`
+
+CLI 每回合回報的 token 用量（輸入、輸出、快取讀、快取寫，有的話還有費用和上下文用量）會寫進 `~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`（UTC 日期、只附加、權限 600），格式對齊 botmux 的 usage ledger：每行自帶 `recordId`、時間、會話／bot／聊天／話題、觸發的使用者 id、本回合增量和會話累計值；CLI 啟動時和第一次拿到 CLI 會話 id 時會寫一筆 `kind:"ownership"` 的零值標記。統計時依 `(bot, recordId)` 去重、排除標記，只加總增量欄位。
+
+只記錄 CLI 自己回報的數字，不從文字估算；不回報用量的 CLI 就不會有紀錄，回覆結尾也不顯示。
+
+```bash
+tgmux usage                       # 近 7 天，依日期
+tgmux usage --since 30d --by agent
+tgmux usage --by chat --json      # --by day|agent|chat|session|model
+```
+
 ## 管理後台與網頁終端
 
-daemon 啟動時會在 `127.0.0.1:7895` 開一個管理後台，可以看會話列表（agent、聊天／話題、目錄、狀態、attach 指令）、中斷回合、關閉會話，也能看設定（機敏欄位已遮蔽）、各 agent 的執行檔找不找得到，以及 daemon 最近的日誌。
+daemon 啟動時會在 `127.0.0.1:7895` 開一個管理後台，可以看會話列表（名稱、agent、聊天／話題、目錄、狀態、attach 指令）、中斷回合、關閉會話、依日期／agent／聊天／會話／模型查看 token 用量，也能看設定（機敏欄位已遮蔽）、各 agent 的執行檔找不找得到，以及 daemon 最近的日誌。
 
 ```bash
 tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽器開
@@ -199,6 +222,7 @@ tgmux schedule done <id|self> --note "已切回主幹"
 - 每個 bot 的 token 存在加密 secret 裡：第一個 bot 沿用 `bot-token`，其他是 `bot-token-<name>`（可用 `tokenSecret` 改名），用 `tgmux secret set bot-token-codex` 寫入，或設環境變數 `TGMUX_BOT_TOKEN_CODEX`。
 - 每個 bot 可以有自己的 `allowedUsers`（沒寫就用全域的）。
 - 會話、偏好（`/cd`、`/agent`）和訊息紀錄都按 bot 分開：同一個話題裡兩個 bot 各有各的會話。會話鍵是 `<bot>/<chatId>:<threadId>`；舊版單 bot 的狀態啟動時自動歸到第一個 bot。沒設定 `bots` 時這個 bot 叫 `main`，所以從單 bot 改成多 bot 時，第一個 bot 的 `name` 請用 `main`，既有會話才接得上。
+- `/sessions`、`/resume`、`/fork` 只看得到、恢復得了目前這個 bot 的會話；`/cot` 和 `/usage` 也是按 bot 計算。
 - 沒有 `bots` 欄位時行為和以前一樣。
 
 在會話裡：

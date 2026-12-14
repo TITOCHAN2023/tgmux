@@ -31,6 +31,8 @@ import {
 import { baseUrl, dashboardSettings, isLoopbackHost, type DashboardSettings } from './settings.js';
 import type { ScheduleBackend } from '../schedule/index.js';
 import { captureScreen, pasteText, sendKeys, sendText, MAX_PASTE } from './terminal.js';
+import { parseTime } from '../history/cli.js';
+import type { UsageGroupBy, UsageSummary } from '../usage/ledger.js';
 
 const WEB_DIR = fileURLToPath(new URL('../../web/dashboard/', import.meta.url));
 
@@ -43,7 +45,11 @@ export interface DashboardBackend {
   isActiveSession(id: string): boolean;
   /** Schedules tab (src/schedule/); absent = no schedules API. */
   schedules?: ScheduleBackend;
+  /** Usage ledger summary (read-only). */
+  usageSummary?(q: { since?: number; until?: number; by: UsageGroupBy }): UsageSummary;
 }
+
+const USAGE_GROUPS: UsageGroupBy[] = ['day', 'agent', 'chat', 'session', 'model'];
 
 /** Terminal I/O; swapped out in tests. */
 export interface TerminalIo {
@@ -204,6 +210,7 @@ export class Dashboard {
       }
       if (p === '/api/agents') return this.json(res, 200, { agents: this.agents() });
       if (p === '/api/config') return this.json(res, 200, { config: redact(this.cfg), dashboard: this.publicSettings() });
+      if (p === '/api/usage') return this.usage(res, url);
       if (p === '/api/logs') {
         const n = Math.min(1000, Math.max(1, Number(url.searchParams.get('n')) || 200));
         return this.json(res, 200, { lines: recentLogs(n) });
@@ -273,6 +280,24 @@ export class Dashboard {
     res.setHeader('Set-Cookie', buildSetCookie(mintSessionCookie(token), this.secure()));
     res.writeHead(303, { Location: clean.startsWith('/') && !clean.startsWith('//') ? clean : '/' });
     res.end();
+  }
+
+  /** GET /api/usage?since=7d&until=&by=day — read-only ledger summary. */
+  private usage(res: http.ServerResponse, url: URL): void {
+    if (!this.backend.usageSummary) return this.json(res, 404, { error: 'usage ledger unavailable' });
+    const by = (url.searchParams.get('by') || 'day') as UsageGroupBy;
+    if (!USAGE_GROUPS.includes(by)) return this.json(res, 400, { error: 'bad by' });
+    let since: number;
+    let until: number | undefined;
+    try {
+      since = parseTime(url.searchParams.get('since') || '7d');
+      const u = url.searchParams.get('until');
+      until = u ? parseTime(u) : undefined;
+    } catch {
+      return this.json(res, 400, { error: 'bad time' });
+    }
+    if (Date.now() - since > 366 * 86400_000) return this.json(res, 400, { error: 'range too large (max 366 days)' });
+    return this.json(res, 200, this.backend.usageSummary({ since, until, by }));
   }
 
   private publicSettings() {

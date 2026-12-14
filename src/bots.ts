@@ -91,6 +91,11 @@ export class BotRouter implements Transport {
   react(t: Target, id: number, emoji: string) {
     return this.of(t).react(t, id, emoji);
   }
+  createTopic(chatId: number, name: string, bot?: string): Promise<number> {
+    const tx = this.of({ chatId, bot });
+    if (!tx.createTopic) return Promise.reject(new Error('topics are not supported here'));
+    return tx.createTopic(chatId, name);
+  }
 }
 
 /** Runtime facts about a running bot. */

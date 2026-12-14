@@ -39,6 +39,8 @@ test('store: legacy single-bot keys migrate to the primary bot; bots get separat
     sessions: { s1: { id: 's1', key: '100:0', target: { chatId: 100 }, cwd: '/', agent: 'fake', secret: 'x', status: 'active', createdAt: 1, updatedAt: 1 } },
     active: { '100:0': 's1' },
     prefs: { '100:0': { cwd: '/tmp' } },
+    chats: { '100': { cot: false } },
+    v: 2,
   };
   fs.writeFileSync(file, JSON.stringify(legacy));
   setPrimaryBot('claude');
@@ -49,6 +51,10 @@ test('store: legacy single-bot keys migrate to the primary bot; bots get separat
     assert.equal(st.activeFor(keyOf(a))?.id, 's1');
     assert.equal(st.get('s1')!.target.bot, 'claude');
     assert.equal(st.prefs('claude/100:0').cwd, '/tmp');
+    assert.equal(st.chatSettings(100).cot, false);
+    assert.equal(st.chatSettings(100, 'codex').cot, undefined);
+    assert.equal(st.listForChat(100).length, 1);
+    assert.equal(st.listForChat(100, 'codex').length, 0);
     // In-memory only until the daemon writes.
     assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).active['100:0']);
     // A second bot in the same chat has its own session.

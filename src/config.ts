@@ -98,6 +98,8 @@ export interface Config {
   idleMinutes: number;
   /** Min interval between edits of one streaming message. */
   editIntervalMs: number;
+  /** Show token in/out and context usage in the reply footer when the CLI reports them. Default true. */
+  showUsageInFooter?: boolean;
 }
 
 export const HOME = process.env.TGMUX_HOME || path.join(os.homedir(), '.tgmux');
