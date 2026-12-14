@@ -73,6 +73,10 @@ export interface Runner {
   sendKeys?(...keys: string[]): Promise<void>;
   /** Shell command to attach a terminal, if supported. */
   attachCommand?(): string;
+  /** Set the CLI's own session/thread name (/rename). Resolves false when the CLI cannot do it now. */
+  setName?(name: string): Promise<boolean>;
+  /** setName works during a turn (protocol call), instead of typing into a busy TUI. */
+  readonly setNameWhileBusy?: boolean;
 }
 
 export interface RunnerOptions {

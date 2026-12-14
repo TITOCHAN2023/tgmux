@@ -6,6 +6,8 @@ readline.createInterface({ input: process.stdin }).on('line', (l) => {
   const m = JSON.parse(l);
   if (m.method === 'initialize') out({ id: m.id, result: {} });
   else if (m.method === 'thread/start' || m.method === 'thread/resume') out({ id: m.id, result: { thread: { id: 'th1' } } });
+  // An older app-server without thread/name/set is simulated by the name "OLD".
+  else if (m.method === 'thread/name/set') out(m.params?.name === 'OLD' ? { id: m.id, error: { code: -32601, message: 'Method not found' } } : m.params?.threadId === 'th1' ? { id: m.id, result: {} } : { id: m.id, error: { code: -32000, message: 'no such thread' } });
   else if (m.method === 'turn/start') {
     out({ id: m.id, result: { turn: { id: 'tu1' } } });
     out({ method: 'turn/started', params: { threadId: 'th1', turn: { id: 'tu1' } } });

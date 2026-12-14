@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import { paths } from './config.js';
 import { callIpc } from './ipc.js';
+import { sessionAuthFromEnv } from './turn-cred.js';
 import { agyAskFromHook, agyHookOutput, claudeAskFromHook, claudeHookOutput } from './runners/ask.js';
 import type { AskRequest } from './runners/types.js';
 
@@ -18,9 +19,8 @@ export async function runAskHook(kind: 'claude' | 'agy'): Promise<number> {
   try {
     raw = fs.readFileSync(0, 'utf8');
   } catch {}
-  const session = process.env.TGMUX_SESSION;
-  const secret = process.env.TGMUX_SECRET;
-  if (!session || !secret) return 0;
+  const auth = sessionAuthFromEnv(paths.run);
+  if (!auth) return 0;
   let payload: unknown;
   try {
     payload = JSON.parse(raw || '{}');
@@ -31,7 +31,7 @@ export async function runAskHook(kind: 'claude' | 'agy'): Promise<number> {
   if (!req) return 0;
   let res: { answers?: string[][] | null; reason?: string };
   try {
-    res = await callIpc(paths.sock, { op: 'ask', session, secret, agent: kind, questions: req.questions, timeoutMs: ASK_WAIT_MS }, ASK_WAIT_MS + 30_000);
+    res = await callIpc(paths.sock, { op: 'ask', ...auth, agent: kind, questions: req.questions, timeoutMs: ASK_WAIT_MS }, ASK_WAIT_MS + 30_000);
   } catch {
     return 0; // daemon unreachable: let the CLI ask in its own terminal
   }

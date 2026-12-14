@@ -164,20 +164,31 @@ export function redeemPairingCode(userId: number, code: string, limiter: PairLim
   return { ok: true, admin };
 }
 
-/** Add a user to config.json, keeping every other field as written. */
-export function addAllowedUser(userId: number): { admin: boolean } {
+/**
+ * Read-modify-write config.json with the atomic 0600 writer, keeping every field the
+ * callback does not touch as written (pairing, /admin).
+ */
+export function updateConfigFile<T>(mutate: (raw: Record<string, any>) => T): T {
   ensureHome();
   let raw: Record<string, any> = {};
   if (fs.existsSync(paths.config)) raw = JSON.parse(fs.readFileSync(paths.config, 'utf8'));
-  const users: number[] = (raw.allowedUsers || []).map(Number).filter(Number.isFinite);
-  if (!users.includes(userId)) users.push(userId);
-  raw.allowedUsers = users;
-  const admins: number[] = (raw.admins || []).map(Number).filter(Number.isFinite);
-  const admin = admins.length === 0 || admins.includes(userId);
-  if (admins.length === 0) admins.push(userId);
-  raw.admins = admins;
+  const out = mutate(raw);
   writeAtomic(paths.config, JSON.stringify(raw, null, 2) + '\n');
-  return { admin };
+  return out;
+}
+
+/** Add a user to config.json, keeping every other field as written. */
+export function addAllowedUser(userId: number): { admin: boolean } {
+  return updateConfigFile((raw) => {
+    const users: number[] = (raw.allowedUsers || []).map(Number).filter(Number.isFinite);
+    if (!users.includes(userId)) users.push(userId);
+    raw.allowedUsers = users;
+    const admins: number[] = (raw.admins || []).map(Number).filter(Number.isFinite);
+    const admin = admins.length === 0 || admins.includes(userId);
+    if (admins.length === 0) admins.push(userId);
+    raw.admins = admins;
+    return { admin };
+  });
 }
 
 /** Bot reply text for a pairing attempt (zh-TW). */

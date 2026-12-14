@@ -186,6 +186,20 @@ abstract class CodexBase implements Runner {
     r(optionId);
   }
 
+  readonly setNameWhileBusy = true;
+
+  /** app-server `thread/name/set` (present in the v2 schema; older servers answer "method not found"). */
+  async setName(name: string): Promise<boolean> {
+    if (!this.rpc || !this.threadId || this.closed) return false;
+    try {
+      await this.rpc.call('thread/name/set', { threadId: this.threadId, name });
+      return true;
+    } catch (e: any) {
+      if (/method not found|unknown (method|variant)|-32601/i.test(String(e?.message))) return false;
+      throw e;
+    }
+  }
+
   async send(text: string): Promise<void> {
     if (this.inTurn) {
       this.queue.push(text);

@@ -90,6 +90,7 @@ export interface HistoryIpcReq {
   op: 'history';
   session: string;
   secret: string;
+  turn?: string;
   scope?: HistoryScope;
   limit?: number;
   since?: number;
@@ -100,12 +101,16 @@ export interface HistoryIpcReq {
 /** Daemon side of `tgmux history`: authenticate the session, then read only its own chat/topic. */
 export async function handleHistoryIpc(
   req: HistoryIpcReq,
-  deps: { getSession: (id: string) => SessionRec | undefined; history?: HistoryBackend; bot?: string },
+  deps: { getSession: (id: string) => SessionRec | undefined; history?: HistoryBackend; bot?: string; /** Daemon auth (secret or turn token); default: secret only. */ auth?: (req: HistoryIpcReq) => SessionRec },
 ): Promise<HistoryEvent[]> {
-  const rec = typeof req.session === 'string' ? deps.getSession(req.session) : undefined;
-  if (!rec || typeof req.secret !== 'string' || !timingSafeEqualStr(rec.secret, req.secret)) {
-    audit('ipc.auth_failed', { op: 'history', session: String(req.session).slice(0, 64) });
-    throw new Error('unknown session or bad secret');
+  let rec: SessionRec | undefined;
+  if (deps.auth) rec = deps.auth(req);
+  else {
+    rec = typeof req.session === 'string' ? deps.getSession(req.session) : undefined;
+    if (!rec || typeof req.secret !== 'string' || !timingSafeEqualStr(rec.secret, req.secret)) {
+      audit('ipc.auth_failed', { op: 'history', session: String(req.session).slice(0, 64) });
+      throw new Error('unknown session or bad secret');
+    }
   }
   if (!deps.history) throw new Error('history is disabled in config (history.enabled = false)');
   const scope: HistoryScope = req.scope === 'session' || req.scope === 'chat' ? req.scope : 'topic';

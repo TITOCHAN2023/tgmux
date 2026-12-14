@@ -12,7 +12,7 @@ export function scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /** `tmux -e` flags for the variables a pane needs to call back into tgmux. */
 export function tmuxEnvFlags(env: NodeJS.ProcessEnv, extra: Record<string, string> = {}): string[] {
   const out: string[] = [];
-  for (const k of ['TGMUX_SESSION', 'TGMUX_SECRET', 'TGMUX_SOCK', 'TGMUX_HOME', 'PATH']) {
+  for (const k of ['TGMUX_SESSION', 'TGMUX_SECRET', 'TGMUX_TURN_FILE', 'TGMUX_SOCK', 'TGMUX_HOME', 'PATH']) {
     const v = env[k];
     if (v !== undefined) out.push('-e', `${k}=${v}`);
   }

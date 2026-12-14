@@ -20,22 +20,47 @@ What tgmux defends against:
 | A hook posting fake questions | `ask` IPC calls need the per-session secret; questions are size-bounded and only shown in that session's chat |
 | One session reading another chat's history or posting into another chat | Every `tgmux send` / `tgmux history` / hook call carries a per-session secret; the daemon derives the chat/topic from the session record, never from the caller |
 | A session managing another chat's schedules, or handing off outside its chat | `tgmux schedule` / `tgmux bots` / `tgmux handoff` are authenticated like `tgmux send`; a session only sees and changes schedules of its own bot + chat, and hand-offs always stay in the session's own chat/topic (rate-limited). Host-side `tgmux schedule` without a session (over the `0600` socket) can manage all schedules — the socket, not the session secret, is the boundary against your own OS user |
+| A leaked or stale session credential posting into the chat later (env dumps in logs or transcripts, a background job left running by the agent, a `ps e` / `/proc/<pid>/environ` copy) | Per-turn rotating IPC credentials, see below: chat-acting ops (`send`, `schedule`, `handoff`, `ask`) only work during a turn plus a short grace period, tokens rotate every turn (tmux) or every process (headless), and `/close` / `/restart` revoke them at once |
+| An agent DMing arbitrary users | `tgmux send --dm` only reaches the session's caller (the user who started the latest turn) or a configured admin; other ids are refused and audited |
+| Chat users changing who may use the bot | `/admin` is limited to `admins`; refusals are audited; the last admin cannot be removed or demoted, nobody can revoke themselves; pairing codes are only ever sent by DM |
 | Untrusted hub clients | Bearer tokens (stored as SHA-256 hashes) with per-token bot/chat scope and read/write flags; revocation takes effect immediately |
 
 What it does **not** defend against (be honest about these):
 
-- **Anyone running as your OS user.** The encryption key lives in `~/.tgmux/secrets.key` next to the data, so the same user (or root, or malware running as you) can decrypt everything. Encryption at rest only protects copies of the data that do not include the key. For stronger separation set `TGMUX_MASTER_KEY` from an external secret manager instead of using the key file.
+- **Anyone running as your OS user.** The encryption key lives in `~/.tgmux/secrets.key` next to the data, so the same user (or root, or malware running as you) can decrypt everything. Encryption at rest only protects copies of the data that do not include the key. For stronger separation set `TGMUX_MASTER_KEY` from an external secret manager instead of using the key file. The keychain backend (`tgmux secret backend keychain`) keeps the key off the disk, but a process running as you in your unlocked desktop session can still ask the keychain for it (libsecret has no per-application ACL); it helps against copied home directories and backups, not against local malware.
 - **The AI CLI itself.** It runs as your user with whatever permissions its own permission mode grants. A prompt-injected agent can read files, including `~/.tgmux`. Use `permissionMode` conservatively and run tgmux in a dedicated account or container for untrusted workloads. The optional per-agent `"sandbox": true` (bubblewrap, Linux) narrows this to the working directory, the CLI's own state dirs and read-only tools; it hides `~/.tgmux`, `~/.ssh` and the rest of the home, but `/tmp` is shared, the network is open, and the CLI's own credentials stay readable to it.
 - **Telegram.** Messages pass through Telegram's servers (bot chats are not end-to-end encrypted).
 - **Message history is stored in plain text** (local JSONL files, `0600`) so it can be searched. Set `history.enabled: false` or shorten `history.retentionDays` if that is not acceptable.
 - **Plain HTTP hub.** `tgmux hub serve` speaks plain HTTP and binds to `127.0.0.1` by default. For remote daemons, put a TLS reverse proxy (Caddy, nginx) in front, or use an SSH tunnel / WireGuard. Never expose the plain port to a network.
+
+## Per-turn IPC credentials
+
+Every `tgmux send|history|schedule|bots|handoff|hook` call and the ask hook reach the daemon over the `0600` unix socket and must name their session. On top of the long-lived per-session secret (`TGMUX_SECRET`, stored in `state.json`) the daemon mints short-lived credentials, aligned with botmux's per-turn rotating credentials:
+
+| Agent kind | Delivery | Lifetime |
+|---|---|---|
+| tmux (`claude-tmux`, `codex-tmux`, `tui`) | `$TGMUX_HOME/run/turn/<session>/token`, `0600` in a `0700` dir, replaced atomically when a turn starts; the pane gets its path in `TGMUX_TURN_FILE` (sessions started before this feature find the same default path) | from turn start until turn end + grace (`ipc.turnGraceSeconds`, default 120 s); a new turn starts a new token and caps the previous one at the grace period |
+| headless (`claude-stream`, `codex-app`, `acp`) | `TGMUX_TURN_TOKEN` in the process env, new for every process | while that process lives, and only while a turn is open or in grace |
+
+Rules:
+
+- **Chat-acting ops** (`send` incl. `--dm`, `schedule`, `handoff`, `ask`) accept a valid turn/process token, or the session secret while a turn is open or in grace (`ipc.sessionSecret: "grace"`, the default, which keeps running sessions working after an upgrade). `"never"` accepts only the per-turn credentials; `"always"` restores the old behaviour.
+- **Read ops** (`hook`, `history`, `bots`) still accept the session secret at any time: hooks such as SessionStart fire before any turn exists.
+- `/close` and `/restart` revoke every token of the session and delete its token dir; a process exit revokes its process token. Tokens live only in the daemon's memory, so a daemon restart invalidates them all (the next turn mints new ones).
+- Every refusal is written to the audit log as `ipc.auth_failed` with a reason: `unknown_session`, `bad_secret`, `outside_turn`, `expired_token`, `turn_token_required`.
+- Sandboxed agents (`"sandbox": true`) see only their own token dir: `run/turn` is masked with an empty tmpfs and the session's dir is bound read-only on top.
+
+What this buys: a credential copied out of a turn (a transcript, a log line, a pasted `env`, a forgotten `sleep 600 && tgmux send` job) stops working shortly after the turn ends, and tokens of one turn do not survive `/restart` or `/close`. What it does not: a process running as your OS user during a turn can read the token file (or the session secret from `state.json`) and use it inside that window; the IPC socket, not the token, is the boundary against your own user. The turn window is also only as precise as turn detection: a turn starts when tgmux delivers a message (input typed directly into an attached terminal starts one when its first output is seen) and ends at the CLI's turn-end signal, which for generic TUIs is an idle period.
 
 ## Where things are stored
 
 | Path (under `TGMUX_HOME`, default `~/.tgmux`) | Content | Protection |
 |---|---|---|
 | `secrets.json` | Encrypted secrets (`bot-token`, `hub-token`, …) | AES-256-GCM, random 96-bit nonce per record, record name bound as AAD; `0600` |
-| `secrets.key` | 32-byte master key (not created when `TGMUX_MASTER_KEY` is set) | `0600`, refused if readable by others or a symlink |
+| `secrets.key` | 32-byte master key (not created when `TGMUX_MASTER_KEY` is set; absent with the keychain backend) | `0600`, refused if readable by others or a symlink |
+| `secrets.json.rekey-backup`, `secrets.key.rekey-backup` | Only while `tgmux secret rekey` runs (or after it was cut short): old data and old key | `0600`; removed once the new key is verified |
+| OS keychain item `tgmux-master-key` / `home-<hash>` | Master key with `tgmux secret backend keychain` (libsecret `secret-tool`; macOS `security`, untested) | the keychain's own protection |
+| `run/turn/<session>/token` | Current per-turn IPC token of a tmux session | `0600`, dir `0700`, in-memory validity only |
 | `token` | Legacy plain-text bot token | Migrated into `secrets.json` and deleted on first start |
 | `state.json` | Sessions incl. per-session IPC secrets | `0600` |
 | `schedules.json` | Scheduled prompts, next/last run, ledger | `0600`, atomic writes |
@@ -46,10 +71,13 @@ What it does **not** defend against (be honest about these):
 
 ## Audit events
 
-`user.refused`, `ipc.auth_failed`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, `schedule.add|update|remove|pause|resume|done`, `dashboard.schedule`, `bot.handoff`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
+`user.refused`, `ipc.auth_failed` (with `reason`), `send.dm`, `send.dm_denied`, `send.dm_refused`, `admin.denied|users|pair|revoke|promote|demote|sessions|kill`, `secret.rekey`, `secret.backend`, `session.fork_queued`, `session.create`, `session.close`, `secret.write`, `secret.delete`, `secret.migrate`, `history.read`, `hub.auth_failed`, `hub.forbidden`, `hub.token_create`, `hub.token_revoke`, `schedule.add|update|remove|pause|resume|done`, `dashboard.schedule`, `bot.handoff`, plus hook points for onboarding and the dashboard (`pairing.attempt|success|failed`, `dashboard.login|login_failed|rotate`) via `audit()` in `src/audit.ts`.
 
 ## Rotating credentials
 
 - Bot token: revoke it in @BotFather, then `tgmux secret set bot-token` (reads stdin) and restart. Additional bots (`bots` in config) use `bot-token-<name>`.
-- Master key: there is no in-place re-key yet; delete `secrets.json` and `secrets.key`, then set the secrets again.
+- Master key: `tgmux secret rekey` re-encrypts every secret under a new random key (stored where the old one was: key file or keychain). With `TGMUX_MASTER_KEY`, put the new value in `TGMUX_NEW_MASTER_KEY` first, run `rekey`, then switch `TGMUX_MASTER_KEY` to the new value. Backups of the old data and key are kept until the new key has been verified; if the process dies in between, the next read falls back to the backed-up key and a second `rekey` finishes. Restart the daemon afterwards (it caches the old key).
+- Key location: `tgmux secret backend keychain|file` moves the master key between the `0600` key file and the OS keychain.
+- Session IPC credentials: `/restart` (new process, new tokens) or `/close`. The long-lived session secret itself is not rotated; set `ipc.sessionSecret: "never"` so it no longer acts on the chat.
+- Users: `/admin revoke <userId>` in Telegram (or edit `allowedUsers` and restart).
 - Hub tokens: `tgmux hub token revoke <id>` then `tgmux hub token create`.

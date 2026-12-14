@@ -10,8 +10,10 @@
 - ✅ 會話持久化；重啟後 tmux 接回、headless 用 resume 接續
 - ✅ `tgmux send`（文字和檔案），附件傳入
 - ✅ `/fork`、`/sessions`、`/resume <id>`、`/retry`、`/rename`、`/restart`、`/cot`（關閉的會話保留紀錄；Claude `--fork-session`、Codex `thread/fork`，其他 CLI 用歷史摘要）
-- ⬜ `/rename` 同步 CLI 原生會話名稱；`/fork` 在來源會話忙碌時排隊（目前直接分叉）；`/forklist`
-- ⬜ 主動私訊發起人（需要對方先 /start）
+- ✅ `/rename` 同步 CLI 原生會話名稱（Claude tmux 的 `/rename`、Codex `thread/name/set`；其他 CLI 只改 tgmux 名稱）；`/fork` 在來源會話忙碌時排隊；`/forklist`
+- ✅ 主動私訊發起人：`tgmux send --dm caller|<userId>`（只限發起人或管理者；對方沒 /start 過時回報清楚的錯誤）
+- ⬜ `/rename` 不帶名稱時讓 Claude 自己取名（botmux 的 bareRenamePassthrough）；Claude `/rename` 尚未在真機上驗證（付費 CLI）
+- ⬜ `/fork` 排隊在 daemon 重啟後不保留（botmux 也是請使用者重送）
 
 ## CLI 接入（tmux 優先）
 - ✅ Claude Code：tmux TUI，用 hooks 和 transcript 取得輸出
@@ -30,7 +32,8 @@
 - ✅ `/pair <code>` 配對流程（一次性配對碼、雜湊存放、限速），`tgmux pair` 產生新碼；第一位配對者成為 admin
 - ✅ `tgmux doctor`：檢查 node、tmux、各 CLI、token、Telegram 連線（proxy）、socket、檔案權限、保活狀態
 - ✅ 服務安裝：`tgmux service install|uninstall`（systemd user unit，否則 cron + scripts/run.sh），加上 `tgmux start -d|stop|restart|status|logs`
-- ⬜ `admins` 目前只記錄，還沒有管理者專屬指令（例如在 Telegram 裡移除使用者、產生配對碼）
+- ✅ 管理者指令：`/admin users|pair|revoke|promote|demote|sessions|kill`（原子寫回 config.json、即時生效、稽核）
+- ⬜ `/admin` 依 bot 分開的權限（目前 `admins` 是全域的）；指令選單依身分顯示（BotCommandScope）
 
 ## 管理後台（subagent B）
 - ✅ Web Dashboard：會話列表、中斷、關閉、狀態、設定（遮蔽機敏欄位）、agents 執行檔檢查、日誌
@@ -44,9 +47,11 @@
 - ✅ 訊息紀錄（JSONL，依聊天室／話題）＋ `tgmux history`（session／topic／chat 範圍、時間與關鍵字篩選、保存期限）
 - ✅ 中心化 hub：`tgmux hub serve`、token 雜湊存放與 bot／chat 範圍、冪等寫入、本機 spool 重試
 - ✅ 稽核日誌（`~/.tgmux/audit/`），onboarding 和 dashboard 可直接呼叫 `audit()`
-- ⬜ 主金鑰輪換（re-key）、系統 keychain 後端（macOS Keychain、libsecret）
+- ✅ 主金鑰輪換 `tgmux secret rekey`（備份到成功為止、失敗還原、中斷可自動接續；`TGMUX_MASTER_KEY` 用 `TGMUX_NEW_MASTER_KEY` 輪換）
+- 🚧 系統 keychain 後端 `tgmux secret backend keychain|file`：Linux libsecret（`secret-tool`，以假 CLI 測試）✅；macOS `security` 已實作未實測
 - ⬜ 歷史改用 SQLite（介面已抽出 `HistoryBackend`）、全文索引
-- ⬜ 每回合輪換的 IPC 憑證（botmux 的 per-turn credentials）；目前是每會話固定 secret
+- ✅ 每回合輪換的 IPC 憑證（tmux：0600 token 檔；headless：每行程環境變數；對聊天室動作的指令只在回合中與寬限期有效；`/close`、`/restart` 作廢；`ipc.sessionSecret` 控制舊 secret）
+- ⬜ 每回合憑證：daemon 重啟後保留進行中回合的憑證；hook 也改用短期憑證後移除環境變數裡的長期 secret
 - ⬜ hub 速率限制、hub 端 TLS 直接支援、引用訊息（reply_to）存進紀錄
 
 ## 之後

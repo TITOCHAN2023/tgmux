@@ -191,6 +191,13 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   const byDepth = (a: string, b: string) => a.split('/').length - b.split('/').length || a.localeCompare(b);
   for (const p of [...ro].sort(byDepth)) args.push('--ro-bind', p, p);
   for (const p of [...rw].sort(byDepth)) args.push('--bind', p, p);
+  // Per-turn IPC tokens (src/turn-cred.ts): hide every session's token dir, then show only this session's (read-only).
+  const turnDir = path.join(paths.run, 'turn');
+  if (fs.existsSync(turnDir)) {
+    for (const s of spellings(turnDir)) args.push('--tmpfs', s);
+    const own = o.env.TGMUX_TURN_FILE ? path.dirname(o.env.TGMUX_TURN_FILE) : undefined;
+    if (own && path.dirname(own) === turnDir && fs.existsSync(own)) for (const s of spellings(own)) args.push('--ro-bind', s, s);
+  }
 
   args.push('--chdir', o.cwd, '--die-with-parent', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try');
   if (!o.tty) args.push('--new-session');
