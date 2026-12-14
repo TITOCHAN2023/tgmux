@@ -66,7 +66,7 @@ test('healthz needs no auth; everything else does', async () => {
 
 test('token store keeps only hashes', () => {
   const raw = fs.readFileSync(tokens.file, 'utf8');
-  assert.ok(!raw.includes(full.split('_')[2]));
+  assert.ok(!raw.includes(full.slice('tgh_'.length + 12 + 1)), 'secret must not be stored');
   assert.equal(fs.statSync(tokens.file).mode & 0o777, 0o600);
 });
 
