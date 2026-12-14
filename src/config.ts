@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { audit } from './audit.js';
+import { SecretStore } from './secrets.js';
+import { readPrivateFile } from './secure-fs.js';
 
 /** How tgmux drives an agent CLI. */
 export type Driver =
@@ -55,6 +58,8 @@ export interface Config {
   extraArgs: string[];
   /** Optional central context hub; without it history is stored locally. */
   hub?: { url: string; tokenFile?: string };
+  /** Message history (local JSONL; also pushed to the hub when `hub` is set). */
+  history?: { enabled?: boolean; retentionDays?: number; maxPerChat?: number };
   /** Stream-mode processes idle this long are stopped (session is kept and resumed later). */
   idleMinutes: number;
   /** Min interval between edits of one streaming message. */
@@ -120,27 +125,61 @@ export function writeDefaultConfig(): boolean {
   return true;
 }
 
-/** Bot token: env TGMUX_BOT_TOKEN, else ~/.tgmux/token (must not be group/world readable). */
+let secretStore: SecretStore | undefined;
+
+/** The encrypted secret store under TGMUX_HOME (see src/secrets.ts). */
+export function secrets(): SecretStore {
+  return (secretStore ??= new SecretStore(paths.home));
+}
+
+const BOT_TOKEN = 'bot-token';
+
+/**
+ * Bot token: env TGMUX_BOT_TOKEN, else the encrypted secret store. A legacy plain
+ * ~/.tgmux/token file (must be 0600, not a symlink) is migrated into the store and
+ * deleted on first read.
+ */
 export function loadToken(): string {
   const fromEnv = process.env.TGMUX_BOT_TOKEN?.trim();
   if (fromEnv) return fromEnv;
-  if (!fs.existsSync(paths.token)) {
-    throw new Error(`no bot token: set TGMUX_BOT_TOKEN or write it to ${paths.token} (chmod 600)`);
+  if (legacyTokenExists()) {
+    const legacy = readPrivateFile(paths.token).trim();
+    if (!legacy) throw new Error(`${paths.token} is empty`);
+    storeBotToken(legacy);
+    audit('secret.migrate', { name: BOT_TOKEN, from: 'legacy token file' });
+    return legacy;
   }
-  const st = fs.statSync(paths.token);
-  if (st.mode & 0o077) throw new Error(`${paths.token} is readable by others; run: chmod 600 ${paths.token}`);
-  return fs.readFileSync(paths.token, 'utf8').trim();
+  const stored = secrets().get(BOT_TOKEN);
+  if (stored) return stored;
+  throw new Error(`no bot token: run \`tgmux setup\`, set TGMUX_BOT_TOKEN, or \`tgmux secret set bot-token\``);
+}
+
+/** True when a bot token is available (env, secret store or legacy file). Does not decrypt. */
+export function hasBotToken(): boolean {
+  return !!process.env.TGMUX_BOT_TOKEN?.trim() || legacyTokenExists() || secrets().has(BOT_TOKEN);
 }
 
 /**
- * Persist the bot token. Storage format is owned by the secrets layer; callers
- * (setup wizard, dashboard) must go through this and loadToken().
+ * Persist the bot token (encrypted). Callers (setup wizard, dashboard) must go
+ * through this and loadToken(); the storage format is owned by the secrets layer.
  */
 export function storeBotToken(token: string): void {
   ensureHome();
-  const tmp = `${paths.token}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, token.trim() + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, paths.token);
+  const t = token.trim();
+  if (!t) throw new Error('empty bot token');
+  secrets().set(BOT_TOKEN, t);
+  audit('secret.write', { name: BOT_TOKEN });
+  // Remove the plaintext copy once the encrypted one is written.
+  if (legacyTokenExists()) fs.unlinkSync(paths.token);
+}
+
+function legacyTokenExists(): boolean {
+  try {
+    fs.lstatSync(paths.token);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function expandHome(p: string): string {

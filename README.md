@@ -136,7 +136,56 @@ Telegram ──long polling──▶ tg.ts ──▶ manager.ts ──▶ runner
 
 ## 安全
 
-bot 能在你的機器上執行指令，等於一個遠端 shell。`allowedUsers` 一定要設定，token 檔案要維持 600 權限。`permissionMode: bypassPermissions` 只建議在隔離環境使用。
+bot 能在你的機器上執行指令，等於一個遠端 shell。`allowedUsers` 一定要設定。`permissionMode: bypassPermissions` 只建議在隔離環境使用。完整的威脅模型見 [SECURITY.md](SECURITY.md)。
+
+- **機敏資料加密存放**：bot token、hub token 存在 `~/.tgmux/secrets.json`，用 AES-256-GCM 加密（每筆隨機 nonce）。金鑰在 `~/.tgmux/secrets.key`（第一次使用時產生，權限 600），也可以改用環境變數 `TGMUX_MASTER_KEY`。舊版的明文 `~/.tgmux/token` 會在啟動時自動搬進加密檔並刪除。
+  - 金鑰檔和資料放在同一台機器上：這能防止備份或複製出去的資料外洩，**擋不住**用同一個系統帳號執行的程式（包括 AI CLI 本身）。需要更強的隔離時，把 `TGMUX_MASTER_KEY` 放在獨立的密鑰管理工具裡。
+  - 權限不是 600、擁有者不是自己、或是 symlink 的憑證檔一律拒絕使用。
+- **管理機敏資料**：`tgmux secret list`、`tgmux secret set bot-token`（從 stdin 讀取）、`tgmux secret rm <name>`。不提供印出明文的指令。
+- **稽核日誌**：`~/.tgmux/audit/YYYY-MM.jsonl`，記錄被拒絕的使用者、IPC 驗證失敗、會話建立／關閉、機敏資料寫入、歷史讀取、hub 驗證失敗等事件，token 類欄位會自動遮蔽。
+- 子行程拿不到 bot token；`tgmux send`、`tgmux history` 都要帶會話自己的 secret，只能存取自己的聊天室。
+
+## 訊息紀錄與 `tgmux history`
+
+Telegram Bot API 讀不到聊天歷史，所以 tgmux 自己存：收到的使用者訊息、bot 送出的訊息（串流回覆在定稿後記錄最終文字）、檔案路徑，按聊天室和話題存在 `~/.tgmux/history/`（JSONL，權限 600）。群組裡沒有 @ bot 的訊息也會存成上下文（需要關閉 privacy mode 才收得到）；未授權使用者的私訊不存。
+
+在會話裡，CLI 可以這樣查：
+
+```bash
+tgmux history                          # 目前話題最近 50 則
+tgmux history --scope session          # 只看這個會話期間的訊息
+tgmux history --scope chat --since 2h  # 整個聊天室最近兩小時
+tgmux history --query 部署 --limit 20 --json
+```
+
+`--since`／`--until` 接 ISO 時間或 `30m`、`2h`、`7d` 這種相對時間。config.json 可以設定保存期限：
+
+```json
+"history": { "enabled": true, "retentionDays": 180, "maxPerChat": 50000 }
+```
+
+## 中心化 hub（多台機器共用上下文）
+
+一台機器跑 hub，其他機器上的 tgmux daemon 把訊息推上去，也從 hub 讀：
+
+```bash
+# hub 機器
+tgmux hub serve --port 8787                       # 預設只綁 127.0.0.1
+tgmux hub token create --name laptop              # token 只顯示一次
+tgmux hub token create --name ci --bot 123456 --chat -100123 --read-only
+tgmux hub token list
+tgmux hub token revoke <id>
+```
+
+```jsonc
+// daemon 機器的 config.json
+"hub": { "url": "https://hub.example.com", "tokenFile": "~/.tgmux/hub.token" }
+// 也可以不用 tokenFile：tgmux secret set hub-token，或環境變數 TGMUX_HUB_TOKEN
+```
+
+- daemon 一定會留一份本機紀錄；推送前先寫進本機 spool，hub 連不上時會退避重試，重啟後繼續推，不會掉資料。hub 讀不到時改讀本機。
+- API：`POST /v1/events`（批次、依訊息 key 冪等）、`GET /v1/history`、`GET /v1/search`、`GET /healthz`。認證用 `Authorization: Bearer <token>`，hub 只存 token 的 SHA-256。每個 token 可以限制 bot、聊天室和讀寫權限。
+- hub 本身是純 HTTP。跨機器使用時請在前面加 TLS 反向代理（Caddy、nginx），或走 SSH tunnel／WireGuard，不要把明文埠直接開到網路上。
 
 ## 開發
 

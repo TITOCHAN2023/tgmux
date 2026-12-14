@@ -4,6 +4,7 @@ import path from 'node:path';
 import { autoRetry } from '@grammyjs/auto-retry';
 import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
+import { audit } from './audit.js';
 import type { Config } from './config.js';
 import { paths } from './config.js';
 import { log, warn } from './log.js';
@@ -104,11 +105,39 @@ function targetOf(ctx: Context): Target | undefined {
   return { chatId: msg.chat.id, threadId };
 }
 
-export async function runTelegram(cfg: Config, token: string, makeManager: (tx: Transport) => Manager): Promise<() => Promise<void>> {
+/** Optional integration points (history recording etc.); all fields optional. */
+export interface TelegramHooks {
+  /** Wrap the Telegram transport (e.g. a history-recording decorator). */
+  wrapTransport?: (tx: Transport) => Transport;
+  /** Every user message the bot sees from an allowed user, plus unaddressed group messages (ambient context). */
+  onInbound?: (m: {
+    target: Target;
+    messageId: number;
+    from: { id: number; first_name?: string; last_name?: string; username?: string; is_bot?: boolean };
+    text: string;
+    attachments?: string[];
+    ts: number;
+  }) => void;
+}
+
+/** Attachment refs for messages whose files were not downloaded. */
+function fileRefs(msg: NonNullable<Context['message']>): string[] {
+  const out: string[] = [];
+  if (msg.photo?.length) out.push('telegram:photo');
+  if (msg.document) out.push(`telegram:document:${msg.document.file_name ?? ''}`);
+  if (msg.video) out.push('telegram:video');
+  if (msg.audio) out.push(`telegram:audio:${msg.audio.file_name ?? ''}`);
+  if (msg.voice) out.push('telegram:voice');
+  if (msg.sticker) out.push(`telegram:sticker:${msg.sticker.emoji ?? ''}`);
+  return out;
+}
+
+export async function runTelegram(cfg: Config, token: string, makeManager: (tx: Transport) => Manager, hooks: TelegramHooks = {}): Promise<() => Promise<void>> {
   const agent = proxyAgent();
   const bot = new Bot(token, { client: { baseFetchConfig: agent ? { agent, compress: true } : { compress: true } } });
   bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 30 }));
-  const tx = new TelegramTransport(bot);
+  const rawTx = new TelegramTransport(bot);
+  const tx = hooks.wrapTransport ? hooks.wrapTransport(rawTx) : rawTx;
   const manager = makeManager(tx);
 
   await bot.init();
@@ -141,13 +170,26 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     const target = targetOf(ctx);
     if (!target || !msg.from || msg.from.is_bot) return;
     const raw = msg.text ?? msg.caption ?? '';
-    if (!addressed(ctx, raw, target)) return;
+    const record = (attachments?: string[]) => {
+      try {
+        hooks.onInbound?.({ target, messageId: msg.message_id, from: msg.from!, text: raw, attachments, ts: msg.date * 1000 });
+      } catch (e: any) {
+        warn('record inbound', e?.message);
+      }
+    };
+    if (!addressed(ctx, raw, target)) {
+      mentionRe.lastIndex = 0;
+      // Ambient group context (only visible with privacy mode off); never strangers' DMs.
+      if (msg.chat.type !== 'private') record(fileRefs(msg));
+      return;
+    }
     mentionRe.lastIndex = 0;
 
     if (!allowed.has(msg.from.id)) {
       const pair = msg.chat.type === 'private' ? handlePairMessage(raw, msg.from.id, pairLimiter) : undefined;
       if (pair) {
         log(`pairing attempt by user ${msg.from.id}: ${pair.paired ? 'ok' : 'refused'}`);
+        audit('pairing.attempt', { userId: msg.from.id, username: msg.from.username, ok: pair.paired });
         if (pair.paired) {
           allowed.add(msg.from.id);
           cfg.allowedUsers.push(msg.from.id);
@@ -156,6 +198,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         return;
       }
       log(`refused user ${msg.from.id} in chat ${msg.chat.id}`);
+      audit('user.refused', { userId: msg.from.id, username: msg.from.username, chatId: msg.chat.id, chatType: msg.chat.type });
       if (msg.chat.type === 'private') await ctx.reply(`未授權。你的 Telegram user id 是 ${msg.from.id}。\n管理者可以在主機上執行 tgmux pair 取得配對碼，再傳 /pair <配對碼> 給我；或把這個 id 加到 allowedUsers。`);
       return;
     }
@@ -163,6 +206,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     const text = raw.replace(mentionRe, '').trim();
     const cmd = text.match(/^\/([a-z_]+)(?:@\w+)?\s*([\s\S]*)$/i);
     if (cmd) {
+      record(fileRefs(msg));
       try {
         const out = await manager.command(target, cmd[1].toLowerCase(), cmd[2].trim());
         if (out !== undefined) await tx.send(target, out);
@@ -178,11 +222,14 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     try {
       attachments = await downloadAttachments(bot, token, ctx, agent);
     } catch (e: any) {
+      record(fileRefs(msg));
       await tx.send(target, escapeHtml(`附件下載失敗：${e?.message || e}`));
       return;
     }
     // Do not block the update loop (the stop button must stay responsive while Claude starts).
     void manager.onMessage({ target, text, messageId: msg.message_id, attachments }).catch((e) => warn('onMessage', e?.message || e));
+    // After onMessage's synchronous part, so a session created for this message is already active.
+    if (!cmd) record(attachments.length ? attachments : undefined);
   });
 
   bot.catch((err) => warn('telegram handler error', err.error instanceof Error ? err.error.message : err.error));

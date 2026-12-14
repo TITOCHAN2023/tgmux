@@ -1,0 +1,158 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { warn } from '../log.js';
+import { appendPrivate, readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
+import type { HistoryEvent, HistoryQuery } from './types.js';
+
+const BATCH = 200;
+
+export interface HubClientOpts {
+  url: string;
+  token: string;
+  /** Spool file for events not yet accepted by the hub. */
+  spool: string;
+  timeoutMs?: number;
+  /** Retry backoff bounds. */
+  minRetryMs?: number;
+  maxRetryMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export class HubError extends Error {
+  constructor(
+    msg: string,
+    readonly status?: number,
+  ) {
+    super(msg);
+  }
+}
+
+/**
+ * Pushes events to a tgmux hub. Every event first goes to a local spool file
+ * (append-only JSONL); a flush sends the spool in batches and drops what the hub
+ * accepted. If the hub is down the spool keeps growing and is retried with
+ * exponential backoff, so nothing is lost across daemon restarts. The hub's
+ * POST /v1/events is idempotent by key+rev, so replays after a crash are harmless.
+ */
+export class HubClient {
+  private base: string;
+  private flushing?: Promise<void>;
+  private timer?: NodeJS.Timeout;
+  private backoff: number;
+  private closed = false;
+  private fetch: typeof fetch;
+
+  constructor(private o: HubClientOpts) {
+    this.base = o.url.replace(/\/+$/, '');
+    this.backoff = o.minRetryMs ?? 2000;
+    this.fetch = o.fetchImpl ?? fetch;
+    fs.mkdirSync(path.dirname(o.spool), { recursive: true, mode: 0o700 });
+  }
+
+  private async req(method: string, p: string, body?: unknown): Promise<any> {
+    let res: Response;
+    try {
+      res = await this.fetch(this.base + p, {
+        method,
+        headers: { authorization: `Bearer ${this.o.token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(this.o.timeoutMs ?? 10_000),
+      });
+    } catch (e: any) {
+      throw new HubError(`hub unreachable: ${e?.cause?.code || e?.message || e}`);
+    }
+    const text = await res.text();
+    let data: any;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error: text.slice(0, 200) };
+    }
+    if (!res.ok) throw new HubError(`hub ${method} ${p}: HTTP ${res.status} ${data?.error ?? ''}`.trim(), res.status);
+    return data;
+  }
+
+  /** Queue events for the hub and trigger a flush (does not wait for the network). */
+  enqueue(events: HistoryEvent[]): void {
+    if (!events.length) return;
+    appendPrivate(this.o.spool, events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    void this.flush();
+  }
+
+  pending(): number {
+    return readNoFollow(this.o.spool).split('\n').filter(Boolean).length;
+  }
+
+  flush(): Promise<void> {
+    if (!this.flushing) {
+      this.flushing = this.doFlush().finally(() => {
+        this.flushing = undefined;
+      });
+    }
+    return this.flushing;
+  }
+
+  private async doFlush(): Promise<void> {
+    const lines = readNoFollow(this.o.spool).split('\n').filter(Boolean);
+    if (!lines.length) return;
+    let sent = 0;
+    try {
+      while (sent < lines.length) {
+        const chunk = lines.slice(sent, sent + BATCH);
+        const events = chunk.flatMap((l) => {
+          try {
+            return [JSON.parse(l)];
+          } catch {
+            return []; // torn line: drop it
+          }
+        });
+        if (events.length) await this.req('POST', '/v1/events', { events });
+        sent += chunk.length;
+      }
+      this.backoff = this.o.minRetryMs ?? 2000;
+    } catch (e: any) {
+      // 4xx other than 408/429 will never succeed as-is; keep the data but say so loudly.
+      if (e instanceof HubError && e.status && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) {
+        warn('hub rejected events (check token scope); keeping them in the spool:', e.message);
+      } else {
+        warn('hub push failed, will retry:', e?.message);
+      }
+      this.scheduleRetry();
+    } finally {
+      if (sent) this.dropSent(sent);
+    }
+  }
+
+  /** Remove the first `n` lines. Re-read synchronously so lines appended during the flush survive. */
+  private dropSent(n: number): void {
+    const now = readNoFollow(this.o.spool).split('\n').filter(Boolean);
+    const rest = now.slice(n);
+    writePrivateFileAtomic(this.o.spool, rest.length ? rest.join('\n') + '\n' : '');
+  }
+
+  private scheduleRetry(): void {
+    if (this.closed || this.timer) return;
+    const wait = this.backoff;
+    this.backoff = Math.min(this.backoff * 2, this.o.maxRetryMs ?? 5 * 60_000);
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.flush();
+    }, wait);
+    this.timer.unref?.();
+  }
+
+  async query(q: HistoryQuery): Promise<HistoryEvent[]> {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries({ bot: q.bot, chat: q.chatId, thread: q.threadId, session: q.sessionId, since: q.since, until: q.until, q: q.query, limit: q.limit })) {
+      if (v !== undefined && v !== '') p.set(k, String(v));
+    }
+    const data = await this.req('GET', `/v1/history?${p}`);
+    return data.events ?? [];
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    if (this.timer) clearTimeout(this.timer);
+    await this.flush().catch(() => {});
+  }
+}
