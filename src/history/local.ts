@@ -130,10 +130,12 @@ export class LocalHistory implements HistoryBackend {
         const file = this.fileOf(bot, chatId);
         const before = this.readFile(file).length;
         let evs = this.chatEvents(bot, chatId).sort((a, b) => a.ts - b.ts);
+        const latest = evs.length; // edits are extra revision lines of one message
         if (r.retentionDays && r.retentionDays > 0) evs = evs.filter((e) => e.ts >= now - r.retentionDays! * 86_400_000);
         if (r.maxPerChat && r.maxPerChat > 0 && evs.length > r.maxPerChat) evs = evs.slice(-r.maxPerChat);
         if (evs.length === before) continue;
-        removed += before - evs.length;
+        // Rewriting also compacts superseded revisions; only dropped messages count as removed.
+        removed += latest - evs.length;
         if (!evs.length) fs.unlinkSync(file);
         else writePrivateFileAtomic(file, evs.map((e) => JSON.stringify(e)).join('\n') + '\n');
         this.index.delete(file);
