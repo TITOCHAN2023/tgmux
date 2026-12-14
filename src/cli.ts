@@ -8,6 +8,7 @@ import { ensureHome, loadConfig, paths, secrets, writeDefaultConfig } from './co
 import { ConsoleTransport, readConsoleLines } from './console.js';
 import { startDashboard } from './dashboard/server.js';
 import { dashboardCommand } from './dashboard/cli.js';
+import { makeDashboardWiring } from './dashboard/wiring.js'; // dashboard2
 import { callIpc, serveIpc } from './ipc.js';
 import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
@@ -372,7 +373,24 @@ async function start(consoleMode: boolean): Promise<number> {
   // ---- /g group creation (src/group/): one requirement = one topic / group
   const groupSvc = makeGroupService({ cfg, specs, store, manager, router, canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined), tz });
 
+  // ---- dashboard2: Mini App login, /dash, bot APIs, chats, host terminals, insights (src/dashboard/wiring.ts)
+  const dash2 = makeDashboardWiring({
+    cfg,
+    specs,
+    tokens,
+    manager,
+    store,
+    router,
+    history,
+    historyBot: (name) => historyBot(name),
+    groupCommands: groupSvc.commands() as any,
+    scheduleTargets: () => scheduler.all().map((x) => x.target),
+    consoleMode,
+  });
+  // ---- end dashboard2
+
   const commands: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>> = {
+    ...dash2.commands, // dashboard2: /dash
     // runners: daily budgets (src/usage/budget.ts)
     budget: async (target: Target, arg: string, userId: number) => manager.budgetCommand(target, arg, userId),
     ...groupSvc.commands(),
@@ -472,7 +490,7 @@ async function start(consoleMode: boolean): Promise<number> {
                 return `已認領 ${v.id}`;
               },
             },
-            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info)),
+            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info)),
             addressed: (t, raw) => groupSvc.addressed(t, raw),
             route: (m) => groupSvc.route(m),
             lifecycle: false,
@@ -524,9 +542,11 @@ async function start(consoleMode: boolean): Promise<number> {
       // data: read-only workflow and history-search API routes
       workflows: { dir: wfDir, engine: workflows },
       ...(history ? { historySearch: (q: { query?: string; chatId?: number; bot?: string; limit?: number }) => history.local.query({ ...q, bot: q.bot ? historyBot(q.bot) : undefined }) } : {}),
+      ...dash2.backend, // dashboard2
     }),
   );
   if (dashboard) manager.setTermLinker((id) => dashboard.termLink(id, 'write'));
+  dash2.attach(dashboard); // dashboard2
 
   let exiting = false;
   const shutdown = async (sig: string) => {
@@ -535,6 +555,7 @@ async function start(consoleMode: boolean): Promise<number> {
     log(`${sig}: shutting down`);
     ipc.close();
     await dashboard?.close().catch(() => {});
+    dash2.stop(); // dashboard2
     scheduler.stop();
     triggers?.stop();
     workflows.stop();

@@ -1330,6 +1330,15 @@ export class Manager {
     return this.store.get(id)?.status === 'active';
   }
 
+  // ---- dashboard2 (package A): read-only accessor for the dashboard's 需要你 state
+  /** Why a session waits for the user: an open question / permission prompt, else undefined. */
+  attentionOf(id: string): 'ask' | undefined {
+    for (const a of this.asks.values()) if (a.sessionId === id) return 'ask';
+    for (const q of this.questions.values()) if (q.sessionId === id) return 'ask';
+    return undefined;
+  }
+  // ---- end dashboard2
+
   /** Writable web-terminal link for the session of this chat (starts the tmux pane if needed). */
   async termLink(target: Target): Promise<{ url: string; minutes: number }> {
     const rec = this.store.activeFor(keyOf(target));

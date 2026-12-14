@@ -1,0 +1,177 @@
+# Dashboard API
+
+The web dashboard (`src/dashboard/`, `web/dashboard/`) is a plain `node:http` server plus a
+no-framework ES-module front end. Features add JSON APIs through a **route registry**, so they never
+edit `server.ts`. This page covers the conventions, the core APIs and the shapes that other
+features implement (the UI pages for them already exist).
+
+## Auth and roles
+
+| Role | How | Can |
+| --- | --- | --- |
+| `owner` | token link (`tgmux dashboard`) | everything, incl. host terminals and adding bots |
+| `admin` | Telegram Mini App login, user in `admins` (global or the bot's) | all management |
+| `viewer` | Mini App login, allowed user, only when `dashboard.miniApp.viewers: true` | read-only pages |
+
+- Owner cookie `v1.<iat>.<hmac>` (30 d). Mini App cookie `v2.<iat>.<role>.<uid>.<bot>.<hmac>` (24 h),
+  both HMAC'd with the dashboard token, so `tgmux dashboard rotate` logs everyone out.
+- Mini App users are re-checked against the **live** config on every request: removing someone from
+  `admins` demotes them at once, removing them from `allowedUsers` logs them out.
+- Telegram Web runs the Mini App in a cross-site iframe where `SameSite=Strict` cookies are not
+  sent. There the login response also returns `session`, which the page sends as `X-Tgmux-Session`.
+- Every POST needs same-origin (`Origin`/`Referer`) and the `X-Tgmux-Csrf` header from `GET /api/me`.
+- Host header check (DNS rebinding), strict CSP and `frame-ancestors 'none'` stay as they were;
+  `/app` (Mini App entry) may be framed by `https://web.telegram.org` only, `/term/*` and `/host/*`
+  by the dashboard itself.
+
+### Mini App login
+
+`POST /api/auth/telegram` `{ initData, embedded? }` → `{ ok, role, userId, bot, csrf, session? }`
+
+`initData` is validated as in the Telegram docs: `secret = HMAC_SHA256("WebAppData", bot_token)`,
+`hash = hex(HMAC_SHA256(secret, data_check_string))`, where `data_check_string` is every field except
+`hash`, sorted, `key=value` lines. `auth_date` must be within `dashboard.miniApp.maxAgeSeconds`
+(default 3600). Each bot's token is tried; tokens never leave the daemon. Off unless
+`dashboard.publicUrl` is https. Failures are rate limited and audited.
+
+Config:
+
+```json
+"dashboard": {
+  "publicUrl": "https://dash.example.com",
+  "miniApp": { "enabled": true, "viewers": false, "maxAgeSeconds": 3600, "menuButton": true }
+}
+```
+
+`/dash` in a private chat answers with a `web_app` button; with `menuButton` the bot's menu button
+in each admin's private chat opens the dashboard.
+
+## Route registry
+
+```ts
+import { registerRoutes, ApiError } from './dashboard/routes.js';
+
+registerRoutes('/api/grants', [
+  { method: 'GET', path: '', role: 'viewer', handler: (c) => ({ grants: list(c.url.searchParams.get('bot')) }) },
+  { method: 'POST', path: '/:id/revoke', body: true, handler: (c) => {
+      if (!c.body.reason) throw new ApiError(400, '請填寫原因', { field: 'reason' });
+      return { ok: true };
+  } },
+]);
+```
+
+- Prefix: `/api/<name>`, registered once; register at daemon start, before the dashboard starts.
+- `path`: `''` or `/...`; `:name` matches one segment `[A-Za-z0-9_.:@-]+` (`c.params.name`, decoded).
+- `role`: lowest role allowed. **Default `admin` for GET too**: mark read routes `viewer` on purpose.
+- `body: true` (POST only): JSON body, `Content-Type: application/json`, up to `maxBody` (64 KiB).
+- Handler context: `{ req, url, params, body, who: { role, userId?, bot? }, remote }`.
+- Return any JSON value (sent with 200). Throw `ApiError(status, zhTwMessage, extraFields?)` for
+  errors; the response is `{ error, ...extra }`. Other exceptions become 500 with a generic message.
+- `GET /api/me` lists the registered prefixes in `apis`; pages for missing APIs show "not available".
+- Dev: `TGMUX_DASHBOARD_FIXTURES=1` registers in-memory fixtures (`src/dashboard/fixtures.ts`) for
+  every prefix in "APIs other features provide" that nobody registered. They show the shapes below.
+
+### Other extension points
+
+- `registerConfigFields(fields)` (`src/config-writer.ts`): adds fields to the settings form and
+  `POST /api/settings/patch`. `{ path, type, group, label, help?, apply: 'live'|'new-sessions'|'restart', min?, max?, maxLen?, optional?, values?, check? }`.
+  `bots.*.x` paths are per-bot. `live` fields are applied to the running config in place and
+  `configEvents` emits `change` `{ paths, bots, by }`.
+- `registerChatSetting(provider)` (`src/dashboard/core-api.ts`): a row in 群組 → 設定.
+  `{ key, label, type: 'bool'|'enum'|'string'|'int', values?, help?, chats?: 'group'|'private'|'any', get(bot, chatId), set(bot, chatId, value, by) }`.
+  `set(…, undefined)` = back to default; throw an `Error` with a zh-TW message to refuse.
+- `dash2.recordToolEvent(e)` (from `makeDashboardWiring`): tool spans for 數據洞察.
+  `{ at, sessionId, bot?, chatId?, agent?, cwd?, tool, ok, durationMs?, target?, error? }`. Hook it
+  to the event bus `tool.finished` event.
+
+## Core APIs
+
+| Method | Path | Role | Body / query | Result |
+| --- | --- | --- | --- | --- |
+| GET | `/api/me` | any | | `{ authed, csrf, role, userId?, bot?, apis[] }` / `{ authed:false, miniApp }` |
+| GET | `/api/overview` | viewer | | counts, bots, attention list, running turns |
+| GET | `/api/sessions/board` | viewer | | `{ sessions[] (+locked, attention, column, link), closed[≤30], bots[], agents[] }` |
+| POST | `/api/sessions/batch-close` | admin | `{ ids[] }` | `{ results[{ id, ok, error? }] }` |
+| POST | `/api/sessions/cleanup` | admin | `{ hours: 1|24|72|168|336|720|0, dryRun? }` | `{ hours, matched, closed, failed, results[] }` |
+| POST | `/api/sessions/:id/lock` | admin | `{ locked }` | `{ locked }` |
+| POST | `/api/sessions/:id/restart` | admin | | `{ message }` |
+| GET | `/api/sessions/:id/repro` | admin | | `{ command }` |
+| POST | `/api/sessions/:id/send` | admin | `{ text ≤8000 }` | backend result |
+| POST | `/api/sessions/:id/term-grant` | admin | `{ scope: 'read'|'write' }` | `{ path, exp, scope }` |
+| GET | `/api/sessions/:id/messages` | admin | `?limit` | `{ messages[] }` |
+| GET | `/api/settings` | admin | | `{ rev, fields[], values: { global, bots }, agents[] }` |
+| POST | `/api/settings/patch` | admin | `{ ops: [{ path, value } \| { path, unset: true }], rev? }` | `{ rev, changed, live, newSessions, restart }` |
+| GET | `/api/bots` | viewer | | `{ bots[{ name, username?, online, primary, ... }], canAdd }` |
+| POST | `/api/bots` | owner | `{ name, token, agent? }` | `{ name, ..., restartRequired: true }` (token goes to the secrets store) |
+| GET/POST | `/api/bots/:name/profile` | admin | `{ name?, description?, shortDescription? }` | `{ name, description, shortDescription }` / `{ updated[] }` |
+| POST | `/api/bots/:name/photo` | admin | `{ jpegBase64 }` | `{ ok }` |
+| GET | `/api/chats` | admin | | `{ chats[], settings[] (provider metadata) }` |
+| GET | `/api/chats/:bot/:chatId` | admin | | `{ bot, chatId, title?, type?, admins, botStatus, settings, link }` |
+| POST | `/api/chats/:bot/:chatId/settings` | admin | `{ <key>: value \| null, ... }` | `{ changed[] }` |
+| GET | `/api/chats/:bot/:chatId/messages` | admin | | `{ messages[{ ..., recallable }] }` (bot's own, from history) |
+| POST | `/api/chats/:bot/:chatId/recall` | admin | `{ messageIds[≤50] }` | `{ results[] }` |
+| POST | `/api/chats/:bot/:chatId/leave` | admin | | `{ ok }` |
+| GET | `/api/monitor` | viewer | | host / daemon / sessions snapshot, thresholds, overload[] |
+| GET | `/api/insights` | admin | `?since=7d&agent=` | overview, tools, sessions, hotspots |
+| GET/POST | `/api/host-terminals` | owner | | `{ terminals[] }` / new shell `{ name, path }` |
+| POST | `/api/host-terminals/:name/kill` | owner | | `{ ok }` |
+
+Config writes are atomic (temp file + fsync + rename, mode 0600), validated per field and as a whole
+(default agent exists, bot names valid and unique, at least one admin when there is an allow-list,
+https for the Mini App), audited as `config.patch` (paths only, never values), and refused with 409
+when `rev` is stale.
+
+## APIs other features provide
+
+The UI pages exist; until a prefix is registered they show "not available". Times are ms epoch.
+POST bodies are JSON. Errors: `ApiError` with a zh-TW message.
+
+### Grants (群組 → 成員授權) `/api/grants`
+
+- `GET ?bot=&chatId=` (admin) → `{ grants: [{ bot, chatId, userId, name?, quota?: { messages, used }, expiresAt?, grantedBy?, at }], blocked: [{ bot, chatId?, userId, at }] }`
+- `POST ''` `{ bot, chatId, userIds: number[≤50] | all: true, quota?: { messages }, expiresAt? }` → `{ results: [{ userId, ok, error? }] }`
+- `POST /revoke` `{ bot, chatId, userId }` → `{ ok }`
+- `POST /block` `{ bot, chatId?, userId, blocked: boolean }` → `{ ok }`
+
+### Roles (角色) `/api/roles`
+
+- `GET ''` → `{ roles: [{ id, scope: { bot, chatId? }, mode: 'append'|'replace', text, version, updatedAt, updatedBy? }] }`
+- `POST ''` `{ bot, chatId?, mode, text }` → role
+- `POST /:id` `{ mode, text }` → role (new version)
+- `GET /:id/versions` → `{ versions: [{ version, text, mode, at, by? }] }`
+- `POST /:id/rollback` `{ version }` → `{ ok }`
+- `POST /:id/delete` → `{ ok }`
+
+### Feedback (回饋) `/api/feedback`
+
+- `GET ?since=7d` (admin) → `{ coverage: { turns, rated, up, down }, recent: [{ at, bot, chatId, sessionId, rating: 'up'|'down', comment?, by? }], failures: [{ at, sessionId, error }] }`
+
+### Hooks `/api/hooks`
+
+- `GET ''` → `{ hooks: [{ id, event, kind: 'command'|'http', target, enabled, lastRun?: { at, ok, ms, error? } }], events: string[] }`
+- `POST ''` `{ event, kind, target, enabled }` → hook
+- `POST /:id/update` `{ enabled?, target?, event? }` → `{ ok }`
+- `POST /:id/delete` → `{ ok }`
+- `POST /:id/test` → `{ ok, ms?, error? }`
+
+### Connectors (接入點: inbound webhooks / triggers) `/api/connectors`
+
+- `GET ''` → `{ connectors: [{ id, name, kind: 'webhook'|'trigger', path, target: { bot, chatId, threadId? }, enabled, createdAt, secretHint }] }`
+- `GET /:id/logs` → `{ logs: [{ at, status, ms, remote?, summary }] }`
+- `POST ''` `{ name, kind, target, prompt? }` → `{ connector, secret }` (secret shown once)
+- `POST /:id/rotate` → `{ secret }`
+- `POST /:id/toggle` `{ enabled }` → `{ ok }`
+- `POST /:id/delete` → `{ ok }`
+
+### Skills `/api/skills`
+
+- `GET ''` → `{ skills: [{ name, description?, source: { kind: 'git'|'dir', url?, ref?, path? }, installedAt, enabled, agents: string[] }] }`
+- `POST /install` `{ source }` → skill
+- `POST /:name/toggle` `{ enabled }`, `POST /:name/update`, `POST /:name/remove` → `{ ok }`
+
+### Customization (自訂: prompt / skill overrides) `/api/customization`
+
+- `GET ''` → `{ items: [{ key, label, kind: 'prompt'|'skill', default, value?, overridden }], snapshots: [{ id, at, by?, note? }] }`
+- `POST /:key` `{ value: string | null }` (null = back to default) → `{ ok }`
+- `POST /reset-all`, `POST /rollback` `{ snapshot }`, `POST /import` `{ bundle }` → `{ ok }`
+- `GET /export` → bundle (JSON)

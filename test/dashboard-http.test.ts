@@ -59,7 +59,7 @@ test('static shell is public, APIs are not', async () => {
   assert.equal(r.status, 200);
   assert.match(r.headers.get('content-security-policy')!, /frame-ancestors 'none'/);
   assert.equal((await fetch(`${base}/api/sessions`)).status, 401);
-  assert.deepEqual(await (await fetch(`${base}/api/me`)).json(), { authed: false });
+  assert.equal((await (await fetch(`${base}/api/me`)).json()).authed, false);
 });
 
 test('bad token is refused without a cookie; token is stripped on success', async () => {
