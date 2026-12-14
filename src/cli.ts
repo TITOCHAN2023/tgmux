@@ -14,7 +14,7 @@ import { dispatchCmd, projectCmd, reportCmd, whiteboardCmd } from './chatcmd/cli
 import { callIpc, serveIpc } from './ipc.js';
 import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
-import { createHistory } from './history/index.js';
+import { createHistory, hubTlsFiles } from './history/index.js';
 import { inboundEvent, RecordingTransport } from './history/recorder.js';
 import { handleHistoryIpc } from './history/cli.js';
 import { historyCmd, hubCmd, secretCmd } from './security-cli.js';
@@ -40,6 +40,8 @@ import { MessageTriggers, ObservingTransport, type ObservedMessage } from './sch
 import { GroupContext } from './group-context.js';
 import { introduceText } from './introduce.js';
 import { boundTelegramCalls, runTelegram } from './tg.js';
+import { becomePrimary } from './hub/primary.js';
+import { registerHubApi } from './hub/dashboard.js';
 // ---- integrations (src/api/, src/hooks/, src/voice/, src/skills/)
 import { apiCmd, hooksCmd, promptCmd, sessionCmd, skillsCmd, upgradeCmd, voiceCmd, webhookCmd } from './api/cli.js';
 import { createIntegrations, virtualSink } from './api/index.js';
@@ -342,6 +344,11 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
 
   // Message history: local JSONL, optionally pushed to a central hub. One recorder per bot.
   const history = createHistory({ home: paths.home, cfg: cfg.history, hub: cfg.hub, getSecret: (n) => secrets().get(n) });
+  // ---- hub: status page (src/hub/dashboard.ts); primary role is filled in once the lease is held.
+  let hubRole: 'primary' | 'standby' | 'off' = cfg.hub?.primary?.enabled ? 'standby' : 'off';
+  if (history?.hub && cfg.hub?.url) {
+    registerHubApi({ hub: history.hub, url: cfg.hub.url, tls: hubTlsFiles(cfg.hub.tls), primary: () => ({ enabled: !!cfg.hub?.primary?.enabled, role: hubRole, holder: cfg.hub?.primary?.holder }) });
+  }
   const sessionFor = (t: Target) => store.activeFor(keyOf(t))?.id;
   const recorders: RecordingTransport[] = [];
   // Message triggers see what this daemon's bots post (outbound) and what they receive (inbound).
@@ -589,6 +596,35 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     log('console mode: type a message and press Enter');
   } else {
     const stops: (() => Promise<void>)[] = [];
+    let leader: { stop(): Promise<void> } | undefined;
+    // ---- hub: primary / standby (src/hub/primary.ts): wait for the bot's lease before polling.
+    if (cfg.hub?.primary?.enabled) {
+      if (!history?.hub) throw new Error('hub.primary needs hub.url and history enabled');
+      const standbyExit = () => {
+        try {
+          if (Number(fs.readFileSync(paths.pid, 'utf8')) === process.pid) fs.unlinkSync(paths.pid);
+        } catch {}
+        process.exit(0);
+      };
+      process.once('SIGTERM', standbyExit);
+      process.once('SIGINT', standbyExit);
+      leader = await becomePrimary({
+        hub: history.hub,
+        name: historyBot(specs[0].name),
+        holder: (cfg.hub.primary.holder || cfg.hub.machineName || os.hostname()).replace(/[^\w.@:-]/g, '-').slice(0, 128),
+        ttlSeconds: cfg.hub.primary.ttlSeconds ?? 30,
+        log,
+        // Exit non-zero: the service manager restarts us, and we come back as a standby.
+        onLost: (why) => {
+          warn(`hub lease lost (${why}): stopping so that only one daemon polls Telegram`);
+          process.exitCode = 75;
+          process.kill(process.pid, 'SIGTERM');
+        },
+      });
+      hubRole = 'primary';
+      process.off('SIGTERM', standbyExit);
+      process.off('SIGINT', standbyExit);
+    }
     for (const sp of specs) {
       const token = tokens.get(sp.name);
       if (!token) continue;
@@ -626,6 +662,8 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
         warn(`bot ${sp.name} failed to start: ${e?.message || e}`);
       }
     }
+    // Release the lease only after our pollers stopped, so a standby never overlaps with us.
+    if (leader) stops.push(() => leader!.stop());
     await manager.restore();
     stop = async () => {
       for (const s of stops) await s().catch((e) => warn('bot stop', e?.message));
@@ -717,7 +755,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     try {
       if (Number(fs.readFileSync(paths.pid, 'utf8')) === process.pid) fs.unlinkSync(paths.pid);
     } catch {}
-    process.exit(0);
+    process.exit(typeof process.exitCode === 'number' ? process.exitCode : 0);
   };
   // A stray rejected promise must not take the daemon (and every chat) down: log it loudly instead.
   process.on('unhandledRejection', (e) => warn('unhandled rejection:', e instanceof Error ? (e.stack ?? e.message) : e));

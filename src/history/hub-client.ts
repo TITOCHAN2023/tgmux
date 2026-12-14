@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { warn } from '../log.js';
 import { appendPrivate, readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
@@ -9,7 +10,8 @@ const BATCH = 200;
 
 export interface HubClientOpts {
   url: string;
-  token: string;
+  /** The bearer token, or a getter (re-read per request, so a rotated token file takes effect at once). */
+  token: string | (() => string);
   /** Spool file for events not yet accepted by the hub. */
   spool: string;
   timeoutMs?: number;
@@ -57,7 +59,7 @@ export class HubClient {
     try {
       res = await this.fetch(this.base + p, {
         method,
-        headers: { authorization: `Bearer ${this.o.token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+        headers: { authorization: `Bearer ${typeof this.o.token === 'function' ? this.o.token() : this.o.token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(this.o.timeoutMs ?? 10_000),
       });
@@ -179,9 +181,72 @@ export class HubClient {
     return Array.isArray(data.bots) ? data.bots : [];
   }
 
+  // ---- primary / standby (hub.primary): a lease per bot
+  async lease(name: string, holder: string, ttlSeconds: number): Promise<{ held: boolean; lease: { holder: string; expiresAt: number; epoch: number }; now: number }> {
+    return this.req('POST', '/v1/lease', { name, holder, ttlSeconds });
+  }
+
+  async releaseLease(name: string, holder: string): Promise<boolean> {
+    const r = await this.req('POST', '/v1/lease/release', { name, holder });
+    return !!r.released;
+  }
+
+  /** GET /v1/status (admin tokens: every node; others: their own). */
+  async status(): Promise<any> {
+    return this.req('GET', '/v1/status');
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
     await this.flush().catch(() => {});
   }
+}
+
+export interface HubTlsFiles {
+  /** CA that signed the hub's certificate (a private CA, e.g. from tgmux hub cert init). */
+  ca?: string;
+  /** Client certificate and key for mutual TLS (tgmux hub cert issue). */
+  cert?: string;
+  key?: string;
+}
+
+/**
+ * A minimal fetch over node:https with a private CA and / or a client certificate (Node's
+ * global fetch cannot take either without undici). The PEM files are read on every request,
+ * so a renewed certificate is used without a restart.
+ */
+export function tlsFetch(files: HubTlsFiles): typeof fetch {
+  const f = (async (input: string | URL, init: RequestInit = {}) => {
+    const u = new URL(String(input));
+    if (u.protocol !== 'https:') return fetch(input, init);
+    const body = typeof init.body === 'string' ? init.body : undefined;
+    return await new Promise<Response>((resolve, reject) => {
+      const req = https.request(
+        u,
+        {
+          method: init.method ?? 'GET',
+          headers: { ...(init.headers as Record<string, string>), ...(body ? { 'content-length': String(Buffer.byteLength(body)) } : {}) },
+          ...(files.ca ? { ca: fs.readFileSync(files.ca) } : {}),
+          ...(files.cert ? { cert: fs.readFileSync(files.cert) } : {}),
+          ...(files.key ? { key: fs.readFileSync(files.key) } : {}),
+          minVersion: 'TLSv1.2',
+          signal: init.signal ?? undefined,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => {
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
+            resolve(new Response(Buffer.concat(chunks), { status: res.statusCode ?? 500, headers }));
+          });
+          res.on('error', reject);
+        },
+      );
+      req.on('error', reject);
+      req.end(body);
+    });
+  }) as typeof fetch;
+  return f;
 }

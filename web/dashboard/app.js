@@ -25,6 +25,7 @@ import terminal from './tabs/terminal.js';
 import connectors from './tabs/connectors.js';
 import settings from './tabs/settings.js';
 import logs from './tabs/logs.js';
+import hub from './tabs/hub.js'; // ---- hub: nodes, rate limits, certificates, leases
 // ---- extensions: plugins, decision board, model proxy
 import plugins from './tabs/plugins.js';
 import decisions from './tabs/decisions.js';
@@ -39,7 +40,7 @@ export const TABS = [
   decisions, // ---- extensions
   botconfig, agents, roles, skills, plugins, customization, hooks,
   monitoring, monitorRoom, insights, usage, modelProxy, feedback,
-  terminal, connectors, settings, logs,
+  terminal, connectors, hub, settings, logs,
 ];
 const GROUPS = ['overview', 'collab', 'staff', 'analytics', 'admin'];
 const RANK = { viewer: 0, admin: 1, owner: 2 };

@@ -6,8 +6,12 @@ import { audit } from '../audit.js';
 import { log } from '../log.js';
 import { LocalHistory } from '../history/local.js';
 import { clampLimit, validateEvent, type HistoryEvent, type HistoryQuery } from '../history/types.js';
+import type tls from 'node:tls';
+import { LeaseStore } from './leases.js';
+import { certInfo, normSerial, Pki } from './pki.js';
 import { RateLimiter } from './ratelimit.js';
 import { cleanRosterBot, Roster } from './roster.js';
+import { FileState, MemoryState, StateLockTimeout, type HubState } from './state.js';
 import { scopeAllows, TokenStore, type TokenRec } from './tokens.js';
 
 export interface HubOpts {
@@ -23,10 +27,33 @@ export interface HubOpts {
   rateBurst?: number;
   /** Failed authentications per minute per client IP before 429 (default 30). */
   authFailPerMinute?: number;
-  /** Serve HTTPS directly with this PEM certificate chain and key. */
-  tls?: { cert: string; key: string };
+  /**
+   * Serve HTTPS directly with this PEM certificate chain and key. With `ca`, every client
+   * must also present a certificate signed by it (mutual TLS); serials revoked in
+   * `revocations` (default <dir>/pki/index.json, see src/hub/pki.ts) are refused.
+   * The files are re-read when they change and on SIGHUP.
+   */
+  tls?: { cert: string; key: string; ca?: string; revocations?: string };
+  /**
+   * Keep rate-limit buckets, node last-seen, leases and the roster in locked files under
+   * <dir>/state so several hub processes on one data directory share them (default true).
+   * false: per-process memory (one hub process only).
+   */
+  sharedState?: boolean;
+  /** Poll interval for credential / certificate files (ms, default 2000; 0 = only SIGHUP). */
+  watchMs?: number;
   now?: () => number;
 }
+
+/** What the hub knows about one node (= one token), for the status page. */
+export interface NodeSeen {
+  lastSeen: number;
+  ip?: string;
+  requests: number;
+  cert?: { cn: string; serial: string; notAfter: number };
+}
+
+const NODE_WRITE_MS = 15_000;
 
 const MAX_EVENTS = 1000;
 
@@ -77,19 +104,88 @@ function intParam(u: URLSearchParams, k: string): number | undefined {
  *   GET  /v1/search   ?q=&bot=&chat=&reply_to=&limit=   (full-text, across chats the token may read)
  *   POST /v1/bots     {machine, bots:[{id,name,username,agent,capabilities,description}]}   write scope
  *   GET  /v1/bots                          bot roster of every daemon (read scope)
+ *   POST /v1/lease    {name, holder, ttlSeconds}   primary/standby lease for a bot (write scope)
+ *   POST /v1/lease/release {name, holder}
+ *   GET  /v1/status                        nodes, last seen, rate-limit use, certificates, leases
+ *                                          (admin tokens see every node; others only their own)
  *
  * Every authenticated request is rate limited per token (429 + Retry-After); failed
  * authentications are rate limited per client IP. Plain HTTP by default (bind to
- * 127.0.0.1); `tls` serves HTTPS directly, or put a TLS reverse proxy in front.
+ * 127.0.0.1); `tls` serves HTTPS directly (with `tls.ca`: mutual TLS), or put a TLS
+ * reverse proxy in front. Several hub processes may share one data directory: rate
+ * limits, leases, node last-seen and the roster are in locked files (src/hub/state.ts).
  */
-export function createHubServer(o: HubOpts): { server: http.Server; store: LocalHistory; tokens: TokenStore; roster: Roster } {
+export interface HubHandle {
+  server: http.Server;
+  store: LocalHistory;
+  tokens: TokenStore;
+  roster: Roster;
+  leases: LeaseStore;
+  state: HubState;
+  /** Re-read tokens, revocations and TLS files (SIGHUP does this). */
+  reload: () => void;
+  /** The /v1/status document as an admin token sees it. */
+  status: () => unknown;
+}
+
+export function createHubServer(o: HubOpts): HubHandle {
+  const now = o.now ?? Date.now;
   const store = new LocalHistory(path.join(o.dir, 'history'));
   const tokens = new TokenStore(o.dir);
-  const roster = new Roster(o.dir, o.now);
+  // Shared state: buckets, nodes, leases in <dir>/state; the roster keeps its old file <dir>/bots.json.
+  const state: HubState = o.sharedState === false ? new MemoryState() : new FileState(path.join(o.dir, 'state'));
+  const roster = new Roster(o.dir, o.now, o.sharedState === false ? new MemoryState() : new FileState(o.dir));
+  const leases = new LeaseStore(state, now);
   const maxBody = o.maxBody ?? 4 * 1024 * 1024;
   const perMinute = o.ratePerMinute ?? 600;
-  const limiter = perMinute > 0 ? new RateLimiter({ perMinute, burst: o.rateBurst, now: o.now }) : undefined;
+  const limiter = perMinute > 0 ? new RateLimiter({ perMinute, burst: o.rateBurst, now: o.now, state, name: 'ratelimit' }) : undefined;
+  // Failed logins stay per process: a flood of bad tokens must not turn into a flood of locked writes.
   const authFails = new RateLimiter({ perMinute: o.authFailPerMinute ?? 30, burst: o.authFailPerMinute ?? 30, now: o.now });
+  const mtls = !!o.tls?.ca;
+  const revocationsFile = o.tls?.revocations ?? new Pki(o.dir).indexFile;
+  const loadRevoked = (): Set<string> => {
+    try {
+      const d = JSON.parse(fs.readFileSync(revocationsFile, 'utf8'));
+      return new Set((Array.isArray(d?.certs) ? d.certs : []).filter((c: any) => c?.revokedAt && typeof c.serial === 'string').map((c: any) => normSerial(c.serial)));
+    } catch {
+      return new Set();
+    }
+  };
+  let revoked = mtls ? loadRevoked() : new Set<string>();
+
+  // Node last-seen: written at most every NODE_WRITE_MS per token per process.
+  const nodeWritten = new Map<string, number>();
+  const seen = (rec: TokenRec, req: http.IncomingMessage, cert?: NodeSeen['cert']) => {
+    const t = now();
+    if (t - (nodeWritten.get(rec.id) ?? 0) < NODE_WRITE_MS) return;
+    nodeWritten.set(rec.id, t);
+    try {
+      state.update('nodes', () => ({ v: 1, nodes: {} as Record<string, NodeSeen> }), (d) => {
+        d.nodes ??= {};
+        const n = d.nodes[rec.id] ?? { lastSeen: 0, requests: 0 };
+        n.lastSeen = t;
+        n.requests++;
+        n.ip = req.socket.remoteAddress;
+        if (cert) n.cert = cert;
+        d.nodes[rec.id] = n;
+      });
+    } catch (e: any) {
+      log('hub: node last-seen not written:', e?.message);
+    }
+  };
+
+  /** mTLS: the verified client certificate (TLS already refused unknown issuers), or 403 when revoked. */
+  const peerCert = (req: http.IncomingMessage): NodeSeen['cert'] | undefined => {
+    if (!mtls) return undefined;
+    const c = (req.socket as tls.TLSSocket).getPeerCertificate?.();
+    if (!c || !c.serialNumber) throw new HttpError(401, 'client certificate required');
+    const serial = normSerial(c.serialNumber);
+    if (revoked.has(serial)) {
+      audit('hub.cert_revoked', { ip: req.socket.remoteAddress, serial, cn: c.subject?.CN });
+      throw new HttpError(403, 'client certificate revoked');
+    }
+    return { cn: String(c.subject?.CN ?? ''), serial, notAfter: Date.parse(c.valid_to) };
+  };
   if (o.retentionDays || o.maxPerChat) {
     store.prune({ retentionDays: o.retentionDays, maxPerChat: o.maxPerChat });
     setInterval(() => store.prune({ retentionDays: o.retentionDays, maxPerChat: o.maxPerChat }), 24 * 3600_000).unref();
@@ -97,6 +193,7 @@ export function createHubServer(o: HubOpts): { server: http.Server; store: Local
 
   const auth = (req: http.IncomingMessage, cost = 1): TokenRec => {
     const ip = req.socket.remoteAddress ?? '?';
+    const cert = peerCert(req);
     const h = req.headers.authorization;
     const bearer = typeof h === 'string' && h.startsWith('Bearer ') ? h.slice(7).trim() : undefined;
     const rec = tokens.verify(bearer);
@@ -113,6 +210,7 @@ export function createHubServer(o: HubOpts): { server: http.Server; store: Local
         throw tooMany(r.retryAfter, 'per-token request rate');
       }
     }
+    seen(rec, req, cert);
     return rec;
   };
 
@@ -153,6 +251,34 @@ export function createHubServer(o: HubOpts): { server: http.Server; store: Local
       }
       for (const b of bots) if (!tok.scope.bots.includes('*') && !tok.scope.bots.includes(b.id)) forbid(tok, req, `token may not register bot ${b.id}`);
       return { registered: roster.register(tok.id, machine, bots) };
+    }
+
+    if (url.pathname === '/v1/lease' || url.pathname === '/v1/lease/release') {
+      if (req.method !== 'POST') throw new HttpError(405, 'method not allowed');
+      const tok = auth(req);
+      if (!tok.scope.write) forbid(tok, req, 'token is read-only');
+      const body = await jsonBody(req);
+      const name = typeof body?.name === 'string' ? body.name : '';
+      const holder = typeof body?.holder === 'string' ? body.holder.trim().slice(0, 128) : '';
+      if (!/^[\w.-]{1,64}$/.test(name)) throw new HttpError(400, 'name must be a bot id');
+      if (!holder || !/^[\w.@:-]+$/.test(holder)) throw new HttpError(400, 'holder must be a short label');
+      // A lease is named after the bot it guards: only tokens for that bot may take it.
+      if (!tok.scope.bots.includes('*') && !tok.scope.bots.includes(name)) forbid(tok, req, `token may not hold lease ${name}`);
+      if (url.pathname === '/v1/lease/release') return { released: leases.release(name, holder) };
+      const ttl = Number(body?.ttlSeconds ?? 30);
+      if (!Number.isFinite(ttl) || ttl <= 0) throw new HttpError(400, 'bad ttlSeconds');
+      const t0 = now();
+      const r = leases.acquire(name, holder, ttl * 1000, tok.id);
+      if (r.held && r.lease.acquiredAt >= t0) audit('hub.lease_acquired', { name, holder, epoch: r.lease.epoch, tokenId: tok.id });
+      const { tokenId: _t, ...lease } = r.lease;
+      return { held: r.held, lease, now: now() };
+    }
+
+    if (url.pathname === '/v1/status') {
+      if (req.method !== 'GET') throw new HttpError(405, 'method not allowed');
+      const tok = auth(req);
+      if (!tok.scope.read && !tok.scope.admin) forbid(tok, req, 'token is write-only');
+      return status(tok);
     }
 
     if (url.pathname === '/v1/history' || url.pathname === '/v1/search') {
@@ -209,6 +335,61 @@ export function createHubServer(o: HubOpts): { server: http.Server; store: Local
     }
   };
 
+  const fileCert = (f: string | undefined) => {
+    if (!f) return undefined;
+    try {
+      const c = certInfo(fs.readFileSync(f));
+      return { cn: c.cn, serial: c.serial, notAfter: c.notAfter };
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** Hub status; a non-admin token sees only its own node. */
+  const status = (tok?: TokenRec) => {
+    const admin = !tok || !!tok.scope.admin;
+    const nodesDoc = state.read('nodes', () => ({ v: 1, nodes: {} as Record<string, NodeSeen> }));
+    const usage = new Map((limiter?.usage() ?? []).map((u) => [u.key, u]));
+    const machines = roster.machines();
+    const t = now();
+    const nodes = tokens
+      .list()
+      .filter((r) => admin || r.id === tok!.id)
+      .map((r) => {
+        const n = nodesDoc.nodes?.[r.id];
+        const u = usage.get(r.id);
+        return {
+          tokenId: r.id,
+          name: r.name,
+          revoked: !!r.revokedAt,
+          admin: !!r.scope.admin,
+          scope: { bots: r.scope.bots, chats: r.scope.chats, read: r.scope.read, write: r.scope.write },
+          lastSeen: n?.lastSeen ?? null,
+          ...(admin && n?.ip ? { ip: n.ip } : {}),
+          cert: n?.cert ? { ...n.cert, revoked: revoked.has(n.cert.serial) } : null,
+          machines: machines.filter((m) => m.tokenId === r.id).map(({ tokenId: _x, ...m }) => m),
+          rate: limiter ? { perMinute: perMinute, burst: limiter.burst, available: u ? u.tokens : limiter.burst, usedPct: u ? Math.round((1 - u.tokens / limiter.burst) * 100) : 0 } : null,
+        };
+      });
+    const certs = o.tls
+      ? {
+          server: fileCert(o.tls.cert) ?? null,
+          ca: fileCert(o.tls.ca) ?? null,
+          ...(admin && mtls ? { issued: new Pki(o.dir).index().map((c) => ({ ...c, revoked: !!c.revokedAt || revoked.has(normSerial(c.serial)) })) } : {}),
+        }
+      : null;
+    return {
+      now: t,
+      hub: { tls: !!o.tls, mtls, sharedState: state.shared, rate: limiter ? { perMinute, burst: limiter.burst } : null },
+      certs,
+      nodes,
+      leases: leases
+        .list()
+        .filter((l) => admin || l.tokenId === tok!.id)
+        .map(({ tokenId: _t, ...l }) => ({ ...l, active: l.expiresAt > t })),
+    };
+  };
+
   const listener: http.RequestListener = (req, res) => {
     handle(req, res).then(
       (data) => {
@@ -216,6 +397,7 @@ export function createHubServer(o: HubOpts): { server: http.Server; store: Local
         res.end(JSON.stringify(data));
       },
       (e) => {
+        if (e instanceof StateLockTimeout) e = new HttpError(503, 'hub busy, retry', { 'retry-after': '1' });
         const status = e instanceof HttpError ? e.status : 500;
         if (status === 500) log('hub error', e?.message);
         if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json', ...(e instanceof HttpError ? e.headers : {}) });
@@ -223,16 +405,43 @@ export function createHubServer(o: HubOpts): { server: http.Server; store: Local
       },
     );
   };
-  // Direct TLS: read the PEM files once at start (restart the hub after renewing them).
-  const server: http.Server = o.tls ? https.createServer({ cert: fs.readFileSync(o.tls.cert), key: fs.readFileSync(o.tls.key), minVersion: 'TLSv1.2' }, listener) : http.createServer(listener);
+  // Direct TLS (optionally mutual). The PEM files are re-read on change / SIGHUP (reload()).
+  const secure = () => ({ cert: fs.readFileSync(o.tls!.cert), key: fs.readFileSync(o.tls!.key), ...(o.tls!.ca ? { ca: fs.readFileSync(o.tls!.ca) } : {}) });
+  const server: http.Server = o.tls ? https.createServer({ ...secure(), minVersion: 'TLSv1.2', ...(mtls ? { requestCert: true, rejectUnauthorized: true } : {}) }, listener) : http.createServer(listener);
   server.requestTimeout = 30_000;
   server.headersTimeout = 10_000;
-  server.on('close', () => store.flushIndex());
-  return { server, store, tokens, roster };
+
+  const reload = () => {
+    tokens.reload();
+    if (mtls) revoked = loadRevoked();
+    if (o.tls) {
+      try {
+        (server as https.Server).setSecureContext({ ...secure(), minVersion: 'TLSv1.2' });
+      } catch (e: any) {
+        log('hub reload: TLS files unreadable, keeping the old ones:', e?.message);
+      }
+    }
+  };
+  // Credential hot reload: poll the files (works across atomic renames and editors); SIGHUP forces it.
+  const watched = [tokens.file, ...(o.tls ? [o.tls.cert, o.tls.key, ...(o.tls.ca ? [o.tls.ca] : []), ...(mtls ? [revocationsFile] : [])] : [])];
+  const watchMs = o.watchMs ?? 2000;
+  const onChange = (cur: fs.Stats, prev: fs.Stats) => {
+    if (cur.mtimeMs !== prev.mtimeMs || cur.ino !== prev.ino || cur.size !== prev.size) reload();
+  };
+  if (watchMs > 0) for (const f of watched) fs.watchFile(f, { interval: watchMs, persistent: false }, onChange);
+  server.on('close', () => {
+    for (const f of watched) fs.unwatchFile(f, onChange);
+    store.flushIndex();
+  });
+  return { server, store, tokens, roster, leases, state, reload, status: () => status() };
 }
 
 export function serveHub(o: HubOpts): Promise<http.Server> {
-  const { server } = createHubServer(o);
+  const { server, reload } = createHubServer(o);
+  process.on('SIGHUP', () => {
+    log('hub: SIGHUP, reloading tokens and certificates');
+    reload();
+  });
   const host = o.host ?? '127.0.0.1';
   return new Promise((resolve, reject) => {
     server.once('error', reject);

@@ -1,14 +1,15 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { warn } from '../log.js';
 import { readPrivateFile } from '../secure-fs.js';
-import { HubClient } from './hub-client.js';
+import { HubClient, tlsFetch, type HubTlsFiles } from './hub-client.js';
 import { LocalHistory, type Retention } from './local.js';
 import type { HistoryBackend, HistoryEvent, HistoryQuery } from './types.js';
 
 export * from './types.js';
 export { LocalHistory } from './local.js';
-export { HubClient } from './hub-client.js';
+export { HubClient, tlsFetch } from './hub-client.js';
 
 export interface HistoryConfig extends Retention {
   /** Default true. */
@@ -79,21 +80,57 @@ export class HistoryService implements HistoryBackend {
   }
 }
 
+const expand = (f: string) => (f.startsWith('~/') ? path.join(os.homedir(), f.slice(2)) : f);
+
 /** Hub bearer token: env TGMUX_HUB_TOKEN, then hub.tokenFile (must be 0600), then secret "hub-token". */
 export function resolveHubToken(hub: { tokenFile?: string }, getSecret: (name: string) => string | undefined): string | undefined {
   const env = process.env.TGMUX_HUB_TOKEN?.trim();
   if (env) return env;
-  if (hub.tokenFile) {
-    const f = hub.tokenFile.startsWith('~/') ? path.join(os.homedir(), hub.tokenFile.slice(2)) : hub.tokenFile;
-    return readPrivateFile(f).trim();
-  }
+  if (hub.tokenFile) return readPrivateFile(expand(hub.tokenFile)).trim();
   return getSecret('hub-token');
+}
+
+/**
+ * Credential hot reload on the node side: the token is resolved again when the token file
+ * changes (or every 30 s for the secret store), so `tgmux hub token create` + replacing
+ * hub.tokenFile rotates it without a daemon restart. A broken file keeps the last good token.
+ */
+export function hubTokenGetter(hub: { tokenFile?: string }, getSecret: (name: string) => string | undefined, first: string): () => string {
+  let cur = first;
+  let sig = '';
+  let at = Date.now();
+  return () => {
+    try {
+      if (process.env.TGMUX_HUB_TOKEN?.trim()) return (cur = process.env.TGMUX_HUB_TOKEN.trim());
+      if (hub.tokenFile) {
+        const st = fs.statSync(expand(hub.tokenFile));
+        const s = `${st.ino}:${st.size}:${st.mtimeMs}`;
+        if (s !== sig) {
+          const v = readPrivateFile(expand(hub.tokenFile)).trim();
+          if (v) cur = v;
+          sig = s;
+        }
+      } else if (Date.now() - at > 30_000) {
+        at = Date.now();
+        cur = getSecret('hub-token') || cur;
+      }
+    } catch (e: any) {
+      warn('hub token reload failed, keeping the previous one:', e?.message);
+    }
+    return cur;
+  };
+}
+
+export function hubTlsFiles(t: HubTlsFiles | undefined): HubTlsFiles | undefined {
+  if (!t || (!t.ca && !t.cert && !t.key)) return undefined;
+  if (!!t.cert !== !!t.key) throw new Error('hub.tls.cert and hub.tls.key go together');
+  return { ...(t.ca ? { ca: expand(t.ca) } : {}), ...(t.cert ? { cert: expand(t.cert) } : {}), ...(t.key ? { key: expand(t.key) } : {}) };
 }
 
 export function createHistory(opts: {
   home: string;
   cfg: HistoryConfig | undefined;
-  hub?: { url: string; tokenFile?: string };
+  hub?: { url: string; tokenFile?: string; tls?: HubTlsFiles };
   getSecret: (name: string) => string | undefined;
 }): HistoryService | undefined {
   if (opts.cfg?.enabled === false) return undefined;
@@ -102,7 +139,13 @@ export function createHistory(opts: {
   if (opts.hub?.url) {
     const token = resolveHubToken(opts.hub, opts.getSecret);
     if (!token) throw new Error('hub.url is set but no hub token (set hub.tokenFile, TGMUX_HUB_TOKEN, or `tgmux secret set hub-token`)');
-    hub = new HubClient({ url: opts.hub.url, token, spool: path.join(opts.home, 'history', '.spool', 'hub.jsonl') });
+    const tls = hubTlsFiles(opts.hub.tls);
+    hub = new HubClient({
+      url: opts.hub.url,
+      token: hubTokenGetter(opts.hub, opts.getSecret, token),
+      spool: path.join(opts.home, 'history', '.spool', 'hub.jsonl'),
+      ...(tls ? { fetchImpl: tlsFetch(tls) } : {}),
+    });
   }
   const retention = { retentionDays: opts.cfg?.retentionDays ?? 180, maxPerChat: opts.cfg?.maxPerChat ?? 50_000 };
   return new HistoryService(local, hub, retention);

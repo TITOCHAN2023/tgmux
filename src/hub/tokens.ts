@@ -9,6 +9,8 @@ export interface TokenScope {
   chats: (number | '*')[];
   read: boolean;
   write: boolean;
+  /** May read the hub status (every node, rate-limit usage, certificates). */
+  admin?: boolean;
 }
 
 export interface TokenRec {
@@ -32,11 +34,12 @@ const hashOf = (secret: string) => crypto.createHash('sha256').update(secret).di
 /**
  * Bearer tokens for the hub: `tgh_<id>_<secret>`. Only sha256(secret) is stored
  * (the secret is 256 random bits, so a fast hash is enough). The file is re-read
- * when its mtime changes, so `tgmux hub token revoke` takes effect immediately.
+ * when it changes (mtime, size or inode), so `tgmux hub token revoke` takes effect
+ * immediately; the hub also calls `reload()` on SIGHUP and when it sees the file change.
  */
 export class TokenStore {
   readonly file: string;
-  private cache?: { mtimeMs: number; data: TokenFile };
+  private cache?: { sig: string; data: TokenFile };
 
   constructor(dir: string) {
     this.file = path.join(dir, 'tokens.json');
@@ -49,11 +52,17 @@ export class TokenStore {
     } catch {
       return { version: 1, tokens: [] };
     }
-    if (this.cache && this.cache.mtimeMs === st.mtimeMs) return this.cache.data;
+    const sig = `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+    if (this.cache && this.cache.sig === sig) return this.cache.data;
     const data = JSON.parse(readPrivateFile(this.file)) as TokenFile;
     if (data.version !== 1 || !Array.isArray(data.tokens)) throw new Error(`${this.file}: unsupported format`);
-    this.cache = { mtimeMs: st.mtimeMs, data };
+    this.cache = { sig, data };
     return data;
+  }
+
+  /** Forget the cached copy: the next verify() reads the file again. */
+  reload(): void {
+    this.cache = undefined;
   }
 
   private save(data: TokenFile): void {
