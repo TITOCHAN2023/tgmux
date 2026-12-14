@@ -29,6 +29,18 @@
 - ⬜ 真群組模式：改用 Bot API 10.x 的 `request_chat`（KeyboardButtonRequestChat，使用者在選單裡自己建群、bot 自動成為管理員）當作不需要帳號登入的第三種方式
 - ⬜ 真群組模式未在真帳號上驗證（測試全用假 client）；gramjs（`telegram`）已封存，之後可換成維護中的分支 `teleproto`（程式已會自動嘗試載入）
 
+## 回覆方式（對齊 botmux 的 `botmux send`）
+- ✅ `replyMode: "send"`（預設）：agent 用 `tgmux send --response-kind progress|final|auxiliary` 回覆；每輪一次 final、final 後拒絕 progress、排隊訊息自動切到下一輪；`--mention`／`--mention-back`／`--no-mention`（群組三選一）、`--images|--files|--videos`、`--buttons`、`--content-file`／heredoc；JSON 輸出與 stderr 下一步提示
+- ✅ 不入侵 CLI：無 hook、不讀 transcript、不改設定；Claude 用 `--append-system-prompt`（`<tgmux_routing>`）、`--plugin-dir`（四個技能）、`--session-id`、`--allowedTools`、`CLAUDE_ENV_FILE`；其他 CLI 在第一則訊息帶路由規則，`tgmux skill show`
+- ✅ 回合由畫面判斷（輸入框＋閒置＋無 busy 標記，agy 用 OSC 7501）；靜默標記 `TGMUX_NOTHING_TO_SEND`；沒有 final 時提醒一次 → 說明＋截圖；權限與選單從畫面偵測
+- ✅ 狀態卡承載 progress（私聊原生草稿），final 取代卡片成為留存的 rich／HTML 訊息（頁尾＋🔁／📸＋使用者按鈕）；send 狀態存進 `rec.turn.send`，重啟不依賴 transcript
+- ✅ 協定型 agent（claude-headless、codex、ACP）用協定最終文字當沒有 final 時的後備
+- ✅ `replyMode: "observe"`：保留舊的 transcript／hook 行為（標明會介入）
+- ⬜ `send` 模式下 Claude（tmux）／agy 的用量：目前不顯示（沒有不入侵的來源）
+- ⬜ `observe` 對齊 botmux `replyDelivery: "transcript"`：只轉發最後一則、靜默標記、送過 final 就不轉發
+- ⬜ codex-tmux 在 `send` 模式：目前走 app-server 協定（協定文字後備），未接畫面判斷
+- ⬜ `send` 模式的 agy／OpenCode／其他 TUI 未用真模型實測（Claude tmux + haiku 已實測）
+
 ## CLI 接入（tmux 優先）
 - ✅ Claude Code：tmux TUI，用 hooks 和 transcript 取得輸出
 - ✅ Codex：app-server 走 unix socket，tmux 裡跑 `codex --remote` 當 TUI

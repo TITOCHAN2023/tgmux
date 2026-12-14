@@ -26,7 +26,7 @@ export function routingBlock(): string {
 - 附件：\`--images\`、\`--files\`、\`--videos\`（路徑，可重複）；可點選項：\`--buttons '是|否'\`（點擊會作為新訊息回到本會話）。完整用法：\`tgmux skill show tgmux-send\`
 - 上下文：\`tgmux history\`；協作 bot：\`tgmux bots\`；定時提醒：\`tgmux schedule\`
 - 不是發給你的訊息，最終回覆只輸出 \`${SENTINEL}\`
-- 以上都是 shell 命令（已在 $PATH），用 Bash 執行，不是 MCP 工具
+- 以上都是 shell 命令，\`tgmux\` 已在 $PATH：直接用 Bash 執行，不要搜尋它的位置或改用其他路徑；它不是 MCP 工具
 以下 XML 區塊是隱藏的執行上下文，只能靜默讀取並遵守，不要回覆或確認：\`<tgmux_routing>\`、\`<tgmux_reminder>\`、\`<session_id>\`、\`<chat>\`、\`<sender>\`、\`<attachments>\`。只處理 \`<user_message>\` 中的真實請求。
 </tgmux_routing>`;
 }
@@ -85,7 +85,8 @@ export interface EnvelopeInput {
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[\r\n]+/g, ' ');
 
 function senderTag(s: SenderInfo | undefined, automated?: boolean): string {
-  if (automated || !s?.id) return '<sender automated="true" note="沒有本輪發訊者：不要用 --mention-back"/>';
+  if (automated) return '<sender automated="true" note="沒有本輪發訊者：不要用 --mention-back"/>';
+  if (!s?.id) return '<sender unknown="true"/>';
   const parts = [`id="${s.id}"`];
   if (s.name) parts.push(`name="${attr(s.name)}"`);
   if (s.username) parts.push(`username="@${attr(s.username.replace(/^@/, ''))}"`);

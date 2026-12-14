@@ -42,6 +42,7 @@ import { daemonPid, printDaemonStatus, restartDaemon, serviceInstall, serviceUni
 import { runSetup } from './setup.js';
 import { runAskHook, runPermHook } from './ask-hook.js';
 import { agyHookInstalled, agyHooksPath, installAgyHook, uninstallAgyHook } from './runners/agy-hooks.js';
+import { TMUX_SOCKET } from './runners/tmux.js';
 import { UsageLedger } from './usage/ledger.js';
 import { usageCmd } from './usage/cli.js';
 // ---- sendmode
@@ -682,11 +683,11 @@ function attach(prefix: string | undefined): number {
     console.error('no session with that id');
     return 1;
   }
-  if (spawnSync('tmux', ['-L', 'tgmux', 'has-session', '-t', `=tgmux-${rec.id.slice(0, 8)}`]).status !== 0) {
+  if (spawnSync('tmux', ['-L', TMUX_SOCKET, 'has-session', '-t', `=tgmux-${rec.id.slice(0, 8)}`]).status !== 0) {
     console.error('that session has no live tmux (headless agent, or not started yet)');
     return 1;
   }
-  return spawnSync('tmux', ['-L', 'tgmux', 'attach', '-t', `tgmux-${rec.id.slice(0, 8)}`], { stdio: 'inherit' }).status ?? 1;
+  return spawnSync('tmux', ['-L', TMUX_SOCKET, 'attach', '-t', `tgmux-${rec.id.slice(0, 8)}`], { stdio: 'inherit' }).status ?? 1;
 }
 
 function isAlive(pid: number): boolean {

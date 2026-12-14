@@ -15,7 +15,7 @@ import { capturePane, DisplayHub, type DisplayMode } from './display.js';
 import { AcpRunner } from './runners/acp.js';
 import { CodexAppRunner, CodexTmuxRunner } from './runners/codex.js';
 import { StreamRunner } from './runners/stream.js';
-import { tmux, TmuxRunner, tmuxHasSession } from './runners/tmux.js';
+import { tmux, TmuxRunner, tmuxHasSession, TMUX_SOCKET } from './runners/tmux.js';
 import { tuiProfile, TuiRunner } from './runners/tui.js';
 import type { AskRequest, Runner, RunnerEvents, UsageDelta } from './runners/types.js';
 import { describeAnswers, describeToolInput, type PermDecision } from './runners/ask.js';
@@ -1821,6 +1821,12 @@ export class Manager {
     const pluginDir = this.sendMode.send && isClaudeDriver(this.cfg.agents[rec.agent]?.driver) ? this.claudePluginDir() : undefined;
     if (pluginDir && this.cfg.agents[rec.agent]?.driver === 'claude-stream') baseArgs.push('--plugin-dir', pluginDir);
     env.TGMUX_REPLY_MODE = this.sendMode.mode;
+    // A login shell (/etc/profile) can rebuild PATH for Claude's Bash tool and drop tgmux's bin dir.
+    // CLAUDE_ENV_FILE (documented, per process) is sourced before each Bash command and puts it back.
+    if (isClaudeDriver(this.cfg.agents[rec.agent]?.driver)) {
+      const envFile = this.claudeEnvFile();
+      if (envFile) env.CLAUDE_ENV_FILE = envFile;
+    }
     return {
       replyMode: this.sendMode.mode,
       pluginDir,
@@ -1986,6 +1992,22 @@ export class Manager {
     void this.endTurn(live, state, note);
   }
 
+  /** Shell snippet for CLAUDE_ENV_FILE: tgmux's bin dir first on PATH. */
+  private claudeEnvFile(): string | undefined {
+    try {
+      const file = path.join(paths.run, 'claude-env.sh');
+      const body = `# written by tgmux: keep its bin dir on PATH for Claude's Bash tool\nexport PATH=${shq(this.binDir)}:"$PATH"\n`;
+      if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== body) {
+        fs.mkdirSync(paths.run, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(file, body, { mode: 0o600 });
+      }
+      return file;
+    } catch (e: any) {
+      warn('claude env file', e?.message);
+      return undefined;
+    }
+  }
+
   /** sendmode: tgmux's Claude plugin dir (skills), shared by the sessions of this TGMUX_HOME. */
   private claudePluginDir(): string | undefined {
     try {
@@ -2133,7 +2155,7 @@ function tmuxName(rec: SessionRec): string {
 }
 
 function tmuxAttach(rec: SessionRec): string {
-  return `tmux -L tgmux attach -t ${tmuxName(rec)}`;
+  return `tmux -L ${TMUX_SOCKET} attach -t ${tmuxName(rec)}`;
 }
 
 function isClaudeDriver(d: string | undefined): boolean {
