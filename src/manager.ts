@@ -176,8 +176,9 @@ export class Manager {
     this.sendMode = new SendModeController(replyModeOf(cfg), {
       tx: this.tx,
       live: (id) => this.live.get(id),
-      isTmux: (rec) => isTmuxAgent(this.cfg.agents[rec.agent]),
-      isHeadless: (rec) => !isScreenAgent(this.cfg.agents[rec.agent]),
+      isTmux: (rec) => isTmuxAgent(this.cfg.agents[rec.agent]) && !(this.live.get(rec.id)?.runner as { adoptedFrom?: string } | undefined)?.adoptedFrom, // ---- integrations: not for /adopt bridges
+      // ---- integrations: an /adopt bridge cannot run tgmux send; its screen delta is the reply (protocol fallback)
+      isHeadless: (rec) => !isScreenAgent(this.cfg.agents[rec.agent]) || !!(this.live.get(rec.id)?.runner as { adoptedFrom?: string } | undefined)?.adoptedFrom,
       paneName: (rec) => tmuxName(rec),
       endTurn: (live, state, note) => this.endTurn(live as Live, state, note),
       finishCard: async (live, card) => {

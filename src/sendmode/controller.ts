@@ -165,6 +165,8 @@ export class SendModeController {
    */
   prepare(live: SendLive, runner: Runner, m: InboundInfo): string {
     if (!this.send) return m.text;
+    // ---- integrations: an /adopt bridge types into a CLI tgmux did not start: plain text, no envelope
+    if ((runner as { adoptedFrom?: string }).adoptedFrom) return m.text;
     const text = m.text.trim();
     if (/^\/[\w:-]+(\s|$)/.test(text) && !m.attachments?.length && !m.context) return text;
     const first = !this.introduced.has(runner);

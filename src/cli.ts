@@ -521,7 +521,10 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       if (hy && commands[hy[1].toLowerCase().replace(/-/g, '_')]) m = [hy[0], hy[1].replace(/-/g, '_'), hy[2]] as unknown as RegExpMatchArray;
       try {
         if (m && m[1] === 'btn') {
-          console.log('toast:', await manager.onButton(m[2].trim()));
+          // ---- integrations: buttons handled outside the Manager (e.g. adp: /adopt picker)
+          const data = m[2].trim();
+          const cb = (integ.callbacks as Record<string, ((d: string, u: number) => Promise<string>) | undefined>)[data.split(':')[0]];
+          console.log('toast:', cb ? await cb(data, 0) : await manager.onButton(data));
           return;
         }
         const extra = m ? commands[m[1].toLowerCase() as keyof typeof commands] : undefined;

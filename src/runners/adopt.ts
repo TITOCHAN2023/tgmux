@@ -108,6 +108,14 @@ function firstLines(file: string, maxBytes = 64 * 1024): string[] {
   }
 }
 
+/** Readable title of a first prompt: tgmux envelopes reduced to the user's message, other tags dropped. */
+export function cleanTitle(t: string | undefined): string | undefined {
+  if (!t) return undefined;
+  const inner = /<user_message>([\s\S]*?)<\/user_message>/.exec(t)?.[1] ?? /<tgmux_task[^>]*>([\s\S]*?)<\/tgmux_task>/.exec(t)?.[1];
+  const s = (inner ?? t.replace(/<(\w+)[^>]*>[\s\S]*?<\/\1>/g, ' ').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return s ? s.slice(0, 60) : undefined;
+}
+
 /** Recent resumable CLI conversations on disk (Claude projects, Codex rollouts), newest first. */
 export function listHistory(kind: 'claude' | 'codex', limit = 20, home = os.homedir()): HistoryItem[] {
   const items: HistoryItem[] = [];
@@ -165,7 +173,7 @@ export function listHistory(kind: 'claude' | 'codex', limit = 20, home = os.home
     }
     if (kind === 'claude') id ??= path.basename(f, '.jsonl');
     if (!id) continue;
-    items.push({ kind, id, cwd, title: title?.replace(/\s+/g, ' ').slice(0, 60), mtime: m });
+    items.push({ kind, id, cwd, title: cleanTitle(title), mtime: m });
     if (items.length >= limit) break;
   }
   return items;
