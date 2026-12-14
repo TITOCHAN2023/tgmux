@@ -14,7 +14,7 @@ export function authSession(store: Pick<Store, 'get'>, req: { op: string; sessio
 }
 
 /**
- * `read`: hooks, history, bots — the session secret is enough (as before).
+ * `read`: hooks, history, bots — the session secret or a process token is enough, any time.
  * `chat`: send, schedule, handoff, ask — a valid turn/process token, or the session secret
  * while a turn is open or in grace (policy `grace`; `always` = old behaviour, `never` = token only).
  */
@@ -25,6 +25,8 @@ export interface IpcAuthReq {
   session?: unknown;
   secret?: unknown;
   turn?: unknown;
+  /** tmux sessions: the process token from the session's `session` file. */
+  ptok?: unknown;
 }
 
 export function authIpc(
@@ -47,10 +49,11 @@ export function authIpc(
   };
   if (!rec) return fail('unknown_session');
   let turnReason: string | undefined;
-  if (typeof req.turn === 'string' && req.turn) {
-    const v = creds.verify(rec.id, req.turn);
+  for (const tok of [req.turn, req.ptok]) {
+    if (typeof tok !== 'string' || !tok) continue;
+    const v = creds.verify(rec.id, tok, level);
     if (v.ok) return rec;
-    turnReason = v.reason;
+    turnReason ??= v.reason;
   }
   const secretOk = typeof req.secret === 'string' && !!req.secret && timingSafeEqualStr(rec.secret, req.secret);
   if (secretOk) {

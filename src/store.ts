@@ -46,6 +46,8 @@ export interface SessionRec {
   model?: string;
   /** Reasoning effort (scheduled task --reasoning-effort): Claude --effort, Codex model_reasoning_effort. */
   effort?: string;
+  /** /fork requests queued while this session was busy (persisted so a daemon restart keeps them). */
+  pendingForks?: { target: Target; task: string; at?: number }[];
 }
 
 /** Chat-wide (all topics) preferences. */

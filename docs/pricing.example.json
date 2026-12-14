@@ -1,0 +1,13 @@
+{
+  "note": "FORMAT EXAMPLE ONLY. These numbers are placeholders, not real prices. Check your provider's current price page and plan before relying on any estimate. Units: USD per 1M tokens. cacheRead / cacheWrite default to input when omitted.",
+  "models": {
+    "claude-opus-*": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+    "claude-sonnet-*": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+    "claude-haiku-*": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+    "gpt-*": { "input": 0, "output": 0, "cacheRead": 0 },
+    "my-provider/my-model": { "input": 0, "output": 0 }
+  },
+  "agents": {
+    "opencode": { "input": 0, "output": 0 }
+  }
+}

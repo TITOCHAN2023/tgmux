@@ -10,6 +10,8 @@ export interface SessionCred {
   session: string;
   secret: string;
   turn?: string;
+  /** tmux sessions: process token from the session's `session` file. */
+  ptok?: string;
 }
 
 export type IpcRequest =
@@ -18,6 +20,8 @@ export type IpcRequest =
   | ({ op: 'hook'; event: string; payload: Record<string, unknown> } & SessionCred)
   | ({ op: 'history'; scope?: 'session' | 'topic' | 'chat'; limit?: number; since?: number; until?: number; query?: string; replyTo?: number } & SessionCred)
   | ({ op: 'ask'; agent?: string; questions: AskRequest['questions']; timeoutMs?: number } & SessionCred)
+  /** Claude PermissionRequest hook: show allow / allow always / deny buttons, wait for the choice. */
+  | ({ op: 'perm'; agent?: string; tool: string; input?: unknown; always?: boolean; timeoutMs?: number } & SessionCred)
   | { op: 'status' }
   // ---- automation / multi-bot
   | (ScheduleIpcReq & { turn?: string })

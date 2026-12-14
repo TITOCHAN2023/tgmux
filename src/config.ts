@@ -26,7 +26,18 @@ export interface AgentSpec {
    * Run the CLI in a bubblewrap file sandbox (Linux only): fresh root, cwd and the CLI's
    * own state dirs writable, the rest of the home hidden. `{ rw, ro }` adds paths.
    */
-  sandbox?: boolean | { rw?: string[]; ro?: string[] };
+  sandbox?: boolean | SandboxSpec;
+}
+
+/** Per-agent sandbox options (src/runners/sandbox.ts). */
+export interface SandboxSpec {
+  rw?: string[];
+  ro?: string[];
+  /**
+   * false = no network inside the sandbox (bwrap --unshare-net; macOS: deny outbound IP).
+   * Most agents call their model API over the network and will fail. Default true.
+   */
+  net?: boolean;
 }
 
 export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
@@ -159,7 +170,25 @@ export interface Config {
    * handoff, ask): "grace" (default) only during a turn + grace; "always" (old behaviour);
    * "never" (turn tokens only).
    */
-  ipc?: { turnGraceSeconds?: number; sessionSecret?: 'grace' | 'always' | 'never' };
+  ipc?: {
+    turnGraceSeconds?: number;
+    sessionSecret?: 'grace' | 'always' | 'never';
+    /**
+     * Also put the long-lived session secret into the CLI's env (TGMUX_SECRET), as before
+     * per-launch process tokens existed. Default false: new launches only get short-lived tokens.
+     */
+    secretInEnv?: boolean;
+    /** After a daemon restart, how long a turn that was in flight keeps its token. Default 30; 0 = do not persist tokens. */
+    restartWindowMinutes?: number;
+  };
+  // ---- usage pricing and budgets (src/usage/pricing.ts, src/usage/budget.ts)
+  /**
+   * Price table used to estimate cost when the CLI does not report one. Either inline or a JSON
+   * file path (see docs/pricing.example.json). Prices are USD per 1M tokens; verify them yourself.
+   */
+  pricing?: string | import('./usage/pricing.js').PricingTable;
+  /** Daily spend limits (src/usage/budget.ts). */
+  budgets?: import('./usage/budget.js').BudgetConfig;
   // ---- /g group creation (src/group/types.ts): backend, workspace forum, auto-title, worktrees, MTProto
   group?: GroupConfig;
 }

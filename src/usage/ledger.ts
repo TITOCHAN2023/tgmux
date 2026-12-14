@@ -59,6 +59,10 @@ export interface UsageRecord extends UsageContext {
   totalCacheReadTokens: number;
   totalCacheWriteTokens: number;
   totalCostUsd?: number;
+  /** Estimated from the configured price table (src/usage/pricing.ts) when the CLI reported no cost. Not authoritative. */
+  estCostUsd?: number;
+  /** Which price-table entry produced estCostUsd, e.g. "model:claude-sonnet-*". */
+  priceKey?: string;
   contextUsed?: number;
   contextWindow?: number;
 }
@@ -141,10 +145,18 @@ export class UsageLedger {
    * Record one usage event. Returns the new cumulative totals, and the record
    * if it carried any token/cost delta (zero deltas are not written).
    */
-  turn(ctx: UsageContext, prev: UsageTotals | undefined, u: UsageDelta, now = Date.now()): { totals: UsageTotals; record?: UsageRecord } {
+  turn(
+    ctx: UsageContext,
+    prev: UsageTotals | undefined,
+    u: UsageDelta,
+    now = Date.now(),
+    /** Cost estimate for a delta without a reported cost: (delta, model) -> { usd, key }. */
+    estimate?: (d: UsageTotals, model?: string) => { usd: number; key: string } | undefined,
+  ): { totals: UsageTotals; record?: UsageRecord } {
     const d = deltaOf(u);
     if (!hasTokens(d)) return { totals: prev ?? { ...ZERO_TOTALS } };
     const totals = addTotals(prev, d);
+    const est = d.costUsd === undefined ? estimate?.(d, u.model ? String(u.model) : undefined) : undefined;
     const rec: UsageRecord = {
       ...this.base(ctx, now, totals),
       ...(u.model ? { model: String(u.model).slice(0, 100) } : {}),
@@ -153,6 +165,7 @@ export class UsageLedger {
       cacheReadTokens: d.cacheReadTokens,
       cacheWriteTokens: d.cacheWriteTokens,
       ...(d.costUsd !== undefined ? { costUsd: round6(d.costUsd) } : {}),
+      ...(est && est.usd > 0 ? { estCostUsd: round6(est.usd), priceKey: est.key.slice(0, 100) } : {}),
       ...(nonNeg(u.contextUsed) ? { contextUsed: int(u.contextUsed) } : {}),
       ...(nonNeg(u.contextWindow) ? { contextWindow: int(u.contextWindow) } : {}),
     };
@@ -232,6 +245,8 @@ export interface UsageRow {
   cacheWriteTokens: number;
   /** Sum over records that carried a cost; undefined when none did. */
   costUsd?: number;
+  /** Sum of price-table estimates for records without a reported cost; undefined when none. */
+  estCostUsd?: number;
 }
 
 export interface UsageSummary {
@@ -283,6 +298,7 @@ export function summarize(records: UsageRecord[], by: UsageGroupBy, extra: { sin
       row.cacheReadTokens += r.cacheReadTokens;
       row.cacheWriteTokens += r.cacheWriteTokens;
       if (typeof r.costUsd === 'number') row.costUsd = round6((row.costUsd ?? 0) + r.costUsd);
+      else if (typeof r.estCostUsd === 'number' && r.estCostUsd >= 0) row.estCostUsd = round6((row.estCostUsd ?? 0) + r.estCostUsd);
     }
   }
   const finish = ({ _s, ...row }: UsageRow & { _s: Set<string> }): UsageRow => ({ ...row, sessions: _s.size });
@@ -310,7 +326,8 @@ export function fmtTokens(n: number): string {
 
 /** Plain-text table for `tgmux usage`. */
 export function formatSummary(s: UsageSummary): string {
-  const head = ['', '回合', '會話', '輸入', '快取讀', '快取寫', '輸出', '費用 USD'];
+  const est = s.rows.some((r) => r.estCostUsd !== undefined);
+  const head = ['', '回合', '會話', '輸入', '快取讀', '快取寫', '輸出', '費用 USD', ...(est ? ['估算 USD'] : [])];
   const line = (r: UsageRow) => [
     r.key,
     String(r.turns),
@@ -320,6 +337,7 @@ export function formatSummary(s: UsageSummary): string {
     fmtTokens(r.cacheWriteTokens),
     fmtTokens(r.outputTokens),
     r.costUsd !== undefined ? r.costUsd.toFixed(3) : '-',
+    ...(est ? [r.estCostUsd !== undefined ? '≈' + r.estCostUsd.toFixed(3) : '-'] : []),
   ];
   const table = [head, ...s.rows.map(line), line({ ...s.total, key: '合計' })];
   const width = head.map((_, i) => Math.max(...table.map((row) => displayWidth(row[i]))));
@@ -327,7 +345,8 @@ export function formatSummary(s: UsageSummary): string {
   const out = table.map((row) => row.map(pad).join('  ').trimEnd());
   if (!s.rows.length) out.splice(1, 0, '（這段期間沒有用量紀錄）');
   if (s.invalid) out.push(`另有 ${s.invalid} 行格式無效，未計入。`);
-  out.push('只計 CLI 回報的數字；沒有回報用量的 agent 不會出現（不估算）。');
+  out.push('只計 CLI 回報的數字；沒有回報用量的 agent 不會出現（不估算 token）。');
+  if (est) out.push('「估算 USD」依你在設定 pricing 填的價目表計算，只用於 CLI 沒回報費用的回合，請自行核對價格。');
   return out.join('\n');
 }
 

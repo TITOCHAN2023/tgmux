@@ -12,7 +12,8 @@ export function scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /** `tmux -e` flags for the variables a pane needs to call back into tgmux. */
 export function tmuxEnvFlags(env: NodeJS.ProcessEnv, extra: Record<string, string> = {}): string[] {
   const out: string[] = [];
-  for (const k of ['TGMUX_SESSION', 'TGMUX_SECRET', 'TGMUX_TURN_FILE', 'TGMUX_SOCK', 'TGMUX_HOME', 'PATH']) {
+  // TGMUX_SECRET only reaches the pane when `ipc.secretInEnv` put it into env; OPENCODE_CONFIG_CONTENT loads tgmux's ask plugin.
+  for (const k of ['TGMUX_SESSION', 'TGMUX_SECRET', 'TGMUX_TURN_FILE', 'TGMUX_SOCK', 'TGMUX_HOME', 'PATH', 'OPENCODE_CONFIG_CONTENT']) {
     const v = env[k];
     if (v !== undefined) out.push('-e', `${k}=${v}`);
   }

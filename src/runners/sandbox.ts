@@ -9,7 +9,11 @@
  *   - /tmp (shared, so `tgmux send --file /tmp/x` keeps working), tgmux's run dir
  *     (IPC socket) and the attachments dir (read-only).
  * Everything else in the real home (~/.ssh, ~/.aws, ~/.tgmux secrets, other projects)
- * does not exist inside. Network is not restricted.
+ * does not exist inside. Network is not restricted unless `"sandbox": { "net": false }`
+ * (bwrap --unshare-net: only loopback inside; the IPC socket still works, but agents that
+ * call a remote model API will fail).
+ *
+ * macOS: `sandbox-exec` with a generated profile (sandboxExecProfile). UNTESTED on real macOS.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,12 +21,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { paths } from '../config.js';
+import { warn } from '../log.js';
 
 export interface SandboxOptions {
   /** Extra read-write paths (~ allowed). */
   rw?: string[];
   /** Extra read-only paths (~ allowed). */
   ro?: string[];
+  /** false: no network (see the file comment). Default true. */
+  net?: boolean;
 }
 
 /** Never bound, even when asked for. Relative to the real home. */
@@ -52,7 +59,10 @@ let probe: { ok: boolean; error?: string } | undefined;
 /** Whether bubblewrap can run here (Linux, bwrap on PATH, unprivileged user namespaces). */
 export function sandboxAvailable(env: NodeJS.ProcessEnv = process.env): { ok: boolean; error?: string } {
   if (probe) return probe;
-  if (process.platform !== 'linux') return (probe = { ok: false, error: '檔案沙箱只支援 Linux（需要 bubblewrap）。' });
+  if (process.platform === 'darwin') {
+    return (probe = fs.existsSync(SANDBOX_EXEC) ? { ok: true } : { ok: false, error: `找不到 ${SANDBOX_EXEC}，無法在 macOS 使用沙箱。` });
+  }
+  if (process.platform !== 'linux') return (probe = { ok: false, error: '檔案沙箱只支援 Linux（bubblewrap）和 macOS（sandbox-exec，未實測）。' });
   const bwrap = which('bwrap', env.PATH);
   if (!bwrap) return (probe = { ok: false, error: '找不到 bwrap。請安裝 bubblewrap（例如 apt install bubblewrap），或把這個 agent 的 "sandbox" 關掉。' });
   const r = spawnSync(bwrap, ['--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--unshare-pid', '--', 'true'], { timeout: 10_000, encoding: 'utf8' });
@@ -75,6 +85,8 @@ export function sandboxArgv(argv: string[], o: SandboxContext): string[] {
   if (!o.sandbox) return argv;
   const ok = sandboxAvailable(o.env);
   if (!ok.ok) throw new Error(ok.error);
+  if (typeof o.sandbox === 'object' && o.sandbox.net === false) warnNoNet(argv[0]);
+  if (process.platform === 'darwin') return [SANDBOX_EXEC, '-p', sandboxExecProfile(argv[0], o), ...argv];
   return [which('bwrap', o.env.PATH)!, ...bwrapArgs(argv[0], o), '--', ...argv];
 }
 
@@ -200,6 +212,8 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   }
 
   args.push('--chdir', o.cwd, '--die-with-parent', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try');
+  // Network off: a fresh net namespace (loopback only). The daemon's unix socket is a bound file, so IPC keeps working.
+  if (extra.net === false) args.push('--unshare-net');
   if (!o.tty) args.push('--new-session');
   return args;
 }
@@ -252,4 +266,82 @@ export function which(bin: string, PATH = process.env.PATH ?? ''): string | unde
     } catch {}
   }
   return undefined;
+}
+
+// ================================================================ network warning
+
+const warnedNoNet = new Set<string>();
+function warnNoNet(bin: string): void {
+  if (warnedNoNet.has(bin)) return;
+  warnedNoNet.add(bin);
+  warn(`sandbox: network disabled for ${path.basename(bin)} ("sandbox": {"net": false}); agents that call a remote model API will fail`);
+}
+
+// ================================================================ macOS sandbox-exec (UNTESTED on real macOS)
+
+export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+
+/** SBPL string literal. */
+function sbStr(p: string): string {
+  return '"' + p.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+}
+
+/**
+ * Seatbelt profile for `sandbox-exec -p`. macOS cannot swap the home directory like bwrap, so the
+ * profile works on the real paths: writes are denied everywhere except the working directory, the
+ * CLI's state dirs, temp dirs and tgmux's run dir; reads inside the home are denied except for
+ * those plus PATH tool dirs and extra `ro` paths; the DENY list (~/.ssh, ~/.aws, ...) and other
+ * sessions' turn tokens are denied last (later rules win in SBPL). `net: false` denies outbound IP
+ * (unix sockets, i.e. the tgmux IPC, still work).
+ *
+ * Generated and unit-tested as text only; it has NOT been run on a real Mac.
+ */
+export function sandboxExecProfile(bin: string, o: SandboxContext, home = os.homedir(), tgmuxHome = paths.home, run = paths.run): string {
+  const cwd = real(o.cwd);
+  const inHome = (p: string) => p === home || p.startsWith(home + '/');
+  const covers = (p: string) => p === '/' || home === p || home.startsWith(p.endsWith('/') ? p : p + '/');
+  if (covers(cwd)) throw new Error(`沙箱模式不能以家目錄或其上層（${o.cwd}）當工作目錄，請用 /cd 換到專案目錄。`);
+  const deny = DENY.map((d) => path.join(home, d));
+  if (deny.some((d) => cwd === d || cwd.startsWith(d + '/'))) throw new Error(`沙箱模式不能在 ${o.cwd} 工作。`);
+  const extra = typeof o.sandbox === 'object' ? o.sandbox : {};
+  const name = path.basename(bin);
+  const state = CLI_STATE[name] ?? { rw: [] };
+
+  const rw = new Set<string>([cwd, run, '/tmp', '/private/tmp', '/private/var/folders', '/dev']);
+  for (const s of state.rw) rw.add(path.join(home, s));
+  for (const s of state.seed ?? []) rw.add(path.join(home, s));
+  if (o.env.TMPDIR) rw.add(real(o.env.TMPDIR));
+  const sock = o.env.TGMUX_SOCK || paths.sock;
+  rw.add(sock);
+  for (const p of extra.rw ?? []) rw.add(expand(p, home));
+
+  const ro = new Set<string>([home, path.join(home, '.gitconfig'), path.join(tgmuxHome, 'attachments')]);
+  for (const dir of (o.env.PATH ?? '').split(path.delimiter).filter(Boolean)) if (path.isAbsolute(dir) && inHome(dir)) ro.add(dir);
+  const exe = which(bin, o.env.PATH);
+  if (exe && inHome(real(exe))) ro.add(packageRoot(real(exe), [home]));
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  if (inHome(root)) ro.add(root);
+  for (const p of extra.ro ?? []) ro.add(expand(p, home));
+
+  const turnDir = path.join(run, 'turn');
+  const own = o.env.TGMUX_TURN_FILE ? path.dirname(o.env.TGMUX_TURN_FILE) : undefined;
+  const lines = [
+    '(version 1)',
+    ';; Generated by tgmux (src/runners/sandbox.ts). UNTESTED on real macOS.',
+    '(allow default)',
+    '(deny file-write* (subpath "/"))',
+    `(allow file-write* ${[...rw].sort().map((p) => `(subpath ${sbStr(p)})`).join(' ')})`,
+    `(deny file-read* (subpath ${sbStr(home)}))`,
+    // The home dir itself must be listable / stat-able; ro entries are subpaths.
+    `(allow file-read* (literal ${sbStr(home)}) ${[...ro].filter((p) => p !== home).sort().map((p) => `(subpath ${sbStr(p)})`).join(' ')} ${[...rw].filter(inHome).sort().map((p) => `(subpath ${sbStr(p)})`).join(' ')})`,
+    // tgmux's own state (secrets, config) stays hidden even if it is inside an allowed path.
+    `(deny file-read* file-write* (subpath ${sbStr(tgmuxHome)}))`,
+    `(allow file-read* file-write* (subpath ${sbStr(run)}))`,
+    `(allow file-read* (subpath ${sbStr(path.join(tgmuxHome, 'attachments'))}))`,
+    `(deny file-read* file-write* (subpath ${sbStr(turnDir)}))`,
+    ...(own && path.dirname(own) === turnDir ? [`(allow file-read* (subpath ${sbStr(own)}))`] : []),
+    `(deny file-read* file-write* ${deny.map((d) => `(subpath ${sbStr(d)})`).join(' ')})`,
+  ];
+  if (extra.net === false) lines.push('(deny network-outbound (remote ip))', '(deny network-bind (local ip))');
+  return lines.join('\n') + '\n';
 }

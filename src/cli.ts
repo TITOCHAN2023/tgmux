@@ -39,7 +39,7 @@ import { runDoctor } from './doctor.js';
 import { formatCode, mintPairingCode } from './pairing.js';
 import { printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
 import { runSetup } from './setup.js';
-import { runAskHook } from './ask-hook.js';
+import { runAskHook, runPermHook } from './ask-hook.js';
 import { agyHookInstalled, agyHooksPath, installAgyHook, uninstallAgyHook } from './runners/agy-hooks.js';
 import { UsageLedger } from './usage/ledger.js';
 import { usageCmd } from './usage/cli.js';
@@ -363,6 +363,8 @@ async function start(consoleMode: boolean): Promise<number> {
   const groupSvc = makeGroupService({ cfg, specs, store, manager, router, canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined), tz });
 
   const commands: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>> = {
+    // runners: daily budgets (src/usage/budget.ts)
+    budget: async (target: Target, arg: string, userId: number) => manager.budgetCommand(target, arg, userId),
     ...groupSvc.commands(),
     schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed, policy }),
     bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.listAll(target)))}</pre>`,
@@ -577,7 +579,8 @@ async function send(args: string[]): Promise<number> {
 
 /** Called by Claude Code hooks in tmux mode. Never fails loudly: a broken hook must not break Claude. */
 async function hook(event: string | undefined): Promise<number> {
-  if (event === 'ask-claude' || event === 'ask-agy') return runAskHook(event === 'ask-claude' ? 'claude' : 'agy');
+  if (event === 'ask-claude' || event === 'ask-agy' || event === 'ask-opencode') return runAskHook(event.slice(4) as 'claude' | 'agy' | 'opencode');
+  if (event === 'perm-claude') return runPermHook();
   try {
     const auth = sessionAuthFromEnv(paths.run);
     if (!auth || !event) return 0;

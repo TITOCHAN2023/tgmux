@@ -166,6 +166,114 @@ export function codexAnswer(ask: CodexAsk, answers: string[][]): { answers: Reco
   return { answers: out };
 }
 
+// ------------------------------------------------------------------ Claude PermissionRequest hook
+
+/** What the PermissionRequest hook forwards to the daemon. */
+export interface ClaudePerm {
+  tool: string;
+  input: unknown;
+  /** Claude offered "don't ask again" rule updates (permission_suggestions). */
+  canAlways: boolean;
+}
+
+export type PermDecision = 'allow' | 'always' | 'deny';
+
+/**
+ * PermissionRequest payload (verified against Claude Code 2.1.346):
+ *   { hook_event_name: 'PermissionRequest', tool_name, tool_input, permission_mode,
+ *     permission_suggestions: [{ type: 'addRules' | 'addDirectories' | 'setMode', ..., destination }] }
+ * AskUserQuestion is not a permission: the PreToolUse ask hook answers it.
+ */
+export function claudePermFromHook(payload: unknown): ClaudePerm | null {
+  const p = payload as any;
+  if (!p || p.hook_event_name !== 'PermissionRequest') return null;
+  const tool = typeof p.tool_name === 'string' ? p.tool_name : '';
+  if (!tool || tool === 'AskUserQuestion') return null;
+  return { tool, input: p.tool_input ?? {}, canAlways: claudePermAlwaysUpdates(payload).length > 0 };
+}
+
+/**
+ * "Allow always" = Claude's own suggestions, but only for this session: tgmux never writes
+ * permission rules into the user's or the project's settings files.
+ */
+export function claudePermAlwaysUpdates(payload: unknown): Record<string, unknown>[] {
+  const s = (payload as any)?.permission_suggestions;
+  if (!Array.isArray(s)) return [];
+  return s
+    .filter((u: any) => u && typeof u === 'object' && typeof u.type === 'string')
+    .map((u: any) => ({ ...u, destination: 'session' }));
+}
+
+/**
+ * Hook stdout. `undefined` (daemon unreachable, request withdrawn): print nothing, so Claude
+ * shows its own terminal dialog and the Notification fallback forwards the screen.
+ */
+export function claudePermOutput(payload: unknown, decision: PermDecision | undefined, reason?: string): string {
+  if (!decision) return '';
+  if (decision === 'deny') {
+    return JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PermissionRequest',
+        decision: { behavior: 'deny', message: reason || 'The user denied this tool call in Telegram.' },
+      },
+    });
+  }
+  const updates = decision === 'always' ? claudePermAlwaysUpdates(payload) : [];
+  return JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'PermissionRequest',
+      decision: { behavior: 'allow', ...(updates.length ? { updatedPermissions: updates } : {}) },
+    },
+  });
+}
+
+/** Short, bounded description of a tool call for the Telegram prompt. */
+export function describeToolInput(input: unknown, max = 1500): string {
+  if (!input || typeof input !== 'object') return '';
+  const i = input as Record<string, unknown>;
+  const lines: string[] = [];
+  if (typeof i.description === 'string' && i.description.trim()) lines.push(`說明：${i.description.trim()}`);
+  if (typeof i.command === 'string') lines.push(`$ ${i.command}`);
+  const rest = Object.fromEntries(Object.entries(i).filter(([k]) => k !== 'description' && k !== 'command'));
+  if (Object.keys(rest).length) lines.push(JSON.stringify(rest, null, 1));
+  const out = lines.join('\n');
+  return out.length > max ? out.slice(0, max) + '…' : out;
+}
+
+// ------------------------------------------------------------------ OpenCode (question.asked, via the tgmux plugin)
+
+/**
+ * Payload the tgmux OpenCode plugin (src/runners/opencode-ask.ts) pipes into `tgmux hook ask-opencode`:
+ *   { hook_event_name: 'question.asked', question_id, session_id,
+ *     tool_input: { questions: [{ question, header?, options: [{ label, description? }], multiple?, custom? }] } }
+ */
+export function opencodeAskFromHook(payload: unknown): AskRequest | null {
+  const p = payload as any;
+  if (!p || p.hook_event_name !== 'question.asked') return null;
+  const qs = p.tool_input?.questions;
+  if (!Array.isArray(qs) || !qs.length) return null;
+  const questions: Q[] = qs.map((q: any, i: number) => {
+    const options = (Array.isArray(q?.options) ? q.options : []).map((o: any) =>
+      typeof o === 'string' ? { label: o } : { label: str(o?.label), description: o?.description ? str(o.description) : undefined },
+    );
+    return {
+      question: str(q?.question) || str(q?.header) || `Question ${i + 1}`,
+      header: q?.header ? str(q.header) : undefined,
+      multiSelect: q?.multiple === true,
+      // OpenCode accepts any string unless custom is explicitly false.
+      allowOther: q?.custom !== false || !options.length,
+      options,
+    };
+  });
+  return { id: typeof p.question_id === 'string' ? p.question_id : newId(), questions };
+}
+
+/** Plugin directive: `{ answers }` -> POST /question/{id}/reply; `{ reject: true }` -> POST /question/{id}/reject. */
+export function opencodeHookOutput(req: AskRequest, answers: AskAnswers): string {
+  if (!answers) return JSON.stringify({ reject: true });
+  return JSON.stringify({ answers: req.questions.map((_, i) => ((answers[i] ?? []).map((a) => a.trim()).filter(Boolean).length ? (answers[i] ?? []).map((a) => a.trim()).filter(Boolean) : [''])) });
+}
+
 // ------------------------------------------------------------------ helpers for the UI
 
 /** Plain-text rendering of an answer set, for logs and the closed question message. */
