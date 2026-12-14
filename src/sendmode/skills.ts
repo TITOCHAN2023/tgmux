@@ -176,8 +176,14 @@ export function skillByName(name: string): Skill | undefined {
   return SKILLS.find((s) => s.name === name || s.name === `tgmux-${name}`);
 }
 
+// ---- integrations (src/skills/prompts.ts): dashboard / `tgmux prompt` overrides of a skill body
+let bodyOverride: (name: string) => string | undefined = () => undefined;
+export function setSkillBodyOverride(fn: (name: string) => string | undefined): void {
+  bodyOverride = fn;
+}
+
 export function skillMarkdown(s: Skill): string {
-  return `---\nname: ${s.name}\ndescription: ${JSON.stringify(s.description)}\n---\n\n${s.body}`;
+  return `---\nname: ${s.name}\ndescription: ${JSON.stringify(s.description)}\n---\n\n${bodyOverride(s.name) ?? s.body}`;
 }
 
 export const PLUGIN_NAME = 'tgmux';

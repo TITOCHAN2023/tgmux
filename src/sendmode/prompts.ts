@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 /**
  * Model-facing text for replyMode "send" (botmux parity: <botmux_routing>, the follow-up
  * <botmux_reminder>, the post-send hints and the BOTMUX_NOTHING_TO_SEND sentinel), rewritten for
@@ -16,6 +18,9 @@ export const SENTINEL = 'TGMUX_NOTHING_TO_SEND';
 export type ResponseKind = 'progress' | 'final' | 'auxiliary';
 
 /** The <tgmux_routing> block (system prompt / first-message preamble). Kept short: it is paid on every turn of a session. */
+/** Absolute path of the tgmux launcher (bin/tgmux next to dist/), for shells that reset PATH. */
+const TGMUX_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'tgmux');
+
 export function routingBlock(): string {
   return `<tgmux_routing>
 你在 Telegram 會話中。使用者看不到終端輸出，必須用 \`tgmux send\` 傳送回覆。
@@ -26,7 +31,7 @@ export function routingBlock(): string {
 - 附件：\`--images\`、\`--files\`、\`--videos\`（路徑，可重複）；可點選項：\`--buttons '是|否'\`（點擊會作為新訊息回到本會話）。完整用法：\`tgmux skill show tgmux-send\`
 - 上下文：\`tgmux history\`；協作 bot：\`tgmux bots\`；定時提醒：\`tgmux schedule\`
 - 不是發給你的訊息，最終回覆只輸出 \`${SENTINEL}\`
-- 以上都是 shell 命令，\`tgmux\` 已在 $PATH：直接用 Bash 執行，不要搜尋它的位置或改用其他路徑；它不是 MCP 工具
+- 以上都是 shell 命令，\`tgmux\` 已在 $PATH：直接用 shell 執行；它不是 MCP 工具。若 shell 回報找不到 \`tgmux\`（例如登入 shell 重設了 PATH），改用完整路徑 \`${TGMUX_BIN}\`，不要自己搜尋
 以下 XML 區塊是隱藏的執行上下文，只能靜默讀取並遵守，不要回覆或確認：\`<tgmux_routing>\`、\`<tgmux_reminder>\`、\`<session_id>\`、\`<chat>\`、\`<sender>\`、\`<attachments>\`、\`<role>\`（你的角色設定：照著扮演）、\`<whiteboard>\`、\`<tgmux_project>\`、\`<tgmux_quote>\`。只處理 \`<user_message>\` 中的真實請求。
 </tgmux_routing>`;
 }

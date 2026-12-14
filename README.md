@@ -319,6 +319,8 @@ Bot API 10.1 新增 `sendRichMessage`／`sendRichMessageDraft`（grammY 1.48 已
 | `kimi` | tmux TUI（`PI_PROGRAM_STATUS=1`，OSC 7501） | 畫面差異 | 未實測 |
 | `copilot` | tmux TUI | 畫面差異 | 未實測 |
 | `gemini` | tmux TUI | 畫面差異（工具 ✓／✗、思考：Gemini 規則） | 未實測（以畫面樣本測試） |
+| `grok`（profile `grok`） | tmux TUI | `send`：`tgmux send`；畫面差異 | 已實測（一輪短對話） |
+| `pi` / `codebuddy` / `kiro` / `qwen`（同名 profile） | tmux TUI | 畫面差異 | 未實測（本機沒有安裝） |
 | `claude-headless` / `codex-headless` | stream-json / app-server stdio | 結構化事件 | 已實測 |
 | `agy-acp` / `opencode-acp` / `gemini-acp` / `qoder-acp` | ACP | 結構化事件 | agy 已實測 |
 
@@ -731,6 +733,19 @@ tgmux workflow status [runId] | runs | cancel <runId> | list | show <名稱>
 - **狀態**：開始時在聊天室發一則狀態訊息，每一步都會更新（✅／❌／⏭／⏳）；結束時另發一則結果。最近 100 次執行存在 `~/.tgmux/workflow-runs.json`（權限 600），含每一步的輸出。管理後台有唯讀 API（`/api/workflows`、`/api/workflows/runs/<id>`）。
 - **限制**：同一個聊天室／話題一次只跑一個 workflow，全部最多 `workflows.maxConcurrent`（預設 3）個。會話正在忙時，步驟會等它閒下來再送。daemon 重啟時進行中的執行記為「中斷」，不會自動接續。`/workflow run` 的發起人就是每一步回合的發起人。
 - **刻意不做的**：沒有平行分支、DAG、迴圈、人工核准節點，也沒有 botmux 那種多群目標編排與進度看板；步驟之間只傳文字輸出。需要更複雜的流程時，讓 agent 自己在一個步驟裡用 `tgmux handoff`／`tgmux schedule` 組合。
+
+## 整合：hooks、Trigger API、Webhook、無聊天室會話、語音
+
+詳見 [docs/integrations-api.md](docs/integrations-api.md)：
+
+- **Hooks**（`$TGMUX_HOME/hooks.json`）：會話開始／結束、每輪結束、工具呼叫、加入群組等事件執行你的指令或 HTTP；`prompt.submit`、`chat.bot_added` 可以同步攔截。
+- **Trigger API**（`tgmux api token add`）：`POST /api/trigger` 從腳本或 CI 開一輪，支援同步等結果、非同步輪詢、冪等鍵；外部資料一律包成不可信內容交給 CLI。
+- **Webhook**（`tgmux webhook add`）：令牌或 HMAC 驗證、防重放、呼叫紀錄（遮蔽敏感欄位），可固定聊天室、由請求指定、或每個事件開一個話題。
+- **無聊天室會話**（`tgmux session start|send|wait|bind|publish`）：在終端或 CI 跑一輪，之後可以綁到某個聊天室繼續。`tgmux serve --api-only` 只跑 API、不連 Telegram。
+- **語音**：語音訊息自動轉文字；`/tts` 把上一則回覆念成 5 句內的語音摘要。可接 OpenAI 相容服務、whisper.cpp、edge-tts、piper 或自訂指令。
+- **接入已在跑的 CLI**：`/adopt` 列出本機 tmux 裡的 CLI 與最近的 Claude／Codex 對話；`/detach` 斷開，原 CLI 不受影響。
+- **Skills 與提示詞**：`tgmux skills add`、`tgmux prompt set`；後台「自訂」頁可改內建提示詞與 skill，有快照可回滾。
+- **自動恢復**：暫時性錯誤自動續跑、額度用完換備援 agent（`recovery`）；`resources` 限制同時執行數與最低可用記憶體。
 
 ## 架構
 

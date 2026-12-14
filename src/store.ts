@@ -303,6 +303,18 @@ export class Store {
     this.save();
   }
 
+  // ---- integrations (src/api/headless.ts): move an idle session to another conversation (headless publish / bind)
+  rebind(rec: SessionRec, target: Target): void {
+    const t = { ...target, bot: botOf(target) };
+    const key = keyOf(t);
+    const prev = this.activeFor(key);
+    if (prev && prev.id !== rec.id) throw new Error('that conversation already has an active session');
+    if (this.s.active[rec.key] === rec.id) delete this.s.active[rec.key];
+    Object.assign(rec, { target: t, key, updatedAt: Date.now() });
+    this.s.active[key] = rec.id;
+    this.save();
+  }
+
   close(rec: SessionRec): void {
     this.markClosed(rec);
     if (this.s.active[rec.key] === rec.id) delete this.s.active[rec.key];
@@ -337,18 +349,6 @@ export class Store {
   clearChatCwd(chatId: number, bot?: string): void {
     const prefix = `${bot || primaryBot}/${chatId}:`;
     for (const [k, p] of Object.entries(this.s.prefs)) if (k.startsWith(prefix) && p.cwd) delete p.cwd;
-    this.save();
-  }
-
-  /** Move an active session to another conversation (/relay): same process, new target. */
-  relay(rec: SessionRec, to: Target): void {
-    const target = { ...to, bot: botOf(to) };
-    const key = keyOf(target);
-    if (this.s.active[rec.key] === rec.id) delete this.s.active[rec.key];
-    rec.target = target;
-    rec.key = key;
-    rec.updatedAt = Date.now();
-    this.s.active[key] = rec.id;
     this.save();
   }
 

@@ -16,6 +16,7 @@ import { mentionModeCommand, oncallCommand } from '../access/modes.js';
 import { opt } from '../access/opts.js';
 import { adminsFor, isAdmin } from '../admin.js';
 import { audit } from '../audit.js';
+import { events, whereOf } from '../events.js';
 import type { AgentSpec, Config } from '../config.js';
 import { expandHome } from '../config.js';
 import { FeedbackStore, feedbackRow } from '../feedback/store.js';
@@ -240,6 +241,7 @@ export class ChatFeatures {
       const fire = (n: number) => {
         const t = setTimeout(() => {
           if (!this.d.manager.isBusy(rec.id)) return void this.reminders.delete(rec.id);
+          events.emit('session.requires_attention', { ...whereOf(rec, bot), reason: 'long_task', message: `turn running for ${n * min} min` });
           void this.d.tx.send(rec.target, `⏳ 這個回合已經跑了 ${n * min} 分鐘，還在進行中。要中斷請按狀態卡的 ⏹ 或傳 /stop。`).catch(() => {});
           if (n < 6) fire(n + 1);
         }, min * 60_000);
@@ -1015,6 +1017,7 @@ export class ChatFeatures {
         task.note = text.slice(0, 300);
         task.updatedAt = this.now();
         if (status === 'blocked') p.blockers = [...p.blockers, `${task.title}：${text.slice(0, 150)}`].slice(-10);
+        if (status === 'blocked' || status === 'failed') events.emit('session.requires_attention', { ...whereOf(rec, bot), reason: `task_${status}`, kind: 'project', message: `${task.title}: ${text.slice(0, 200)}` });
         this.projects.save(p);
         await this.renderCard(p);
       }

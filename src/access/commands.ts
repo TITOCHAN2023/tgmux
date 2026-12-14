@@ -16,6 +16,7 @@
 import crypto from 'node:crypto';
 import { adminsFor, isAdmin } from '../admin.js';
 import { audit } from '../audit.js';
+import { events } from '../events.js';
 import type { Config } from '../config.js';
 import { escapeHtml } from '../render.js';
 import type { Target } from '../store.js';
@@ -204,6 +205,8 @@ export class AccessCommands {
       quota: def.quota,
     });
     audit('grant.request', { bot, chatId: m.target.chatId, userId: m.userId });
+    // ---- events: someone is waiting for an admin's decision
+    events.emit('session.requires_attention', { bot, chatId: m.target.chatId, ...(m.target.threadId ? { threadId: m.target.threadId } : {}), reason: 'grant_request', kind: 'access', message: `${m.name || m.username || m.userId} 申請對話：${m.text.replace(/\s+/g, ' ').slice(0, 200)}` });
     const html = this.requestText(req);
     const buttons = this.requestButtons(req);
     const card: { chatId: number; messageId: number }[] = [];

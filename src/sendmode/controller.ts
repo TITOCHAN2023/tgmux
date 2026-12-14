@@ -169,6 +169,8 @@ export class SendModeController {
    */
   prepare(live: SendLive, runner: Runner, m: InboundInfo): string {
     if (!this.send) return m.text;
+    // ---- integrations: an /adopt bridge types into a CLI tgmux did not start: plain text, no envelope
+    if ((runner as { adoptedFrom?: string }).adoptedFrom) return m.text;
     const text = m.text.trim();
     if (/^\/[\w:-]+(\s|$)/.test(text) && !m.attachments?.length && !m.context) return text;
     const first = !this.introduced.has(runner);
@@ -302,7 +304,10 @@ export class SendModeController {
 
   /** Final text of the turn that just ended (workflow output). */
   finalText(sessionId: string): string {
-    return this.turns.get(sessionId)?.finalText ?? '';
+    const t = this.turns.get(sessionId);
+    // ---- integrations: silent turns (trigger API / headless) never get the protocol fallback
+    // delivered, so their output is the headless protocol's own final text.
+    return t?.finalText || t?.protocolText.trim() || '';
   }
 
   forget(sessionId: string): void {

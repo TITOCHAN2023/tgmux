@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { audit } from './audit.js';
+// ---- events (src/events.ts)
+import { events, promptSubmit, toolFinished, toolStarted, turnEnded, whereOf } from './events.js';
 import { isAdmin } from './admin.js';
 import type { ChatManagerHooks } from './chatcmd/types.js';
 import { authIpc, type IpcAuthReq, type IpcLevel } from './ipc-auth.js';
@@ -175,8 +177,9 @@ export class Manager {
     this.sendMode = new SendModeController(replyModeOf(cfg), {
       tx: this.tx,
       live: (id) => this.live.get(id),
-      isTmux: (rec) => isTmuxAgent(this.cfg.agents[rec.agent]),
-      isHeadless: (rec) => !isScreenAgent(this.cfg.agents[rec.agent]),
+      isTmux: (rec) => isTmuxAgent(this.cfg.agents[rec.agent]) && !(this.live.get(rec.id)?.runner as { adoptedFrom?: string } | undefined)?.adoptedFrom, // ---- integrations: not for /adopt bridges
+      // ---- integrations: an /adopt bridge cannot run tgmux send; its screen delta is the reply (protocol fallback)
+      isHeadless: (rec) => !isScreenAgent(this.cfg.agents[rec.agent]) || !!(this.live.get(rec.id)?.runner as { adoptedFrom?: string } | undefined)?.adoptedFrom,
       paneName: (rec) => tmuxName(rec),
       endTurn: (live, state, note) => this.endTurn(live as Live, state, note),
       finishCard: async (live, card) => {
@@ -216,6 +219,12 @@ export class Manager {
     if (await this.answerByText(m)) return;
     const key = keyOf(m.target);
     const existing = this.store.activeFor(key);
+    // ---- events (src/events.ts): topic.new / thread.reply / prompt.submit, then the sync gate (user messages)
+    const sub = await promptSubmit(m, existing, !!(existing && this.live.get(existing.id)?.busy), botOf(m.target), existing?.agent ?? this.prefAgent(key));
+    if (sub.denied !== undefined) {
+      await this.tx.send(m.target, `🚫 這則訊息被前置檢查攔下，沒有交給 CLI${sub.denied ? `：${escapeHtml(sub.denied)}` : ''}`).catch(() => {});
+      return;
+    }
     const rec = existing ?? this.createSession(m.target, undefined, m.auto);
     if (!existing && m.fromId && !m.auto) this.store.update(rec, { ownerId: m.fromId }); // chat features: topic starter
     const live = this.liveOf(rec);
@@ -253,6 +262,9 @@ export class Manager {
       await this.tx.send(m.target, `⛔ <b>今日預算已用完</b>\n${escapeHtml(blocked)}\n新的回合已暫停，明天自動恢復；管理者可在這裡傳 /budget override 解除今天的限制。`).catch(() => {});
       return;
     }
+    // ---- events (src/events.ts)
+    events.bindTurn(rec.id, sub.turnId);
+    if (!live.busy) events.emit('session.idle', { ...whereOf(rec, botOf(rec.target)), transition: 'exit', prevState: 'idle', newState: 'busy', source: 'prompt' });
     if (m.auto?.notice) noticeId = await this.tx.send(m.target, m.auto.notice).catch((e) => void warn('auto notice', e?.message));
     // ---- sendmode: the turn's sender / reply target; a finished card while busy gets a new one
     // chat features: role / whiteboard / project blocks (not for the CLI's own slash commands)
@@ -465,6 +477,8 @@ export class Manager {
     const tok = crypto.randomBytes(5).toString('hex');
     const ask: PendingAsk = { sessionId: live.rec.id, target: live.rec.target, title, openedAt: Date.now(), ...perm };
     this.asks.set(tok, ask);
+    // ---- events (src/events.ts)
+    events.emit('session.requires_attention', { ...whereOf(live.rec, botOf(live.rec.target)), reason: perm ? 'permission_request' : 'prompt', message: title.replace(/<[^>]+>/g, '') });
     live.reply?.waiting(true);
     const btns = buttons.map((b) => ({ text: b.text, data: b.data(tok) }));
     ask.messageId = await this.tx.send(live.rec.target, body ? `${title}\n${body}` : title, {
@@ -514,6 +528,8 @@ export class Manager {
       };
       q.timer.unref?.();
       this.questions.set(tok, q);
+      // ---- events (src/events.ts)
+      events.emit('session.requires_attention', { ...whereOf(rec, botOf(rec.target)), reason: 'agent_question', kind: 'decision', message: questions[0]?.question });
       this.live.get(rec.id)?.reply?.waiting(true);
       void this.renderQuestion(q).catch((e) => {
         warn('ask: cannot show question', e?.message);
@@ -1470,6 +1486,8 @@ export class Manager {
         try {
           const r = await this.sendMode.handleSend(rec, req);
           if (req.dm !== undefined) audit('send.dm', { session: rec.id, userId: r.dm });
+          // ---- events (src/events.ts): agent.send with the send-mode response kind (turn results take the final one)
+          events.emit('agent.send', { ...whereOf(rec, botOf(rec.target)), text: req.text, files: req.files, responseKind: (r as { responseKind?: string }).responseKind ?? req.kind ?? 'final', dm: req.dm !== undefined || undefined });
           return r;
         } catch (e: any) {
           if (req.dm !== undefined && isDmRefused(e)) {
@@ -1496,6 +1514,8 @@ export class Manager {
         throw e;
       }
       if (req.dm !== undefined) audit('send.dm', { session: rec.id, userId: target.chatId });
+      // ---- events (src/events.ts): send-mode's --response-kind (when present) marks the turn's final answer
+      events.emit('agent.send', { ...whereOf(rec, botOf(rec.target)), text: req.text, files: req.files, responseKind: req.kind, dm: req.dm !== undefined || undefined });
       return { sent: true, ...(req.dm !== undefined ? { dm: target.chatId } : {}) };
     }
     throw new Error('unknown op');
@@ -1723,6 +1743,8 @@ export class Manager {
 
   private async closeSession(rec: SessionRec): Promise<void> {
     audit('session.close', { session: rec.id, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0 });
+    // ---- events (src/events.ts)
+    events.emit('session.exit', { ...whereOf(rec, botOf(rec.target)), reason: 'closed' });
     this.creds.revoke(rec.id);
     void this.expireAsks(rec.id);
     this.sendMode.forget(rec.id); // sendmode
@@ -1806,6 +1828,8 @@ export class Manager {
       const text = finalText || (reply?.outputText?.() ?? '');
       for (const w of waiters) w(state, text);
     }
+    // ---- events (src/events.ts): output = the turn's final `tgmux send` (send mode), else the reply text
+    turnEnded(live.rec, botOf(live.rec.target), state, note, finalText || reply?.outputText?.(), live.callerId);
     // The final screenshot first, then the final reply, so the answer is the last message.
     const shotShown = this.display.isLive(live.rec);
     await this.display.turnEnd(live.rec).catch((e) => warn('final screenshot', e?.message));
@@ -1904,6 +1928,9 @@ export class Manager {
       live.stopping = false;
       await runner.start();
       live.runner = runner;
+      // ---- events (src/events.ts)
+      const adoptedFrom = (runner as { adoptedFrom?: string }).adoptedFrom;
+      events.emit('session.start', { ...whereOf(rec, botOf(rec.target)), reason: adoptedFrom ? 'adopt' : opts.resumeId ? 'resume' : 'new', adoptedFrom });
       this.writeOwnership(live);
       return runner;
     })().finally(() => {
@@ -1939,8 +1966,8 @@ export class Manager {
       // ---- sendmode: runner text is never the reply; tools / thinking only feed an open card
       text: (d) => (this.sendMode.send ? this.sendMode.onText(live, d) : this.replyFor(live).text(d)),
       textBreak: () => (this.sendMode.send ? this.sendMode.onTextBreak(live) : live.reply?.breakText()),
-      tool: (s, id) => (this.sendMode.send ? live.reply?.running && live.reply.tool(s, id) : this.replyFor(live).tool(s, id)),
-      toolResult: (id, ok) => live.reply?.toolResult(id, ok),
+      tool: (s, id) => (toolStarted(live.rec, s, id), this.sendMode.send ? live.reply?.running && live.reply.tool(s, id) : this.replyFor(live).tool(s, id)), // ---- events: toolStarted
+      toolResult: (id, ok) => (toolFinished(live.rec, botOf(live.rec.target), id, ok), live.reply?.toolResult(id, ok)), // ---- events: tool.finished
       thinking: (d) => (this.sendMode.send ? live.reply?.running && live.reply.think(d) : this.replyFor(live).think(d)),
       turnEnd: (info) => {
         // A late turn-end (e.g. a Stop after the user already interrupted) has nothing to close.
@@ -2005,6 +2032,8 @@ export class Manager {
         live.runner = undefined;
         if (!isTmuxAgent(this.cfg.agents[live.rec.agent])) this.creds.revokeProcess(live.rec.id);
         const expected = live.stopping || live.interrupting;
+        // ---- events (src/events.ts): not for /close (closeSession emits) or daemon shutdown
+        if (!live.stopping) events.emit('session.exit', { ...whereOf(live.rec, botOf(live.rec.target)), reason: code === 0 ? 'graceful' : `exit_code_${code ?? 'unknown'}`, code });
         if (live.busy) void this.endTurn(live, live.interrupting ? 'interrupted' : 'error', expected ? undefined : `CLI 結束 (${code ?? '?'})`);
         if (!expected) {
           warn(`cli exited for ${live.rec.id.slice(0, 8)}: ${code}`, (detail || '').slice(-500));
@@ -2123,7 +2152,7 @@ export class Manager {
   relaySession(rec: SessionRec, to: Target): void {
     const old = this.store.activeFor(keyOf(to));
     if (old && old.id !== rec.id) throw new UserError('目標那裡已經有進行中的會話，先 /close 再轉過去。');
-    this.store.relay(rec, to);
+    this.store.rebind(rec, to);
     this.sendMode.forget(rec.id);
     audit('session.relay', { session: rec.id, chatId: to.chatId, threadId: to.threadId ?? 0 });
   }

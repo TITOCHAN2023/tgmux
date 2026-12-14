@@ -48,6 +48,8 @@ import type { UsageGroupBy, UsageSummary } from '../usage/ledger.js';
 import type { HistoryEvent } from '../history/types.js';
 import type { WorkflowEngine } from '../workflow/engine.js';
 import { listWorkflows } from '../workflow/spec.js';
+// ---- integrations (src/api/): pre-auth handler (bearer API, webhooks)
+import type { ApiHandler } from '../api/http.js';
 
 const WEB_DIR = fileURLToPath(new URL('../../web/dashboard/', import.meta.url));
 
@@ -70,6 +72,9 @@ export interface DashboardBackend {
   workflows?: { dir: string; engine: WorkflowEngine };
   /** Full-text history search (local store). */
   historySearch?(q: { query?: string; chatId?: number; bot?: string; limit?: number }): Promise<HistoryEvent[]>;
+  // ---- integrations (src/api/): runs before login/cookie checks — webhooks (token / HMAC) and the bearer-token API.
+  // Their own auth, separate from dashboard cookies; cookie-authenticated routes use the registry instead.
+  integrations?: { pre?: ApiHandler };
   // ---- dashboard2 (src/dashboard/core-api.ts): every member optional; missing = feature hidden
   /** Bot tokens for Mini App initData checks. Server-side only: never serialised. */
   botTokens?(): { name: string; token: string }[];
@@ -290,6 +295,8 @@ export class Dashboard {
     const url = new URL(req.url || '/', 'http://x');
     const p = url.pathname;
     const method = req.method || 'GET';
+    // ---- integrations (src/api/): webhooks (own token / HMAC) and the bearer-token API
+    if (this.backend.integrations?.pre && (await this.backend.integrations.pre(req, res, url, { remote: this.remote(req) }))) return;
 
     // Login: `?token=` (or botmux-style `?t=`) on any page.
     const presented = url.searchParams.get('token') ?? url.searchParams.get('t');
