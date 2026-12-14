@@ -128,6 +128,17 @@ export function loadToken(): string {
   return fs.readFileSync(paths.token, 'utf8').trim();
 }
 
+/**
+ * Persist the bot token. Storage format is owned by the secrets layer; callers
+ * (setup wizard, dashboard) must go through this and loadToken().
+ */
+export function storeBotToken(token: string): void {
+  ensureHome();
+  const tmp = `${paths.token}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, token.trim() + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, paths.token);
+}
+
 export function expandHome(p: string): string {
   if (p === '~') return os.homedir();
   if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
