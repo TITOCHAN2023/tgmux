@@ -1,0 +1,201 @@
+/**
+ * One-time pairing codes: `tgmux setup` / `tgmux pair` mint a short code, the
+ * owner DMs `/pair <code>` to the bot, and their Telegram user id is added to
+ * allowedUsers (the first paired user also becomes an admin).
+ *
+ * Only a salted hash of the code is stored ($TGMUX_HOME/pairing.json, 0600).
+ * Wrong guesses are rate-limited per user, and the code is burned after too
+ * many wrong guesses overall.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ensureHome, paths } from './config.js';
+
+export const PAIR_TTL_MS = 10 * 60_000;
+/** Wrong attempts a single user may make inside USER_WINDOW_MS. */
+export const USER_MAX_FAILS = 5;
+export const USER_WINDOW_MS = 15 * 60_000;
+/** Wrong attempts (all users together) after which the active code is burned. */
+export const CODE_MAX_FAILS = 10;
+
+// No 0/O/1/I: codes get read aloud and retyped on phones.
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CODE_LEN = 8;
+
+interface PairingFile {
+  salt: string;
+  hash: string;
+  expiresAt: number;
+  failures: number;
+}
+
+export function pairingFile(): string {
+  return path.join(paths.home, 'pairing.json');
+}
+
+function hashCode(salt: string, code: string): string {
+  return crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
+}
+
+/** Upper-case and drop separators so `abcd-efgh`, `ABCD EFGH` and `ABCDEFGH` all match. */
+export function normalizeCode(s: string): string {
+  return s.toUpperCase().replace(/[\s\-_]/g, '');
+}
+
+export function formatCode(code: string): string {
+  return `${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
+function writeAtomic(file: string, data: string): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, data, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/** Create a new code (replacing any previous one). Returns the plain code; only its hash is stored. */
+export function mintPairingCode(now = Date.now(), ttlMs = PAIR_TTL_MS): { code: string; expiresAt: number } {
+  ensureHome();
+  let code = '';
+  const bytes = crypto.randomBytes(CODE_LEN);
+  for (let i = 0; i < CODE_LEN; i++) code += ALPHABET[bytes[i] % ALPHABET.length];
+  const salt = crypto.randomBytes(16).toString('hex');
+  const rec: PairingFile = { salt, hash: hashCode(salt, code), expiresAt: now + ttlMs, failures: 0 };
+  writeAtomic(pairingFile(), JSON.stringify(rec) + '\n');
+  return { code, expiresAt: rec.expiresAt };
+}
+
+function readPairing(): PairingFile | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(pairingFile(), 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+export function clearPairingCode(): void {
+  try {
+    fs.unlinkSync(pairingFile());
+  } catch {}
+}
+
+/** Active (unexpired) code info, for `tgmux status` / doctor. Never returns the code. */
+export function activePairing(now = Date.now()): { expiresAt: number } | undefined {
+  const p = readPairing();
+  return p && p.expiresAt > now ? { expiresAt: p.expiresAt } : undefined;
+}
+
+export type PairResult =
+  | { ok: true; admin: boolean }
+  | { ok: false; reason: 'no-code' | 'expired' | 'wrong' | 'burned' | 'rate-limited'; retryInMs?: number };
+
+/** Per-user sliding window of wrong attempts. Lives in the daemon's memory. */
+export class PairLimiter {
+  private fails = new Map<number, number[]>();
+  constructor(private max = USER_MAX_FAILS, private windowMs = USER_WINDOW_MS) {}
+
+  private recent(user: number, now: number): number[] {
+    const arr = (this.fails.get(user) || []).filter((t) => now - t < this.windowMs);
+    if (arr.length) this.fails.set(user, arr);
+    else this.fails.delete(user);
+    return arr;
+  }
+
+  /** ms until this user may try again, or 0. */
+  blockedFor(user: number, now = Date.now()): number {
+    const arr = this.recent(user, now);
+    return arr.length >= this.max ? arr[0] + this.windowMs - now : 0;
+  }
+
+  fail(user: number, now = Date.now()): void {
+    this.fails.set(user, [...this.recent(user, now), now]);
+  }
+
+  reset(user: number): void {
+    this.fails.delete(user);
+  }
+}
+
+/**
+ * Check `code` for `userId`. On success the code is consumed and the user is
+ * written into config.json (allowedUsers, and admins if there is none yet).
+ */
+export function redeemPairingCode(userId: number, code: string, limiter: PairLimiter, now = Date.now()): PairResult {
+  const wait = limiter.blockedFor(userId, now);
+  if (wait > 0) return { ok: false, reason: 'rate-limited', retryInMs: wait };
+
+  const p = readPairing();
+  if (!p) {
+    limiter.fail(userId, now);
+    return { ok: false, reason: 'no-code' };
+  }
+  if (p.expiresAt <= now) {
+    clearPairingCode();
+    limiter.fail(userId, now);
+    return { ok: false, reason: 'expired' };
+  }
+  const want = Buffer.from(p.hash, 'hex');
+  const got = Buffer.from(hashCode(p.salt, normalizeCode(code)), 'hex');
+  if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) {
+    limiter.fail(userId, now);
+    p.failures = (p.failures || 0) + 1;
+    if (p.failures >= CODE_MAX_FAILS) {
+      clearPairingCode();
+      return { ok: false, reason: 'burned' };
+    }
+    writeAtomic(pairingFile(), JSON.stringify(p) + '\n');
+    return { ok: false, reason: 'wrong' };
+  }
+  clearPairingCode();
+  limiter.reset(userId);
+  const { admin } = addAllowedUser(userId);
+  return { ok: true, admin };
+}
+
+/** Add a user to config.json, keeping every other field as written. */
+export function addAllowedUser(userId: number): { admin: boolean } {
+  ensureHome();
+  let raw: Record<string, any> = {};
+  if (fs.existsSync(paths.config)) raw = JSON.parse(fs.readFileSync(paths.config, 'utf8'));
+  const users: number[] = (raw.allowedUsers || []).map(Number).filter(Number.isFinite);
+  if (!users.includes(userId)) users.push(userId);
+  raw.allowedUsers = users;
+  const admins: number[] = (raw.admins || []).map(Number).filter(Number.isFinite);
+  const admin = admins.length === 0 || admins.includes(userId);
+  if (admins.length === 0) admins.push(userId);
+  raw.admins = admins;
+  writeAtomic(paths.config, JSON.stringify(raw, null, 2) + '\n');
+  return { admin };
+}
+
+/** Bot reply text for a pairing attempt (zh-TW). */
+export function pairReplyText(r: PairResult, userId: number): string {
+  if (r.ok) {
+    return `配對成功 ✅ 你的 user id ${userId} 已加入 allowedUsers${r.admin ? '，並設為管理者' : ''}。\n直接傳訊息就能開始；/help 看指令。`;
+  }
+  switch (r.reason) {
+    case 'rate-limited':
+      return `嘗試太多次，請 ${Math.ceil((r.retryInMs || 0) / 60_000)} 分鐘後再試。`;
+    case 'no-code':
+      return '目前沒有有效的配對碼。請在主機上執行 tgmux pair 取得新的配對碼。';
+    case 'expired':
+      return '配對碼已過期。請在主機上執行 tgmux pair 取得新的配對碼。';
+    case 'burned':
+      return '錯誤次數過多，這組配對碼已作廢。請在主機上執行 tgmux pair 重新產生。';
+    default:
+      return '配對碼不正確。';
+  }
+}
+
+/**
+ * Entry point for tg.ts: if `text` is a `/pair` command from a not-yet-allowed
+ * user, redeem it and return the reply; otherwise undefined.
+ */
+export function handlePairMessage(text: string, userId: number, limiter: PairLimiter, now = Date.now()): { paired: boolean; reply: string } | undefined {
+  const m = text.trim().match(/^\/pair(?:@\w+)?(?:\s+([\s\S]*))?$/i);
+  if (!m) return undefined;
+  const code = (m[1] || '').trim();
+  if (!code) return { paired: false, reply: '用法：/pair <配對碼>（在主機上執行 tgmux pair 取得）' };
+  const r = redeemPairingCode(userId, code, limiter, now);
+  return { paired: r.ok, reply: pairReplyText(r, userId) };
+}

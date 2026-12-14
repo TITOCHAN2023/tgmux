@@ -41,6 +41,8 @@ export type Mode = 'stream' | 'tmux';
 export interface Config {
   /** Telegram user ids allowed to talk to the bot. Empty = nobody. */
   allowedUsers: number[];
+  /** Subset of allowedUsers with admin rights (the first user paired via /pair). */
+  admins: number[];
   /** Working directory for new sessions. */
   defaultCwd: string;
   /** Agent for new sessions (key of `agents`). */
@@ -75,6 +77,7 @@ export const paths = {
 
 const DEFAULTS: Config = {
   allowedUsers: [],
+  admins: [],
   defaultCwd: os.homedir(),
   defaultAgent: 'claude',
   agents: {},
@@ -98,6 +101,7 @@ export function loadConfig(): Config {
   const cfg: Config = { ...DEFAULTS, ...raw };
   cfg.defaultCwd = expandHome(cfg.defaultCwd);
   cfg.allowedUsers = (cfg.allowedUsers || []).map(Number).filter(Number.isFinite);
+  cfg.admins = (cfg.admins || []).map(Number).filter(Number.isFinite);
   cfg.agents = { ...BUILTIN_AGENTS, ...(raw.agents || {}) };
   // v0.1 compatibility
   if (raw.claudeBin) {
