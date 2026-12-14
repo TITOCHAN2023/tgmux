@@ -21,6 +21,8 @@ import { runDoctor } from './doctor.js';
 import { formatCode, mintPairingCode } from './pairing.js';
 import { printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
 import { runSetup } from './setup.js';
+import { UsageLedger } from './usage/ledger.js';
+import { usageCmd } from './usage/cli.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -47,6 +49,8 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
   tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
+  tgmux usage [--since 7d] [--until T] [--by day|agent|chat|session|model] [--json]
+                             token usage from the ledger ($TGMUX_HOME/usage/usage-YYYY-MM-DD.jsonl)
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -94,6 +98,8 @@ async function main(argv: string[]): Promise<number> {
       return attach(rest[0]);
     case 'dashboard':
       return dashboardCommand(rest);
+    case 'usage':
+      return usageCmd(rest);
     default:
       process.stdout.write(USAGE);
       return cmd ? 1 : 0;
@@ -178,9 +184,16 @@ async function start(consoleMode: boolean): Promise<number> {
     history ? (recorder = new RecordingTransport(tx, { bot, sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined })) : tx;
   const recordInbound = (m: Omit<Parameters<typeof inboundEvent>[0], 'bot'>) => history?.record(inboundEvent({ ...m, bot, sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined }));
 
+  // Usage ledger and history access for /fork (before restore() starts any runner).
+  const configure = (m: Manager): Manager => {
+    m.setUsageLedger(new UsageLedger(path.join(paths.home, 'usage')), bot);
+    if (history) m.setHistoryReader((q) => history.query({ ...q, bot }));
+    return m;
+  };
+
   if (consoleMode) {
     const tx = wrap(new ConsoleTransport());
-    manager = new Manager(cfg, store, tx, BIN_DIR);
+    manager = configure(new Manager(cfg, store, tx, BIN_DIR));
     const target = { chatId: 0 };
     readConsoleLines(async (line) => {
       if (!line.startsWith('/btn')) queueMicrotask(() => recordInbound({ target, text: line, from: { first_name: 'console' } }));
@@ -192,7 +205,7 @@ async function start(consoleMode: boolean): Promise<number> {
         }
         if (m) {
           const out = await manager.command(target, m[1].toLowerCase(), m[2]);
-          if (out !== undefined) await tx.send(target, out);
+          if (out) await tx.send(target, out); // '' = the manager already replied
           if (out !== undefined || m[1] === 'stop') return;
         }
         void manager.onMessage({ target, text: line });
@@ -204,7 +217,7 @@ async function start(consoleMode: boolean): Promise<number> {
     stop = () => manager.shutdown();
     log('console mode: type a message and press Enter');
   } else {
-    stop = await runTelegram(cfg, token!, (tx) => (manager = new Manager(cfg, store, tx, BIN_DIR)), {
+    stop = await runTelegram(cfg, token!, (tx) => (manager = configure(new Manager(cfg, store, tx, BIN_DIR))), {
       wrapTransport: wrap,
       onInbound: recordInbound,
     });
@@ -292,7 +305,7 @@ async function list(): Promise<number> {
   if (!rows.length) console.log('no active sessions');
   for (const r of rows) {
     const where = `${r.target.chatId}${r.target.threadId ? '/' + r.target.threadId : ''}`;
-    console.log(`${r.id.slice(0, 8)}  ${String(r.agent).padEnd(14)}  ${r.busy ? 'busy' : r.running ? 'idle' : 'stopped'}  ${where}  ${r.cwd}${r.attach ? '  → ' + r.attach : ''}`);
+    console.log(`${r.id.slice(0, 8)}${r.title ? `  [${r.title}]` : ''}  ${String(r.agent).padEnd(14)}  ${r.busy ? 'busy' : r.running ? 'idle' : 'stopped'}  ${where}  ${r.cwd}${r.attach ? '  → ' + r.attach : ''}`);
   }
   return 0;
 }

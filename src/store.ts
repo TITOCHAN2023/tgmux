@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { paths } from './config.js';
+import type { UsageTotals } from './usage/ledger.js';
 
 export interface Target {
   chatId: number;
@@ -23,6 +24,24 @@ export interface SessionRec {
   status: 'active' | 'closed';
   createdAt: number;
   updatedAt: number;
+  /** Set when the session is closed (kept so /sessions and /resume can find it). */
+  closedAt?: number;
+  /** User-given name (/rename). */
+  title?: string;
+  /** Last prompt sent to the CLI (for /retry), with attachment paths appended. */
+  lastPrompt?: string;
+  /** Forked from another session (/fork). `native`: the CLI forks the parent's context itself. */
+  forkOf?: { sessionId: string; cliSessionId?: string; native: boolean };
+  /** Cumulative token usage reported by the CLI since tgmux spawned it (usage ledger totals). */
+  usage?: UsageTotals;
+  /** Latest context-window measurement reported by the CLI. */
+  context?: { used: number; window?: number };
+}
+
+/** Chat-wide (all topics) preferences. */
+export interface ChatSettings {
+  /** Show tool-call lines in replies (/cot). Default true. */
+  cot?: boolean;
 }
 
 export interface ChatPrefs {
@@ -35,7 +54,14 @@ interface State {
   /** conversation key -> active session id */
   active: Record<string, string>;
   prefs: Record<string, ChatPrefs>;
+  /** chatId -> chat-wide settings. */
+  chats: Record<string, ChatSettings>;
+  /** State schema version. */
+  v?: number;
 }
+
+/** Closed sessions kept for /sessions and /resume; older ones are dropped. */
+const MAX_CLOSED = 500;
 
 export function keyOf(t: Target): string {
   return `${t.chatId}:${t.threadId ?? 0}`;
@@ -46,13 +72,20 @@ export class Store {
   private timer?: NodeJS.Timeout;
 
   constructor(private file = paths.state) {
-    this.s = { sessions: {}, active: {}, prefs: {} };
+    this.s = { sessions: {}, active: {}, prefs: {}, chats: {}, v: 2 };
     if (fs.existsSync(file)) {
-      this.s = { ...this.s, ...JSON.parse(fs.readFileSync(file, 'utf8')) };
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      this.s = { ...this.s, ...raw, v: raw.v ?? 1 };
+      this.s.chats ||= {};
       // v0.1 stored `mode` instead of `agent`.
       const legacy = (m: unknown) => (m === 'tmux' ? 'claude' : 'claude-headless');
       for (const r of Object.values(this.s.sessions) as any[]) if (!r.agent) r.agent = legacy(r.mode);
       for (const p of Object.values(this.s.prefs) as any[]) if (p.mode && !p.agent) p.agent = legacy(p.mode);
+      // v2: closed sessions carry closedAt; title / lastPrompt / usage are optional.
+      if ((this.s.v ?? 1) < 2) {
+        for (const r of Object.values(this.s.sessions)) if (r.status === 'closed' && !r.closedAt) r.closedAt = r.updatedAt;
+        this.s.v = 2;
+      }
     }
   }
 
@@ -74,6 +107,33 @@ export class Store {
     return Object.values(this.s.sessions).filter((r) => r.status === 'active');
   }
 
+  /** Every session (active and closed) of one chat, all topics, newest first. */
+  listForChat(chatId: number): SessionRec[] {
+    return Object.values(this.s.sessions)
+      .filter((r) => r.target.chatId === chatId)
+      .sort((a, b) => (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt));
+  }
+
+  /** Make a closed session the active one of its conversation again (closing whatever is active there). */
+  reopen(rec: SessionRec): void {
+    const prev = this.activeFor(rec.key);
+    if (prev && prev.id !== rec.id) this.markClosed(prev);
+    rec.status = 'active';
+    rec.closedAt = undefined;
+    rec.updatedAt = Date.now();
+    this.s.active[rec.key] = rec.id;
+    this.save();
+  }
+
+  chatSettings(chatId: number): ChatSettings {
+    return this.s.chats[String(chatId)] ?? {};
+  }
+
+  setChatSettings(chatId: number, p: ChatSettings): void {
+    this.s.chats[String(chatId)] = { ...this.chatSettings(chatId), ...p };
+    this.save();
+  }
+
   create(target: Target, cwd: string, agent: string): SessionRec {
     const now = Date.now();
     const rec: SessionRec = {
@@ -88,7 +148,7 @@ export class Store {
       updatedAt: now,
     };
     const prev = this.activeFor(rec.key);
-    if (prev) prev.status = 'closed';
+    if (prev) this.markClosed(prev);
     this.s.sessions[rec.id] = rec;
     this.s.active[rec.key] = rec.id;
     this.save();
@@ -101,10 +161,24 @@ export class Store {
   }
 
   close(rec: SessionRec): void {
-    rec.status = 'closed';
-    rec.updatedAt = Date.now();
+    this.markClosed(rec);
     if (this.s.active[rec.key] === rec.id) delete this.s.active[rec.key];
     this.save();
+  }
+
+  private markClosed(rec: SessionRec): void {
+    const now = Date.now();
+    rec.status = 'closed';
+    rec.closedAt = now;
+    rec.updatedAt = now;
+    this.pruneClosed();
+  }
+
+  private pruneClosed(): void {
+    const closed = Object.values(this.s.sessions).filter((r) => r.status === 'closed');
+    if (closed.length <= MAX_CLOSED) return;
+    closed.sort((a, b) => (a.closedAt ?? a.updatedAt) - (b.closedAt ?? b.updatedAt));
+    for (const r of closed.slice(0, closed.length - MAX_CLOSED)) delete this.s.sessions[r.id];
   }
 
   prefs(key: string): ChatPrefs {
