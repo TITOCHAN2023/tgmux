@@ -4,9 +4,8 @@ import path from 'node:path';
 import { loadConfig, paths, secrets } from '../config.js';
 import { EVENT_NAMES, type EventName } from '../events.js';
 import { HookEngine } from '../hooks/index.js';
-import { runCommand, hookEnv } from '../hooks/exec.js';
 import { callIpc } from '../ipc.js';
-import { promptHistory, promptOverride, resetPrompt, setPrompt, type PromptKind } from '../skills/prompts.js';
+import { exportBundle, importBundle, listSnapshots, promptOverride, resetPrompt, rollback, setPrompt, type PromptKind } from '../skills/prompts.js';
 import { SKILL_TARGETS, SkillManager, type SkillTarget } from '../skills/index.js';
 import { probeEncoders, which } from '../voice/encode.js';
 import { asrReady, synthesize, transcribe, ttsReady, type VoiceConfig } from '../voice/engines.js';
@@ -308,8 +307,8 @@ export async function hooksCmd(args: string[]): Promise<number> {
     let n = 0;
     for (const h of hooks.filter((x) => x.spec.event === name)) {
       n++;
-      const r = await runCommand(h.argv, { stdin: JSON.stringify(payload), env: hookEnv(name), timeoutMs: h.timeoutMs });
-      console.log(`${h.sync ? 'sync ' : 'async'} ${h.argv.join(' ')} → ${r.spawnError ?? (r.timedOut ? 'timeout' : `exit ${r.code}`)} (${r.ms} ms)${r.stdout.trim() ? `\n  stdout: ${r.stdout.trim().slice(0, 300)}` : ''}${r.stderr.trim() ? `\n  stderr: ${r.stderr.trim().slice(0, 300)}` : ''}`);
+      const r = await engine.run(h, JSON.stringify(payload), name);
+      console.log(`${h.sync ? 'sync ' : 'async'} ${h.kind === 'http' ? h.spec.url : h.argv.join(' ')} → ${r.spawnError ?? (r.timedOut ? 'timeout' : `exit ${r.code}`)} (${r.ms} ms)${r.stdout.trim() ? `\n  stdout: ${r.stdout.trim().slice(0, 300)}` : ''}${r.stderr.trim() ? `\n  stderr: ${r.stderr.trim().slice(0, 300)}` : ''}`);
     }
     if (!n) console.log(`沒有 ${name} 的 hook`);
     return 0;
@@ -319,7 +318,7 @@ export async function hooksCmd(args: string[]): Promise<number> {
     return 2;
   }
   console.log(`events: ${EVENT_NAMES.join(', ')}`);
-  for (const h of hooks) console.log(`${h.spec.event}  ${h.sync ? `sync(onError=${h.spec.onError ?? 'allow'})` : 'async'}  ${h.timeoutMs}ms  ${h.argv.join(' ')}`);
+  for (const h of hooks) console.log(`${h.id}  ${h.spec.event}  ${h.spec.enabled === false ? 'off  ' : ''}${h.sync ? `sync(onError=${h.spec.onError ?? 'allow'})` : 'async'}  ${h.timeoutMs}ms  ${h.kind === 'http' ? h.spec.url : h.argv.join(' ')}`);
   if (!hooks.length) console.log(`（沒有 hook；設定檔：${path.join(paths.home, 'hooks.json')}）`);
   return 0;
 }
@@ -485,29 +484,46 @@ export function skillsCmd(args: string[]): number {
 export function promptCmd(args: string[]): number {
   const [sub, a1] = args;
   const kind: PromptKind = args.includes('--append') ? 'system.append' : 'system';
-  switch (sub) {
-    case 'show':
-    case undefined: {
-      const o = promptOverride(paths.home, '(built-in tgmux prompt)');
-      console.log(o ?? '(built-in tgmux prompt; no override)');
-      return 0;
+  try {
+    switch (sub) {
+      case 'show':
+      case undefined: {
+        const o = promptOverride(paths.home, '(built-in tgmux prompt)');
+        console.log(o ?? '(built-in tgmux prompt; no override)');
+        return 0;
+      }
+      case 'set': {
+        if (!a1) return (console.error('tgmux prompt set <file | -> [--append]'), 2);
+        const text = a1 === '-' ? readStdin() : fs.readFileSync(a1, 'utf8');
+        const r = setPrompt(paths.home, kind, text);
+        console.log(`wrote ${r.file} (snapshot ${r.snapshot}); new CLI launches use it`);
+        return 0;
+      }
+      case 'reset':
+        console.log(resetPrompt(paths.home, kind) ? `removed the ${kind} override (snapshot kept)` : 'no override');
+        return 0;
+      case 'history':
+        for (const h of listSnapshots(paths.home)) console.log(`${h.id}  ${new Date(h.at).toISOString()}  ${h.by ?? ''}  ${h.note ?? ''}`);
+        return 0;
+      case 'rollback':
+        if (!a1) return (console.error('tgmux prompt rollback <snapshot id>'), 2);
+        rollback(paths.home, a1, 'cli');
+        console.log(`restored snapshot ${a1}`);
+        return 0;
+      case 'export':
+        console.log(JSON.stringify(exportBundle(paths.home), null, 2));
+        return 0;
+      case 'import':
+        importBundle(paths.home, JSON.parse(a1 && a1 !== '-' ? fs.readFileSync(a1, 'utf8') : readStdin()), 'cli');
+        console.log('imported (previous state kept as a snapshot)');
+        return 0;
+      default:
+        console.error('usage: tgmux prompt show | set <file|-> [--append] | reset [--append] | history | rollback <id> | export | import <file|->');
+        return 2;
     }
-    case 'set': {
-      if (!a1) return (console.error('tgmux prompt set <file | -> [--append]'), 2);
-      const text = a1 === '-' ? readStdin() : fs.readFileSync(a1, 'utf8');
-      const r = setPrompt(paths.home, kind, text);
-      console.log(`wrote ${r.file}${r.snapshot ? ` (previous kept in ${r.snapshot})` : ''}; new CLI launches use it`);
-      return 0;
-    }
-    case 'reset':
-      console.log(resetPrompt(paths.home, kind) ? `removed ${kind}.md (snapshot kept)` : 'no override');
-      return 0;
-    case 'history':
-      for (const h of promptHistory(paths.home)) console.log(`${h.at}  ${h.kind}  ${h.file}`);
-      return 0;
-    default:
-      console.error('usage: tgmux prompt show | set <file|-> [--append] | reset [--append] | history');
-      return 2;
+  } catch (e: any) {
+    console.error(e?.message || e);
+    return 1;
   }
 }
 

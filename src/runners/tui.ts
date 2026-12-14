@@ -52,6 +52,8 @@ export interface TuiProfile {
   osc7501?: boolean;
   /** Screen pattern meaning "composer ready", used for idle detection and startup. */
   readyPattern?: RegExp;
+  /** Screen pattern meaning "a dialog waits for the user" (replaces the generic y/n / "Do you want" check). */
+  promptPattern?: RegExp;
   /** Startup dialogs answered with Enter (e.g. folder trust). */
   trustPattern?: RegExp;
   /** Prefix the first message of a new session with the tgmux instructions. */
@@ -232,12 +234,14 @@ export class TuiRunner implements Runner {
       this.lastScreen = screen;
       this.lastChange = Date.now();
       if (this.scrape && this.turn !== 'idle') this.scrape.feed(TuiRunner.clean(screen).filter((l) => !this.before.has(l)));
+      // The dialog was answered (in Telegram or the terminal): a later one is announced again.
+      if (this.prompted && !this.p.osc7501 && !this.dialog().test(screen.split('\n').slice(-15).join('\n'))) this.prompted = false;
       return;
     }
     if (this.p.osc7501 || this.turn === 'idle') return;
     if (Date.now() - this.submittedAt < 2500 || Date.now() - this.lastChange < 3000) return;
     if (this.p.busyPattern?.test(screen.split('\n').slice(-12).join('\n'))) return;
-    if (/\b(Do you want|Allow|Approve|Proceed)\b.*\?|\(y\/n\)|\[Y\/n\]/i.test(screen.split('\n').slice(-15).join('\n'))) {
+    if (this.dialog().test(screen.split('\n').slice(-15).join('\n'))) {
       if (!this.prompted) {
         this.prompted = true;
         this.ev.prompt?.('等待確認');
@@ -246,6 +250,10 @@ export class TuiRunner implements Runner {
     }
     if (this.p.readyPattern && !this.p.readyPattern.test(screen)) return;
     void this.finishTurn(true);
+  }
+
+  private dialog(): RegExp {
+    return this.p.promptPattern ?? /\b(Do you want|Allow|Approve|Proceed)\b.*\?|\(y\/n\)|\[Y\/n\]/i;
   }
 
   private async finishTurn(ok: boolean, error?: string): Promise<void> {
@@ -410,6 +418,14 @@ export class TuiRunner implements Runner {
     this.submittedAt = Date.now();
     this.lastChange = Date.now();
     setTimeout(() => this.locateTranscript(), 3000);
+  }
+
+  /** A turn is in flight (a prompt was sent, or a daemon restart found one open): watch for its end. */
+  turnStarted(): void {
+    if (this.turn !== 'idle') return;
+    this.turn = 'submitted';
+    this.submittedAt = Date.now();
+    this.lastChange = Date.now();
   }
 
   async interrupt(): Promise<boolean> {

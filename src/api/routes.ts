@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type http from 'node:http';
 import { audit } from '../audit.js';
-import { HttpError, bearerOf, readJson, sendError, sendJson, type ApiCtx, type ApiHandler } from './http.js';
+import { HttpError, bearerOf, readJson, sendError, sendJson, type ApiHandler } from './http.js';
 import type { ApiTokenStore } from './tokens.js';
 import type { Actor, TriggerService } from './trigger.js';
 import type { TurnLedger } from './turns.js';
@@ -9,7 +9,7 @@ import type { TurnLedger } from './turns.js';
 /**
  * HTTP routes of the integration API. Authenticated by `Authorization: Bearer tga_…` (API tokens,
  * src/api/tokens.ts) — separate from the dashboard cookie — or, from the dashboard UI, by its
- * cookie session (+ CSRF for writes). Both route tables share one implementation.
+ * cookie session through the dashboard route registry (src/api/dashboard.ts).
  */
 
 const MAX_BODY = 512 * 1024;
@@ -127,21 +127,6 @@ export function bearerHandler(d: RouteDeps): ApiHandler {
       });
     }
     return route(d, req, res, url, { kind: 'token', rec });
-  };
-}
-
-/** Post-auth handler (the dashboard verified the cookie): the same API for the web UI. */
-export function cookieHandler(d: RouteDeps): ApiHandler {
-  return async (req, res, url, ctx?: ApiCtx) => {
-    if (!ctx?.cookie) return false;
-    // The dashboard has its own close / interrupt routes for browser sessions.
-    if (/^\/api\/sessions\/[0-9a-f-]{36}\/close$/.test(url.pathname)) return false;
-    if ((req.method ?? 'GET') !== 'GET' && !ctx.csrfOk) {
-      return route(d, req, res, url, () => {
-        throw new HttpError(403, 'csrf', 'bad csrf token or cross-origin request');
-      });
-    }
-    return route(d, req, res, url, { kind: 'cookie' });
   };
 }
 

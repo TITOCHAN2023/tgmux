@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EVENT_NAMES, GATE_EVENTS, type EventBus, type EventName, type EventPayload, type GateDecision, type GateEvent } from '../events.js';
@@ -21,9 +22,15 @@ import { hookEnv, runCommand, splitCommand, type RunResult } from './exec.js';
  */
 
 export interface HookSpec {
+  /** Stable id (dashboard); generated when absent. */
+  id?: string;
   event: EventName;
   /** Command line (split without a shell) or argv. */
-  command: string | string[];
+  command?: string | string[];
+  /** HTTP hook instead of a command: the JSON payload is POSTed here (no redirects). */
+  url?: string;
+  /** false = kept in the file but not run. */
+  enabled?: boolean;
   timeoutMs?: number;
   mode?: 'async' | 'sync';
   onError?: 'allow' | 'deny';
@@ -33,7 +40,9 @@ export interface HookSpec {
   redact?: { fullContentEvents?: string[] };
 }
 
-interface LoadedHook {
+export interface LoadedHook {
+  id: string;
+  kind: 'command' | 'http';
   spec: HookSpec;
   argv: string[];
   timeoutMs: number;
@@ -74,16 +83,24 @@ export function parseHooks(raw: unknown, origin: string): LoadedHook[] {
       continue;
     }
     spec.event = ev;
-    let argv: string[];
-    try {
-      argv = Array.isArray(spec.command) ? spec.command.map(String) : splitCommand(String(spec.command ?? ''));
-    } catch (e: any) {
-      warn(`hooks: ${where}: ${e.message}; ignored`);
-      continue;
-    }
-    if (!argv.length || !argv[0]) {
-      warn(`hooks: ${where}: empty command; ignored`);
-      continue;
+    let argv: string[] = [];
+    const kind = spec.url ? 'http' : 'command';
+    if (kind === 'http') {
+      if (!/^https?:\/\/[^\s]+$/.test(String(spec.url))) {
+        warn(`hooks: ${where}: url must be http(s); ignored`);
+        continue;
+      }
+    } else {
+      try {
+        argv = Array.isArray(spec.command) ? spec.command.map(String) : splitCommand(String(spec.command ?? ''));
+      } catch (e: any) {
+        warn(`hooks: ${where}: ${e.message}; ignored`);
+        continue;
+      }
+      if (!argv.length || !argv[0]) {
+        warn(`hooks: ${where}: empty command; ignored`);
+        continue;
+      }
     }
     let sync = spec.mode === 'sync';
     if (sync && !GATE_EVENTS.includes(ev as GateEvent)) {
@@ -99,7 +116,8 @@ export function parseHooks(raw: unknown, origin: string): LoadedHook[] {
       timeoutMs = cap;
     }
     if (timeoutMs === 0) warn(`hooks: ${where}: timeoutMs 0 means "time out at once", not "no limit"`);
-    out.push({ spec, argv, timeoutMs, sync });
+    const id = typeof spec.id === 'string' && /^[\w-]{1,40}$/.test(spec.id) ? spec.id : `h${crypto.createHash('sha256').update(`${i}|${ev}|${spec.url ?? argv.join(' ')}`).digest('hex').slice(0, 8)}`;
+    out.push({ id, kind, spec, argv, timeoutMs, sync });
   }
   return out;
 }
@@ -158,6 +176,7 @@ export class HookEngine {
   private running = 0;
   private idleSeen = new Map<string, number>();
   private unsubs: (() => void)[] = [];
+  private lastRuns = new Map<string, HookRun>();
   /** Test hook: every finished hook run. */
   onRun?: (h: HookSpec, r: RunResult) => void;
 
@@ -215,27 +234,35 @@ export class HookEngine {
   }
 
   private async notify(name: EventName, p: EventPayload): Promise<void> {
-    const hooks = this.reload().filter((h) => !h.sync && h.spec.event === name);
+    const hooks = this.reload().filter((h) => !h.sync && h.spec.enabled !== false && h.spec.event === name);
     if (!hooks.length) return;
     if (name === 'session.idle' && this.dedupIdle(p)) return;
     for (const h of hooks) {
       if (!hookMatches(h.spec, p as any)) continue;
       if (this.running >= MAX_ASYNC) {
-        warn(`hooks: too many hooks running; ${name} → ${h.argv[0]} skipped`);
+        warn(`hooks: too many hooks running; ${name} → ${label(h)} skipped`);
         continue;
       }
       const full = h.spec.redact?.fullContentEvents?.includes(name);
       const body = JSON.stringify(full ? p : truncatePayload(p as any));
       this.running++;
-      void runCommand(h.argv, { stdin: body, env: hookEnv(name), timeoutMs: h.timeoutMs })
+      void this.run(h, body, name)
         .then((r) => {
-          if (r.spawnError) warn(`hooks: ${name} → ${h.argv[0]}: ${r.spawnError}`);
-          else if (r.timedOut) warn(`hooks: ${name} → ${h.argv[0]}: timed out after ${h.timeoutMs} ms`);
-          else if (r.code !== 0) warn(`hooks: ${name} → ${h.argv[0]}: exit ${r.code ?? r.signal}${r.stderr ? `: ${r.stderr.trim().slice(0, 200)}` : ''}`);
-          this.onRun?.(h.spec, r);
+          if (r.spawnError) warn(`hooks: ${name} → ${label(h)}: ${r.spawnError}`);
+          else if (r.timedOut) warn(`hooks: ${name} → ${label(h)}: timed out after ${h.timeoutMs} ms`);
+          else if (r.code !== 0) warn(`hooks: ${name} → ${label(h)}: ${h.kind === 'http' ? 'HTTP' : 'exit'} ${r.code ?? r.signal}${r.stderr ? `: ${r.stderr.trim().slice(0, 200)}` : ''}`);
         })
         .finally(() => this.running--);
     }
+  }
+
+  /** Run one hook (command or HTTP POST) and remember its last result. */
+  async run(h: LoadedHook, body: string, name: string): Promise<RunResult> {
+    const r = h.kind === 'http' ? await postHook(String(h.spec.url), body, name, h.timeoutMs) : await runCommand(h.argv, { stdin: body, env: hookEnv(name), timeoutMs: h.timeoutMs });
+    const ok = !r.spawnError && !r.timedOut && r.code === 0;
+    this.lastRuns.set(h.id, { at: this.now(), ok, ms: r.ms, ...(ok ? {} : { error: (r.spawnError ?? (r.timedOut ? 'timeout' : `${h.kind === 'http' ? 'HTTP' : 'exit'} ${r.code ?? r.signal}`)).slice(0, 200) }) });
+    this.onRun?.(h.spec, r);
+    return r;
   }
 
   /** Same session + same state within 10 s: emitted once. */
@@ -251,22 +278,92 @@ export class HookEngine {
 
   /** Sync hooks of one gate event: all must allow; the first deny stops. Full payload (never truncated). */
   async gate(name: GateEvent, p: EventPayload): Promise<GateDecision> {
-    const hooks = this.reload().filter((h) => h.sync && h.spec.event === name && hookMatches(h.spec, p as any));
+    const hooks = this.reload().filter((h) => h.sync && h.spec.enabled !== false && h.spec.event === name && hookMatches(h.spec, p as any));
     for (const h of hooks) {
-      const r = await runCommand(h.argv, { stdin: JSON.stringify(p), env: hookEnv(name), timeoutMs: h.timeoutMs });
-      this.onRun?.(h.spec, r);
+      const r = await this.run(h, JSON.stringify(p), name);
       const d = decisionOf(r);
       if (!d) {
         const why = r.spawnError ?? (r.timedOut ? `timed out after ${h.timeoutMs} ms` : `crashed (${r.signal})`);
-        warn(`hooks: sync ${name} → ${h.argv[0]}: ${why}; onError=${h.spec.onError ?? 'allow'}`);
+        warn(`hooks: sync ${name} → ${label(h)}: ${why}; onError=${h.spec.onError ?? 'allow'}`);
         if (h.spec.onError === 'deny') return { allow: false, reason: 'permission check failed' };
         continue;
       }
       if (!d.allow) {
-        log(`hooks: ${name} denied by ${h.argv[0]}${d.reason ? `: ${d.reason}` : ''}`);
+        log(`hooks: ${name} denied by ${label(h)}${d.reason ? `: ${d.reason}` : ''}`);
         return d;
       }
     }
     return { allow: true };
+  }
+
+  // ---------------------------------------------------------------- admin (dashboard /api/hooks)
+
+  /** Where writes go; undefined when hooks come from TGMUX_HOOKS_JSON (read-only). */
+  writableFile(): string | undefined {
+    const env = this.src.env ?? process.env;
+    if (env.TGMUX_HOOKS_JSON?.trim()) return undefined;
+    return env.TGMUX_HOOKS_FILE?.trim() || this.src.file;
+  }
+
+  view(): { hooks: { id: string; event: string; kind: 'command' | 'http'; target: string; enabled: boolean; mode: string; lastRun?: HookRun }[]; events: string[]; writable: boolean } {
+    return {
+      hooks: this.reload().map((h) => ({ id: h.id, event: h.spec.event, kind: h.kind, target: label(h), enabled: h.spec.enabled !== false, mode: h.sync ? 'sync' : 'async', ...(this.lastRuns.get(h.id) ? { lastRun: this.lastRuns.get(h.id) } : {}) })),
+      events: [...EVENT_NAMES],
+      writable: !!this.writableFile(),
+    };
+  }
+
+  /** Rewrite the hooks file through `fn` (ids are made explicit so they stay stable). */
+  edit(fn: (specs: HookSpec[]) => HookSpec[]): void {
+    const file = this.writableFile();
+    if (!file) throw new Error('hooks come from TGMUX_HOOKS_JSON and cannot be edited here');
+    const cur = this.reload().map((h) => ({ ...h.spec, id: h.id }));
+    const next = fn(cur);
+    parseHooks(next, 'new hooks'); // validates (bad entries are dropped with a warning)
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    this.fileMtime = -1;
+    this.loadedFrom = '';
+    this.reload();
+  }
+
+  async test(id: string): Promise<{ ok: boolean; ms?: number; error?: string }> {
+    const h = this.reload().find((x) => x.id === id);
+    if (!h) throw new Error('no such hook');
+    const payload = { event: h.spec.event, emittedAt: new Date().toISOString(), test: true, content: 'tgmux hook test' };
+    const r = await this.run(h, JSON.stringify(payload), h.spec.event);
+    const run = this.lastRuns.get(h.id)!;
+    return { ok: run.ok, ms: r.ms, ...(run.error ? { error: run.error } : {}) };
+  }
+}
+
+export interface HookRun {
+  at: number;
+  ok: boolean;
+  ms: number;
+  error?: string;
+}
+
+function label(h: LoadedHook): string {
+  return h.kind === 'http' ? String(h.spec.url).replace(/([?&](?:token|key|secret|sig)[^=]*=)[^&]+/gi, '$1***') : h.argv.join(' ');
+}
+
+/** HTTP hook: POST the JSON payload; 2xx = exit 0 (the body is the "stdout" for gate decisions). */
+export async function postHook(url: string, body: string, event: string, timeoutMs: number): Promise<RunResult> {
+  const t0 = Date.now();
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-tgmux-hook-event': event, 'user-agent': 'tgmux-hook' }, body, signal: ac.signal, redirect: 'manual' });
+    const text = (await res.text()).slice(0, 64 * 1024);
+    const ok = res.status >= 200 && res.status < 300;
+    return { code: ok ? 0 : res.status, signal: null, stdout: text, stderr: ok ? '' : text.slice(0, 300), timedOut: false, ms: Date.now() - t0 };
+  } catch (e: any) {
+    const timedOut = ac.signal.aborted;
+    return { code: null, signal: null, stdout: '', stderr: '', timedOut, ...(timedOut ? {} : { spawnError: String(e?.cause?.code ?? e?.message ?? e) }), ms: Date.now() - t0 };
+  } finally {
+    clearTimeout(timer);
   }
 }

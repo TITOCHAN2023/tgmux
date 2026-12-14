@@ -16,7 +16,12 @@ import type { Transport } from '../transport.js';
 import { VoiceService, type VoiceConfig } from '../voice/index.js';
 import { IntegrationCommands } from './commands.js';
 import type { ApiCtx, ApiHandler } from './http.js';
-import { bearerHandler, cookieHandler, hostIpc, type HostIpcReq } from './routes.js';
+import { bearerHandler, hostIpc, type HostIpcReq } from './routes.js';
+import { registerIntegrationRoutes } from './dashboard.js';
+import { routes as dashboardRoutes, type RouteRegistry } from '../dashboard/routes.js';
+import type { ToolEvent } from '../dashboard/insights.js';
+import { routingBlock } from '../sendmode/prompts.js';
+import { replyModeOf } from '../sendmode/controller.js';
 import { AdoptRegistry, RunnerWrap, type ResourceLimits } from './runner-wrap.js';
 import { ApiTokenStore, mintHostToken } from './tokens.js';
 import { TriggerService } from './trigger.js';
@@ -58,6 +63,10 @@ export interface IntegrationDeps {
   baseUrl?: () => string;
   apiOnly?: boolean;
   bus?: EventBus;
+  /** Dashboard route registry (default: the process-wide one). */
+  routes?: RouteRegistry;
+  /** Dashboard insights ledger (dash2.recordToolEvent), fed from `tool.finished`. */
+  onToolEvent?: (e: ToolEvent) => void;
 }
 
 type BotApi = { sendVoice(chatId: number, voice: unknown, other?: Record<string, unknown>): Promise<unknown> };
@@ -65,8 +74,6 @@ type BotApi = { sendVoice(chatId: number, voice: unknown, other?: Record<string,
 export interface Integrations {
   /** Mounted before the dashboard's login / cookie handling (webhooks, bearer API). */
   preHandler: ApiHandler;
-  /** Mounted after the dashboard verified the cookie (connectors admin, the same API for the UI). */
-  authedHandler: ApiHandler;
   commands: Record<string, (target: Target, arg: string, userId: number) => Promise<string>>;
   callbacks: Record<string, (data: string, userId: number) => Promise<string>>;
   transcribe: VoiceService['transcribeHook'];
@@ -120,12 +127,14 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
     ledger,
     setSessionEnv: (sid, env) => wrap.setSessionEnv(sid, env),
     apiOnly: d.apiOnly,
+    sendMode: () => replyModeOf(d.cfg) === 'send',
   });
   const tokens = new ApiTokenStore(path.join(d.home, 'api'));
   const routeDeps = { triggers, tokens, ledger, turnResultsEnabled: () => icfg.turnResults?.enabled === true };
 
+  const connectorStore = new ConnectorStore(path.join(d.home, 'api'));
   const webhooks = new WebhookService({
-    store: new ConnectorStore(path.join(d.home, 'api')),
+    store: connectorStore,
     triggers,
     getSecret: (n) => {
       try {
@@ -143,15 +152,11 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
   const apiOn = icfg.api?.enabled !== false;
   const hooksOn = icfg.webhooks?.enabled !== false;
   const bearer = bearerHandler(routeDeps);
-  const cookie = cookieHandler(routeDeps);
   const preHandler: ApiHandler = async (req, res, url, ctx) => {
     if (hooksOn && url.pathname.startsWith('/webhook/')) return webhooks.handler(req, res, url);
     return apiOn ? bearer(req, res, url, ctx) : false;
   };
-  const authedHandler: ApiHandler = async (req, res, url, ctx?: ApiCtx) => {
-    if (url.pathname === '/api/connectors' || url.pathname.startsWith('/api/connectors/')) return webhooks.adminHandler(req, res, url, ctx);
-    return cookie(req, res, url, ctx);
-  };
+
 
   // Voice.
   const botApis = new Map<string, BotApi>();
@@ -209,6 +214,26 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
     adopted,
     skills,
   });
+  // Dashboard pages (docs/dashboard-api.md): hooks, connectors, skills, customization, trigger UI.
+  registerIntegrationRoutes(d.routes ?? dashboardRoutes, {
+    hooks,
+    connectors: connectorStore,
+    tokens,
+    setSecret: (n, v) => secrets().set(n, v),
+    logDir: path.join(d.home, 'api', 'webhook-logs'),
+    skills,
+    home: d.home,
+    systemPrompt: () => routingBlock(),
+    triggers,
+    ledger,
+    turnResultsEnabled: routeDeps.turnResultsEnabled,
+    primaryBot: d.primaryBot,
+  });
+  // Tool spans for the dashboard's insights page.
+  if (d.onToolEvent) {
+    const rec = d.onToolEvent;
+    unsubs.push(bus.subscribe('tool.finished', (p) => rec({ at: Date.parse(p.emittedAt) || Date.now(), sessionId: p.sessionId ?? '', bot: p.bot, chatId: p.chatId, agent: p.agent, cwd: p.cwd, tool: p.tool, ok: p.ok, durationMs: p.durationMs, ...(p.target ? { target: p.target } : {}) })));
+  }
   // A detached / closed adopted session must not re-attach: drop it from the registry on close.
   unsubs.push(bus.subscribe('session.exit', (p) => void (p.reason === 'closed' && p.sessionId && adopted.delete(p.sessionId))));
 
@@ -242,7 +267,6 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
 
   return {
     preHandler,
-    authedHandler,
     commands: {
       adopt: (t, arg, uid) => cmds.adopt(t, arg, uid),
       detach: async (t) => cmds.detach(t),

@@ -10,6 +10,13 @@ export interface DashboardSettings {
   publicUrl?: string;
   termLinkMinutes: number;
   tokenFile: string;
+  /** Telegram Mini App login (config dashboard.miniApp). */
+  miniApp?: { enabled: boolean; viewers: boolean; maxAgeS: number };
+}
+
+/** Dashboard config keys added by the web management package (kept out of config.ts). */
+export interface DashboardExtraConfig {
+  miniApp?: { enabled?: boolean; viewers?: boolean; maxAgeSeconds?: number; menuButton?: boolean };
 }
 
 export const DEFAULT_PORT = 7895;
@@ -24,6 +31,18 @@ export function dashboardSettings(cfg: Pick<Config, 'dashboard'>): DashboardSett
     publicUrl: d.publicUrl ? d.publicUrl.replace(/\/+$/, '') : undefined,
     termLinkMinutes: Math.max(1, Math.min(24 * 60, Number(d.termLinkMinutes) || 60)),
     tokenFile: path.join(paths.home, 'dashboard-token'),
+    miniApp: miniAppSettings(cfg),
+  };
+}
+
+/** Read live (the config writer changes these without a restart). */
+export function miniAppSettings(cfg: Pick<Config, 'dashboard'>): NonNullable<DashboardSettings['miniApp']> {
+  const m = ((cfg.dashboard ?? {}) as DashboardExtraConfig).miniApp ?? {};
+  const age = Number(m.maxAgeSeconds);
+  return {
+    enabled: m.enabled !== false,
+    viewers: m.viewers === true,
+    maxAgeS: Number.isInteger(age) && age >= 60 && age <= 86400 ? age : 3600,
   };
 }
 

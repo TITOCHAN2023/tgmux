@@ -22,6 +22,9 @@ const { ConnectorStore, redactDeep, jsonPath, renderTemplate } = await import('.
 const { buildTriggerPrompt, parseTriggerRequest } = await import('../src/api/trigger.ts');
 const { pickOutput } = await import('../src/api/turns.ts');
 const { secrets } = await import('../src/config.ts');
+const { RouteRegistry, ApiError } = await import('../src/dashboard/routes.ts');
+const reg = new RouteRegistry();
+const toolEvents: any[] = [];
 import type { Runner, RunnerEvents } from '../src/runners/types.ts';
 import type { SendOpts, Transport } from '../src/transport.ts';
 import type { Target } from '../src/store.ts';
@@ -113,6 +116,8 @@ const integ = createIntegrations({
   botDefaults: () => ({}),
   canPost: async (_b, chatId) => (chatId === -999 ? false : true),
   baseUrl: () => 'http://127.0.0.1:1',
+  routes: reg,
+  onToolEvent: (e) => void toolEvents.push(e),
 });
 
 let server: http.Server;
@@ -125,8 +130,19 @@ before(async () => {
       if (await integ.preHandler(req, res, url, {})) return;
       const cookie = req.headers.cookie === COOKIE;
       if (!cookie) return void res.writeHead(401).end('{"error":"unauthorized"}');
-      if (await integ.authedHandler(req, res, url, { cookie: true, csrfOk: req.headers['x-csrf'] === 'ok' })) return;
-      res.writeHead(404).end('{}');
+      // A minimal stand-in for the dashboard's registry dispatch (auth, CSRF on POST, JSON body).
+      const m = reg.match(req.method || 'GET', url.pathname);
+      if (!m || m === 'method') return void res.writeHead(404).end('{}');
+      if (req.method === 'POST' && req.headers['x-csrf'] !== 'ok') return void res.writeHead(403).end('{"error":"bad csrf token"}');
+      let raw = '';
+      for await (const ch of req) raw += ch;
+      try {
+        const out = await m.def.handler({ req, url, params: m.params, body: raw ? JSON.parse(raw) : undefined, who: { role: 'owner' }, remote: '127.0.0.1' });
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
+      } catch (e: any) {
+        if (e instanceof ApiError) return void res.writeHead(e.status).end(JSON.stringify({ error: e.message, ...e.extra }));
+        throw e;
+      }
     } catch (e: any) {
       res.writeHead(500).end(String(e?.message));
     }
@@ -364,17 +380,43 @@ test('webhooks: token and HMAC auth, replay, idempotency, call logs, admin API',
   const list = await call('GET', '/api/connectors', undefined, { cookie: COOKIE });
   assert.equal(list.status, 200);
   assert.ok(!JSON.stringify(list.json).includes(tsec!));
-  const logs = await call('GET', `/api/connectors/logs?id=${tc.id}`, undefined, { cookie: COOKIE });
+  const row = list.json.connectors.find((c: any) => c.id === tc.id);
+  assert.equal(row.kind, 'webhook');
+  assert.equal(row.secretHint, tsec!.slice(-4));
+  assert.equal(typeof row.createdAt, 'number');
+  const logs = await call('GET', `/api/connectors/${tc.id}/logs`, undefined, { cookie: COOKIE });
   assert.ok(logs.json.logs.length >= 4);
-  assert.ok(!JSON.stringify(logs.json).includes('hunter2'), 'secrets are redacted in call logs');
-  assert.ok(!JSON.stringify(logs.json).includes(tsec!), 'the path token is not logged');
+  assert.equal(typeof logs.json.logs[0].at, 'number');
+  assert.ok(logs.json.logs.some((l: any) => l.status === 401 && l.summary === 'invalid_signature'));
+  const fileLogs = fs.readFileSync(path.join(home, 'api', 'webhook-logs', fs.readdirSync(path.join(home, 'api', 'webhook-logs'))[0]), 'utf8');
+  assert.ok(!fileLogs.includes('hunter2'), 'secrets are redacted in call logs');
+  assert.ok(!fileLogs.includes(tsec!), 'the path token is not logged');
   const logFile = fs.readdirSync(path.join(home, 'api', 'webhook-logs'))[0];
   assert.equal(fs.statSync(path.join(home, 'api', 'webhook-logs', logFile)).mode & 0o777, 0o600);
   // Writes need CSRF.
-  assert.equal((await call('POST', '/api/connectors', { name: 'x', delivery: { mode: 'request' } }, { cookie: COOKIE })).status, 403);
-  const created = await call('POST', '/api/connectors', { name: 'x', delivery: { mode: 'request' } }, { cookie: COOKIE, 'x-csrf': 'ok' });
+  assert.equal((await call('POST', '/api/connectors', { name: 'x', kind: 'webhook', target: { bot: 'main', chatId: -100 } }, { cookie: COOKIE })).status, 403);
+  const created = await call('POST', '/api/connectors', { name: 'x', kind: 'webhook', target: { bot: 'main', chatId: -100 }, prompt: 'Summarize' }, { cookie: COOKIE, 'x-csrf': 'ok' });
   assert.equal(created.status, 200, JSON.stringify(created.json));
-  assert.ok(created.json.secret);
+  const nid = created.json.connector.id;
+  const sec1 = created.json.secret;
+  assert.equal((await call('POST', `/webhook/${nid}/${sec1}?dryRun=1`, { a: 1 })).status, 200);
+  const rot = await call('POST', `/api/connectors/${nid}/rotate`, undefined, { cookie: COOKIE, 'x-csrf': 'ok' });
+  assert.ok(rot.json.secret && rot.json.secret !== sec1);
+  assert.equal((await call('POST', `/webhook/${nid}/${sec1}?dryRun=1`, { a: 1 })).status, 401, 'the old secret stops working');
+  await call('POST', `/api/connectors/${nid}/toggle`, { enabled: false }, { cookie: COOKIE, 'x-csrf': 'ok' });
+  assert.equal((await call('POST', `/webhook/${nid}/${rot.json.secret}?dryRun=1`, { a: 1 })).status, 404);
+  assert.equal((await call('POST', `/api/connectors/${nid}/delete`, undefined, { cookie: COOKIE, 'x-csrf': 'ok' })).json.ok, true);
+  // kind "trigger" = an API token (bearer for /api/trigger), shown once, rotatable, can be paused.
+  const tr = await call('POST', '/api/connectors', { name: 'ci', kind: 'trigger', target: { bot: 'main' } }, { cookie: COOKIE, 'x-csrf': 'ok' });
+  const tok = tr.json.secret;
+  const dryBody = { source: { type: 'api' }, target: { kind: 'turn', chatId: -100 }, instruction: 'x', options: { dryRun: true } };
+  assert.equal((await call('POST', '/api/trigger', dryBody, auth(tok))).status, 200);
+  await call('POST', `/api/connectors/${tr.json.connector.id}/toggle`, { enabled: false }, { cookie: COOKIE, 'x-csrf': 'ok' });
+  assert.equal((await call('POST', '/api/trigger', dryBody, auth(tok))).status, 401);
+  await call('POST', `/api/connectors/${tr.json.connector.id}/toggle`, { enabled: true }, { cookie: COOKIE, 'x-csrf': 'ok' });
+  const tr2 = await call('POST', `/api/connectors/${tr.json.connector.id}/rotate`, undefined, { cookie: COOKIE, 'x-csrf': 'ok' });
+  assert.equal((await call('POST', '/api/trigger', dryBody, auth(tok))).status, 401);
+  assert.equal((await call('POST', '/api/trigger', dryBody, auth(tr2.json.secret))).status, 200);
 });
 
 test('webhook helpers: redaction, json paths, templates', () => {
@@ -401,9 +443,127 @@ test('host IPC (tgmux session …): credential check, list, bind a headless sess
   assert.equal(store.get(sid)!.target.chatId, -300);
   assert.ok(tx.msgs.slice(n).some((m) => m.t.chatId === -300 && /answer: investigate/.test(m.html)));
   // Now a real chat session: a chat message continues it.
+  const n2 = tx.msgs.length;
   await manager.onMessage({ target: { chatId: -300 }, text: 'and then?', fromId: 1 });
-  await tick(50);
-  assert.ok(tx.msgs.some((m) => m.t.chatId === -300 && /and then/.test(m.html)));
+  await tick(80);
+  assert.ok(tx.msgs.slice(n2).some((m) => m.t.chatId === -300 && /answer:/.test(m.html)), 'the reply goes to the bound chat');
+  assert.match(runners.at(-1)!.sent.at(-1)!, /and then\?/);
   const bad: any = await integ.ipc({ op: 'api', host, action: 'bind', sessionId: sid, bind: { chatId: -999 } });
   assert.equal(bad.ok, false);
+});
+
+test('dashboard /api/hooks: add, list with lastRun, test, update, delete (writes hooks.json)', async () => {
+  const H = { cookie: COOKIE, 'x-csrf': 'ok' };
+  const out = path.join(home, 'hook-out.txt');
+  const add = await call('POST', '/api/hooks', { event: 'session.start', kind: 'command', target: `sh -c 'cat > ${out}'`, enabled: true }, H);
+  assert.equal(add.status, 200, JSON.stringify(add.json));
+  const id = add.json.id;
+  assert.ok(fs.existsSync(path.join(home, 'hooks.json')));
+  const t = await call('POST', `/api/hooks/${id}/test`, undefined, H);
+  assert.equal(t.json.ok, true);
+  assert.match(fs.readFileSync(out, 'utf8'), /"test":true/);
+  const list = await call('GET', '/api/hooks', undefined, { cookie: COOKIE });
+  const h = list.json.hooks.find((x: any) => x.id === id);
+  assert.equal(h.lastRun.ok, true);
+  assert.ok(list.json.events.includes('tool.finished'));
+  await call('POST', `/api/hooks/${id}/update`, { enabled: false }, H);
+  assert.equal((await call('GET', '/api/hooks', undefined, { cookie: COOKIE })).json.hooks.find((x: any) => x.id === id).enabled, false);
+  assert.equal((await call('POST', '/api/hooks', { event: 'nope', kind: 'command', target: 'true' }, H)).status, 400);
+  assert.equal((await call('POST', '/api/hooks', { event: 'turn.finished', kind: 'http', target: 'ftp://x' }, H)).status, 400);
+  // HTTP hook against a local receiver.
+  const got: string[] = [];
+  const recv = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => (b += c));
+    req.on('end', () => (got.push(`${req.headers['x-tgmux-hook-event']} ${b}`), res.end('ok')));
+  });
+  await new Promise<void>((r) => recv.listen(0, '127.0.0.1', () => r()));
+  const hh = await call('POST', '/api/hooks', { event: 'turn.finished', kind: 'http', target: `http://127.0.0.1:${(recv.address() as any).port}/x` }, H);
+  const ht = await call('POST', `/api/hooks/${hh.json.id}/test`, undefined, H);
+  assert.equal(ht.json.ok, true);
+  assert.match(got[0], /^turn\.finished \{/);
+  recv.close();
+  for (const x of [id, hh.json.id]) assert.equal((await call('POST', `/api/hooks/${x}/delete`, undefined, H)).json.ok, true);
+  assert.equal((await call('GET', '/api/hooks', undefined, { cookie: COOKIE })).json.hooks.length, 0);
+});
+
+test('dashboard /api/skills: install from a directory, toggle (parks the copy), remove', async () => {
+  const H = { cookie: COOKIE, 'x-csrf': 'ok' };
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-skill-src-'));
+  fs.writeFileSync(path.join(src, 'SKILL.md'), '---\nname: demo-skill\ndescription: demo\n---\nbody\n');
+  // SkillManager installs into the real user home; point it at a temp HOME for this test.
+  const oldHome = process.env.HOME;
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-home-'));
+  process.env.HOME = fakeHome;
+  try {
+    const { SkillManager } = await import('../src/skills/index.ts');
+    const reg2 = new RouteRegistry();
+    const { registerIntegrationRoutes } = await import('../src/api/dashboard.ts');
+    const deps: any = { hooks: integ.hooks, connectors: new ConnectorStore(path.join(home, 'api2')), tokens, setSecret: () => {}, logDir: home, skills: new SkillManager(home, fakeHome), home, systemPrompt: () => 'SYS', triggers: integ.triggers, ledger: integ.ledger, turnResultsEnabled: () => true, primaryBot: 'main' };
+    registerIntegrationRoutes(reg2, deps);
+    const run = async (method: string, p: string, body?: any) => {
+      const m = reg2.match(method, p) as any;
+      return m.def.handler({ req: {} as any, url: new URL(p, 'http://x'), params: m.params, body, who: { role: 'owner' }, remote: '' });
+    };
+    const sk = await run('POST', '/api/skills/install', { source: { kind: 'dir', path: src } });
+    assert.equal(sk.name, 'demo-skill');
+    assert.deepEqual(sk.agents, ['claude']);
+    const dest = path.join(fakeHome, '.claude', 'skills', 'demo-skill', 'SKILL.md');
+    assert.ok(fs.existsSync(dest));
+    await run('POST', '/api/skills/demo-skill/toggle', { enabled: false });
+    assert.ok(!fs.existsSync(dest));
+    assert.equal((await run('GET', '/api/skills')).skills[0].enabled, false);
+    await run('POST', '/api/skills/demo-skill/toggle', { enabled: true });
+    assert.ok(fs.existsSync(dest));
+    assert.deepEqual(await run('POST', '/api/skills/demo-skill/remove'), { ok: true });
+    assert.ok(!fs.existsSync(dest));
+    // customization: set, snapshot, rollback, export / import, reset-all
+    const c0 = await run('GET', '/api/customization');
+    assert.ok(c0.items.some((i: any) => i.key === 'system' && i.default === 'SYS'));
+    assert.ok(c0.items.some((i: any) => i.key === 'skill.tgmux-send' && i.kind === 'skill'));
+    await run('POST', '/api/customization/system.append', { value: 'Always answer in haiku.' });
+    await run('POST', '/api/customization/skill.tgmux-send', { value: 'custom send body' });
+    const c1 = await run('GET', '/api/customization');
+    assert.equal(c1.items.find((i: any) => i.key === 'system.append').overridden, true);
+    assert.ok(c1.snapshots.length >= 2);
+    const { promptOverride } = await import('../src/skills/prompts.ts');
+    assert.equal(promptOverride(home, 'BASE'), 'BASE\n\nAlways answer in haiku.');
+    const { skillMarkdown, skillByName, setSkillBodyOverride } = await import('../src/sendmode/skills.ts');
+    const { getOverride } = await import('../src/skills/prompts.ts');
+    setSkillBodyOverride((n) => getOverride(home, `skill.${n}`));
+    assert.match(skillMarkdown(skillByName('send')!), /custom send body/);
+    const bundle = await run('GET', '/api/customization/export');
+    assert.equal(bundle.items['system.append'], 'Always answer in haiku.');
+    await run('POST', '/api/customization/reset-all');
+    assert.equal(promptOverride(home, 'BASE'), undefined);
+    const snaps = (await run('GET', '/api/customization')).snapshots;
+    await run('POST', '/api/customization/rollback', { snapshot: snaps[0].id }); // the state right before reset-all
+    assert.equal(getOverride(home, 'skill.tgmux-send'), 'custom send body');
+    await run('POST', '/api/customization/import', { bundle: { version: 1, items: { system: 'NEW SYSTEM' } } });
+    assert.equal(promptOverride(home, 'BASE'), 'NEW SYSTEM');
+    assert.equal(getOverride(home, 'skill.tgmux-send'), undefined);
+    await assert.rejects(Promise.resolve().then(() => run('POST', '/api/customization/nope', { value: 'x' })));
+    await run('POST', '/api/customization/system', { value: null });
+    setSkillBodyOverride(() => undefined);
+  } finally {
+    process.env.HOME = oldHome;
+  }
+});
+
+test('tool spans: runner tool / toolResult → tool.finished → dashboard insights', async () => {
+  const { events: bus, toolStarted, toolFinished, parseToolSummary } = await import('../src/events.ts');
+  assert.deepEqual(parseToolSummary('🔧 Bash: ls -la'), { tool: 'Bash', target: 'ls -la' });
+  assert.deepEqual(parseToolSummary('Read src/a.ts'), { tool: 'Read', target: 'src/a.ts' });
+  const rec = { id: 'tool-sess', agent: 'cc', cwd: '/w', target: { chatId: -1, bot: 'main' } };
+  const n = toolEvents.length;
+  toolStarted(rec, '🔧 Edit: src/x.ts', 't1');
+  toolStarted(rec, 'Bash: npm test', 't2');
+  toolFinished(rec, 'main', 't2', false);
+  await tick(10);
+  assert.equal(toolEvents.length, n + 1);
+  assert.deepEqual({ tool: toolEvents.at(-1).tool, ok: toolEvents.at(-1).ok, target: toolEvents.at(-1).target }, { tool: 'Bash', ok: false, target: 'npm test' });
+  toolFinished(rec, 'main', undefined, true, true); // turn end flushes the rest
+  await tick(10);
+  assert.equal(toolEvents.at(-1).tool, 'Edit');
+  void bus;
 });

@@ -8,6 +8,7 @@ import { ensureHome, loadConfig, paths, secrets, writeDefaultConfig } from './co
 import { ConsoleTransport, readConsoleLines } from './console.js';
 import { startDashboard } from './dashboard/server.js';
 import { dashboardCommand } from './dashboard/cli.js';
+import { makeDashboardWiring } from './dashboard/wiring.js'; // dashboard2
 import { callIpc, serveIpc } from './ipc.js';
 import { log, warn } from './log.js';
 import { Manager, UserError } from './manager.js';
@@ -41,14 +42,24 @@ import { createIntegrations, virtualSink } from './api/index.js';
 import { NullTransport } from './api/virtual.js';
 import { dashboardSettings } from './dashboard/settings.js';
 import { withPreconditionEvents, withScheduleEvents } from './hooks/schedule.js';
+import { decorateTransport } from './tx-chain.js';
+import { setSkillBodyOverride } from './sendmode/skills.js';
+import { getOverride } from './skills/prompts.js';
+// Built-in skill bodies can be overridden ($TGMUX_HOME/prompts/skills/<name>.md; dashboard 自訂 / tgmux prompt).
+setSkillBodyOverride((name) => getOverride(paths.home, `skill.${name}`));
+// ---- end integrations
 import { runDoctor } from './doctor.js';
 import { formatCode, mintPairingCode } from './pairing.js';
-import { printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
+import { daemonPid, printDaemonStatus, restartDaemon, serviceInstall, serviceUninstall, showLogs, startDaemon, stopDaemon, stopMarker } from './service.js';
 import { runSetup } from './setup.js';
 import { runAskHook, runPermHook } from './ask-hook.js';
 import { agyHookInstalled, agyHooksPath, installAgyHook, uninstallAgyHook } from './runners/agy-hooks.js';
+import { TMUX_SOCKET } from './runners/tmux.js';
 import { UsageLedger } from './usage/ledger.js';
 import { usageCmd } from './usage/cli.js';
+// ---- sendmode
+import { parseSendArgs, SEND_USAGE, type SendArgs } from './sendmode/send-args.js';
+import { skillByName, skillMarkdown, SKILLS } from './sendmode/skills.js';
 // ---- /g group creation (src/group/)
 import { groupCmd, makeGroupService } from './group/index.js';
 import type { CommandMeta } from './group/types.js';
@@ -65,16 +76,19 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux init                 create ~/.tgmux/config.json
   tgmux start                run the daemon (foreground)
   tgmux start -d             run the daemon in the background (logs: $TGMUX_HOME/logs/tgmux.log)
-  tgmux stop | restart       stop / restart the background daemon
-  tgmux status               daemon status, keep-alive and active sessions
+  tgmux stop | restart [--force]
+                             stop / restart the background daemon (waits up to 60 s for running turns unless --force)
+  tgmux status [--json]      daemon status, keep-alive and active sessions (--json: machine-readable, with busy state)
   tgmux logs [-f] [-n N]     show (and follow) the daemon log
   tgmux service install [--systemd|--cron] [--dry-run]   keep the daemon alive (systemd --user, else cron)
   tgmux service uninstall
   tgmux start --console      run against this terminal instead of Telegram (for testing)
   tgmux list                 list active sessions
   tgmux attach <id-prefix>   attach to a tmux-mode session
-  tgmux send [--file F]... [--dm <userId|caller>] [text]
-                             (inside a session) push a message/file to the chat (or DM the caller / an admin); text may come from stdin
+  tgmux send [text] [--response-kind progress|final|auxiliary] [--images F] [--files F] [--videos F]
+             [--mention ID|@user] [--mention-back] [--no-mention] [--buttons 'A|B'] [--dm <userId|caller>] [--content-file F]
+                             (inside a session) the agent's reply tool; text may come from stdin (tgmux send --help)
+  tgmux skill list|show <name>   tgmux's built-in skills (tgmux-send, tgmux-history, tgmux-schedule, tgmux-bots)
   tgmux history [--scope session|topic|chat] [--limit N] [--since T] [--until T] [--query Q] [--json]
                              (inside a session) read earlier messages of this chat/topic
   tgmux schedule add|list|update|remove|pause|resume|run|done ...
@@ -114,9 +128,9 @@ async function main(argv: string[]): Promise<number> {
       if (rest.includes('-d') || rest.includes('--daemon')) return startDaemon();
       return start(rest.includes('--console'));
     case 'stop':
-      return stopDaemon();
+      return stopDaemon({ force: rest.includes('--force') || rest.includes('-f') });
     case 'restart':
-      return restartDaemon();
+      return restartDaemon({ force: rest.includes('--force') || rest.includes('-f') });
     case 'logs':
       return logsCmd(rest);
     case 'setup':
@@ -129,6 +143,9 @@ async function main(argv: string[]): Promise<number> {
       return serviceCmd(rest);
     case 'send':
       return send(rest);
+    case 'skill':
+    case 'skills':
+      return skillCmd(rest);
     case 'hook':
       return hook(rest[0]);
     case 'history':
@@ -151,6 +168,7 @@ async function main(argv: string[]): Promise<number> {
     case 'list':
       return list();
     case 'status':
+      if (rest.includes('--json')) return statusJson();
       if (!printDaemonStatus()) return 0;
       return list().catch((e) => {
         console.error(`會話：${e?.message || e}`);
@@ -292,15 +310,13 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   // Message triggers see what this daemon's bots post (outbound) and what they receive (inbound).
   let triggers: MessageTriggers | undefined;
   const observe = (m: ObservedMessage) => triggers?.observe(m);
-  const wrap = (name: string, tx: Transport) => {
-    let out: Transport = tx;
-    if (history) {
-      const r = new RecordingTransport(tx, { bot: historyBot(name), sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined });
-      recorders.push(r);
-      out = r;
-    }
-    return new ObservingTransport(out, name, observe);
-  };
+  const wrap = (name: string, tx: Transport) =>
+    decorateTransport(tx, {
+      name,
+      recorder: history ? { bot: historyBot(name), sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined } : undefined,
+      onRecorder: (r) => recorders.push(r),
+      observe,
+    });
   const recordInbound = (name: string, m: Omit<Parameters<typeof inboundEvent>[0], 'bot'> & { editedAt?: number; fetchQuoted?: () => Promise<string[]> }) => {
     const { editedAt, fetchQuoted, ...ev } = m;
     history?.record(inboundEvent({ ...ev, bot: historyBot(name), sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined, ...(editedAt ? { rev: editedAt } : {}) }));
@@ -405,7 +421,24 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   // ---- /g group creation (src/group/): one requirement = one topic / group
   const groupSvc = makeGroupService({ cfg, specs, store, manager, router, canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined), tz });
 
+  // ---- dashboard2: Mini App login, /dash, bot APIs, chats, host terminals, insights (src/dashboard/wiring.ts)
+  const dash2 = makeDashboardWiring({
+    cfg,
+    specs,
+    tokens,
+    manager,
+    store,
+    router,
+    history,
+    historyBot: (name) => historyBot(name),
+    groupCommands: groupSvc.commands() as any,
+    scheduleTargets: () => scheduler.all().map((x) => x.target),
+    consoleMode,
+  });
+  // ---- end dashboard2
+
   const commands: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>> = {
+    ...dash2.commands, // dashboard2: /dash
     // runners: daily budgets (src/usage/budget.ts)
     budget: async (target: Target, arg: string, userId: number) => manager.budgetCommand(target, arg, userId),
     ...groupSvc.commands(),
@@ -458,6 +491,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined),
     baseUrl: () => dash.publicUrl ?? `http://${dash.host.includes(':') ? `[${dash.host}]` : dash.host}:${dash.port}`,
     apiOnly,
+    onToolEvent: (e) => dash2.recordToolEvent(e), // dashboard insights ← tool.finished
   });
   Object.assign(commands, integ.commands);
 
@@ -533,7 +567,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
                 return `已認領 ${v.id}`;
               },
             },
-            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), integ.registerBot(sp.name, info)),
+            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), integ.registerBot(sp.name, info)),
             addressed: (t, raw) => groupSvc.addressed(t, raw),
             route: (m) => groupSvc.route(m),
             lifecycle: false,
@@ -586,11 +620,13 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       schedules: dashboardSchedules(scheduler, { bots: specs.map((sp) => sp.name), agents: Object.keys(cfg.agents), primaryBot: specs[0].name }),
       // data: read-only workflow and history-search API routes
       workflows: { dir: wfDir, engine: workflows },
-      integrations: { pre: integ.preHandler, authed: integ.authedHandler }, // ---- integrations (src/api/)
+      integrations: { pre: integ.preHandler }, // ---- integrations (src/api/): bearer API + webhooks, own auth
       ...(history ? { historySearch: (q: { query?: string; chatId?: number; bot?: string; limit?: number }) => history.local.query({ ...q, bot: q.bot ? historyBot(q.bot) : undefined }) } : {}),
+      ...dash2.backend, // dashboard2
     }),
   );
   if (dashboard) manager.setTermLinker((id) => dashboard.termLink(id, 'write'));
+  dash2.attach(dashboard); // dashboard2
   // ---- integrations: core-only ready line (scripts wait for it)
   if (apiOnly) {
     if (!dashboard) warn('API-only mode needs the dashboard HTTP server (dashboard.enabled is false or it failed to start)');
@@ -604,6 +640,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     log(`${sig}: shutting down`);
     ipc.close();
     await dashboard?.close().catch(() => {});
+    dash2.stop(); // dashboard2
     integ.stop(); // ---- integrations
     scheduler.stop();
     triggers?.stop();
@@ -623,38 +660,55 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
 }
 
 async function send(args: string[]): Promise<number> {
+  // sendmode (src/sendmode/): `tgmux send` is the agent's reply tool (botmux `botmux send`).
   const auth = sessionAuthFromEnv(paths.run);
   if (!auth) {
     console.error('tgmux send only works inside a tgmux session (TGMUX_SESSION is not set)');
     return 1;
   }
-  const files: string[] = [];
-  const words: string[] = [];
-  let dm: number | 'caller' | undefined;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--file' || args[i] === '-f') files.push(path.resolve(args[++i] ?? ''));
-    else if (args[i] === '--dm') {
-      const v = args[++i] ?? '';
-      dm = v === 'caller' || v === 'me' ? 'caller' : Number(v);
-      if (dm !== 'caller' && !(Number.isSafeInteger(dm) && dm > 0)) {
-        console.error('usage: tgmux send --dm <userId|caller> [text]');
-        return 1;
-      }
-    } else words.push(args[i]);
+  let parsed: SendArgs;
+  try {
+    parsed = parseSendArgs(args, () => (process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8')));
+  } catch (e: any) {
+    console.error(`tgmux send: ${e.message}`);
+    console.error(SEND_USAGE);
+    return 2;
   }
-  let text = words.join(' ');
-  if (!text && !process.stdin.isTTY) text = fs.readFileSync(0, 'utf8');
-  if (!text.trim() && !files.length) {
-    console.error('nothing to send');
+  if (parsed.help) {
+    console.log(SEND_USAGE);
+    return 0;
+  }
+  try {
+    const r = await callIpc(paths.sock, { op: 'send', v: 2, ...auth, ...parsed.req }, 120_000);
+    const { hint, ...out } = r ?? {};
+    console.log(JSON.stringify(out));
+    if (hint) console.error(hint);
+    return 0;
+  } catch (e: any) {
+    console.log(JSON.stringify({ success: false, error: e?.message || String(e) }));
+    console.error(`tgmux send 失敗：${e?.message || e}`);
     return 1;
   }
-  for (const f of files) if (!fs.existsSync(f)) {
-    console.error(`no such file: ${f}`);
-    return 1;
+}
+
+/** `tgmux skill list|show <name>`: the built-in skills for CLIs without a plugin channel (botmux `botmux skill show`). */
+function skillCmd(args: string[]): number {
+  const [sub, name] = args;
+  if (sub === 'show' && name) {
+    const s = skillByName(name);
+    if (!s) {
+      console.error(`沒有這個技能：${name}（tgmux skill list）`);
+      return 1;
+    }
+    console.log(skillMarkdown(s));
+    return 0;
   }
-  await callIpc(paths.sock, { op: 'send', ...auth, text, files, ...(dm !== undefined ? { dm } : {}) }, 120_000);
-  console.log(dm !== undefined ? 'sent (DM)' : 'sent');
-  return 0;
+  if (!sub || sub === 'list') {
+    for (const s of SKILLS) console.log(`${s.name.padEnd(16)} ${s.description}`);
+    return 0;
+  }
+  console.error('用法：tgmux skill list | tgmux skill show <name>');
+  return 1;
 }
 
 /** Called by Claude Code hooks in tmux mode. Never fails loudly: a broken hook must not break Claude. */
@@ -699,6 +753,23 @@ function agyHookCmd(sub: string | undefined): number {
   return 1;
 }
 
+/** `tgmux status --json`: daemon pid and sessions with their busy state (check before restarting). */
+async function statusJson(): Promise<number> {
+  const pid = daemonPid();
+  let sessions: any[] | undefined;
+  let error: string | undefined;
+  if (pid) {
+    try {
+      sessions = await callIpc(paths.sock, { op: 'status' }, 5000);
+    } catch (e: any) {
+      error = e?.message || String(e);
+    }
+  }
+  const busy = (sessions ?? []).filter((r) => r.busy).map((r) => r.id);
+  console.log(JSON.stringify({ running: !!pid, pid: pid ?? null, busy: busy.length > 0, busySessions: busy, sessions: sessions ?? [], ...(error ? { error } : {}) }, null, 2));
+  return 0;
+}
+
 async function list(): Promise<number> {
   const rows: any[] = await callIpc(paths.sock, { op: 'status' });
   if (!rows.length) console.log('no active sessions');
@@ -719,11 +790,11 @@ function attach(prefix: string | undefined): number {
     console.error('no session with that id');
     return 1;
   }
-  if (spawnSync('tmux', ['-L', 'tgmux', 'has-session', '-t', `=tgmux-${rec.id.slice(0, 8)}`]).status !== 0) {
+  if (spawnSync('tmux', ['-L', TMUX_SOCKET, 'has-session', '-t', `=tgmux-${rec.id.slice(0, 8)}`]).status !== 0) {
     console.error('that session has no live tmux (headless agent, or not started yet)');
     return 1;
   }
-  return spawnSync('tmux', ['-L', 'tgmux', 'attach', '-t', `tgmux-${rec.id.slice(0, 8)}`], { stdio: 'inherit' }).status ?? 1;
+  return spawnSync('tmux', ['-L', TMUX_SOCKET, 'attach', '-t', `tgmux-${rec.id.slice(0, 8)}`], { stdio: 'inherit' }).status ?? 1;
 }
 
 function isAlive(pid: number): boolean {

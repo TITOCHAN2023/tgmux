@@ -1,6 +1,6 @@
 import { log, warn } from '../log.js';
 import type { Target } from '../store.js';
-import type { PhotoOpts, SendOpts, Transport } from '../transport.js';
+import type { DraftOpts, PhotoOpts, SendOpts, Transport } from '../transport.js';
 import type { ReplyRef } from '../history/types.js';
 import { DEFAULT_TRIGGER_DEBOUNCE_MS, DEFAULT_TRIGGER_PER_HOUR, type Schedule, type Scheduler } from './scheduler.js';
 
@@ -305,12 +305,15 @@ export class ObservingTransport implements Transport {
   editPhoto(t: Target, id: number, png: Buffer, opts?: PhotoOpts): Promise<void> {
     return this.inner.editPhoto ? this.inner.editPhoto(t, id, png, opts) : Promise.reject(new Error('photos are not supported here'));
   }
-  draft(t: Target, draftId: number, html: string): Promise<void> {
-    return this.inner.draft ? this.inner.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
+  draft(t: Target, draftId: number, html: string, opts?: DraftOpts): Promise<void> {
+    return this.inner.draft ? this.inner.draft(t, draftId, html, opts) : Promise.reject(new Error('drafts are not supported here'));
   }
-  richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
-    return this.inner.richDraft ? this.inner.richDraft(t, draftId, markdown) : Promise.reject(new Error('rich drafts are not supported here'));
+  richDraft(t: Target, draftId: number, markdown: string, opts?: DraftOpts): Promise<void> {
+    return this.inner.richDraft ? this.inner.richDraft(t, draftId, markdown, opts) : Promise.reject(new Error('rich drafts are not supported here'));
+  }  deleteMessage(t: Target, messageId: number): Promise<void> {
+    return this.inner.deleteMessage ? this.inner.deleteMessage(t, messageId) : Promise.reject(new Error('deleting messages is not supported here'));
   }
+
 }
 
 function htmlText(html: string): string {

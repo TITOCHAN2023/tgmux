@@ -28,7 +28,7 @@ const tx = {
   typing: async () => {},
   react: async () => {},
 };
-const cfg: any = { agents: BUILTIN_AGENTS, defaultAgent: 'claude', defaultCwd: tmp, permissionMode: 'default', extraArgs: [], idleMinutes: 30, editIntervalMs: 1000, allowedUsers: [], admins: [], ipc: { sessionSecret: 'never' } };
+const cfg: any = { agents: BUILTIN_AGENTS, defaultAgent: 'claude', defaultCwd: tmp, permissionMode: 'default', extraArgs: [], idleMinutes: 30, editIntervalMs: 1000, replyMode: "observe", allowedUsers: [], admins: [], ipc: { sessionSecret: 'never' } };
 const store = new Store(path.join(tmp, 'state.json'));
 const mgr = new Manager(cfg, store, tx as any, path.join(ROOT, 'bin'));
 const rec = store.create({ chatId: 77 }, tmp, 'claude');

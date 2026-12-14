@@ -189,7 +189,7 @@ const cfg: any = {
   permissionMode: 'default',
   extraArgs: [],
   idleMinutes: 30,
-  editIntervalMs: 0,
+  editIntervalMs: 0, replyMode: "observe",
 };
 const managers: any[] = [];
 function setup(over: any = {}, canName = false) {

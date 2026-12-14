@@ -142,17 +142,29 @@ export interface Config {
   idleMinutes: number;
   /** Min interval between edits of one streaming message. */
   editIntervalMs: number;
+  /**
+   * How the agent's answer reaches Telegram (src/sendmode/).
+   * 'send' (default): the agent replies itself with `tgmux send --response-kind final` (botmux
+   *   parity). tgmux installs no hooks, reads no transcript and edits no CLI config; turn ends come
+   *   from the screen (tmux) or the protocol (headless). Claude gets tgmux's skills via --plugin-dir.
+   * 'observe': the old behaviour: tgmux streams the CLI's output into the reply (Claude hooks via
+   *   --settings, transcript / database / screen reading). Intrusive by design.
+   */
+  replyMode?: 'send' | 'observe';
   /** Show token in/out and context usage in the reply footer when the CLI reports them. Default true. */
   showUsageInFooter?: boolean;
   /**
-   * How private-chat replies stream: 'edit' (default) edits the reply message;
-   * 'draft' streams the text with Bot API 9.3 sendMessageDraft and sends it when done.
-   * 'rich' uses Bot API 10.1 rich messages (sendRichMessage, editMessageText rich_message;
-   * sendRichMessageDraft in private chats): up to 32768 chars per message, Markdown tables /
-   * headings rendered natively; falls back to HTML edits when the server or chat refuses.
-   * Groups use 'edit' for drafts ('draft'), and rich messages without drafts ('rich').
+   * How replies stream.
+   * 'auto' (default): private chats stream natively (sendRichMessageDraft: status header with
+   *   live elapsed time, tool steps, <tg-thinking>, reply text; native stop button), and the
+   *   final reply is persisted with sendRichMessage; groups edit an HTML message.
+   * 'edit': always edit an HTML message.
+   * 'draft': native HTML drafts (sendMessageDraft) in private chats, final HTML message.
+   * 'rich': rich messages everywhere (editMessageText rich_message in groups), native rich
+   *   drafts in private chats.
+   * Refused drafts fall back per chat (rich draft → HTML draft → edits), logged once.
    */
-  streamMode?: 'edit' | 'draft' | 'rich';
+  streamMode?: 'auto' | 'edit' | 'draft' | 'rich';
   /** Terminal screenshots (/screenshot, /display). Fonts default to auto-detection (common paths, fc-match). */
   screenshot?: {
     fonts?: { mono?: string; cjk?: string; emoji?: string };
@@ -160,8 +172,12 @@ export interface Config {
     fontSize?: number;
     /** pixel scale, default 1.5 */
     scale?: number;
-    /** live refresh while a turn runs, default 10000 */
+    /** live refresh while a turn runs, default 10000 (groups: at least 10000, within the 20 msg/min budget) */
     intervalMs?: number;
+    /** Display mode of new tmux-backed sessions: live screenshots while a turn runs ('screenshot', default) or 'hidden'. */
+    defaultMode?: 'screenshot' | 'hidden';
+    /** How a live screenshot updates: 'resend' (default; new photo, then delete the old one, so it stays at the bottom) or 'edit' in place. */
+    update?: 'resend' | 'edit';
   };
   /**
    * IPC credentials (src/turn-cred.ts). `turnGraceSeconds`: how long a turn's token (and the

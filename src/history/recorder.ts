@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Target } from '../store.js';
-import type { PhotoOpts, SendOpts, Transport } from '../transport.js';
+import type { DraftOpts, PhotoOpts, SendOpts, Transport } from '../transport.js';
 import type { HistoryEvent, ReplyRef } from './types.js';
 
 export interface RecorderOpts {
@@ -118,13 +118,17 @@ export class RecordingTransport implements Transport {
     return this.inner.editPhoto ? this.inner.editPhoto(t, messageId, png, opts) : Promise.reject(new Error('photos are not supported here'));
   }
 
-  draft(t: Target, draftId: number, html: string): Promise<void> {
-    return this.inner.draft ? this.inner.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
+  draft(t: Target, draftId: number, html: string, opts?: DraftOpts): Promise<void> {
+    return this.inner.draft ? this.inner.draft(t, draftId, html, opts) : Promise.reject(new Error('drafts are not supported here'));
   }
 
-  richDraft(t: Target, draftId: number, markdown: string): Promise<void> {
-    return this.inner.richDraft ? this.inner.richDraft(t, draftId, markdown) : Promise.reject(new Error('rich drafts are not supported here'));
+  richDraft(t: Target, draftId: number, markdown: string, opts?: DraftOpts): Promise<void> {
+    return this.inner.richDraft ? this.inner.richDraft(t, draftId, markdown, opts) : Promise.reject(new Error('rich drafts are not supported here'));
   }
+  deleteMessage(t: Target, messageId: number): Promise<void> {
+    return this.inner.deleteMessage ? this.inner.deleteMessage(t, messageId) : Promise.reject(new Error('deleting messages is not supported here'));
+  }
+
 
   /** Pass-through: forum topics for /fork and scheduled --new-topic runs. */
   createTopic(chatId: number, name: string): Promise<number> {

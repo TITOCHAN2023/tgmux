@@ -84,6 +84,8 @@ export interface EventMap {
     /** The reply text the user saw (plain); consumers decide whether to forward it. */
     output?: string;
   };
+  /** A tool call of the CLI finished (dashboard insights). `target`: short file / command head, never output. */
+  'tool.finished': Where & SessionInfo & { tool: string; target?: string; ok: boolean; durationMs?: number };
   /** The bot was added to a group (Telegram `my_chat_member`). Gate-able: deny = the bot leaves. */
   'chat.bot_added': Where & { operator?: Sender; chatTitle?: string; chatType?: string; isForum?: boolean };
 }
@@ -104,6 +106,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   'session.idle',
   'session.requires_attention',
   'turn.finished',
+  'tool.finished',
   'chat.bot_added',
 ];
 
@@ -273,9 +276,42 @@ export async function promptSubmit(
   return d.allow ? { turnId } : { turnId, denied: d.reason ?? '' };
 }
 
+// Open tool calls per session: tool() starts a span, toolResult() (or the turn end) finishes it.
+const openTools = new Map<string, { id?: string; summary: string; at: number }[]>();
+
+/** "🔧 Bash: ls -la" → { tool: "Bash", target: "ls -la" }. */
+export function parseToolSummary(s: string): { tool: string; target?: string } {
+  const t = s.replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  const m = /^([\w.\-/]{1,60}?)(?::\s*|\s+)(.*)$/su.exec(t);
+  if (!m) return { tool: t.slice(0, 60) || 'tool' };
+  return { tool: m[1], ...(m[2].trim() ? { target: m[2].trim().slice(0, 120) } : {}) };
+}
+
+/** Runner `tool` event (manager.ts). */
+export function toolStarted(rec: RecLike, summary: string, id?: string): void {
+  const l = openTools.get(rec.id) ?? [];
+  if (l.length >= 64) l.shift();
+  l.push({ id, summary, at: Date.now() });
+  openTools.set(rec.id, l);
+}
+
+/** Runner `toolResult` event; without an id the oldest open tool. Turn end: `all` flushes as ok. */
+export function toolFinished(rec: RecLike, bot: string, id: string | undefined, ok: boolean, all = false): void {
+  const l = openTools.get(rec.id);
+  if (!l?.length) return;
+  const done = all ? l.splice(0) : (() => {
+    const i = id ? l.findIndex((x) => x.id === id) : 0;
+    return i >= 0 ? l.splice(i, 1) : [];
+  })();
+  if (!l.length) openTools.delete(rec.id);
+  const now = Date.now();
+  for (const t of done) events.emit('tool.finished', { ...whereOf(rec, bot), ...parseToolSummary(t.summary), ok, durationMs: now - t.at });
+}
+
 /** Manager.endTurn: turn.finished, session.idle enter, and requires_attention for a failed turn. */
 export function turnEnded(rec: RecLike, bot: string, state: 'done' | 'error' | 'interrupted', note: string | undefined, output: string | undefined, senderId?: number): void {
   const where = whereOf(rec, bot);
+  toolFinished(rec, bot, undefined, true, true); // tools without a result event
   const turnId = events.closeTurn(rec.id);
   events.emit('turn.finished', {
     ...where,

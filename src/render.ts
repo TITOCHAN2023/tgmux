@@ -18,7 +18,7 @@ function inline(s: string): string {
         return `<code>${escapeHtml(p.slice(1, -1))}</code>`;
       }
       let t = escapeHtml(p);
-      t = t.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, text, url) => `<a href="${url.replace(/"/g, '&quot;')}">${text}</a>`);
+      t = t.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+|tg:\/\/user\?id=\d+)\)/g, (_m, text, url) => `<a href="${url.replace(/"/g, '&quot;')}">${text}</a>`);
       t = t.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
       t = t.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
       return t;

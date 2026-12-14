@@ -26,6 +26,10 @@ export interface ApiTokenRec {
   scope: ApiScope;
   createdAt: string;
   revokedAt?: string;
+  /** Last 4 characters of the secret (shown in the dashboard). */
+  hint?: string;
+  /** Paused from the dashboard (verify refuses it; can be turned back on). */
+  disabled?: boolean;
 }
 
 interface TokenFile {
@@ -67,7 +71,7 @@ export class ApiTokenStore {
   create(name: string, scope: ApiScope): { token: string; rec: ApiTokenRec } {
     const id = crypto.randomBytes(6).toString('hex');
     const secret = crypto.randomBytes(32).toString('base64url');
-    const rec: ApiTokenRec = { id, name, hash: hashOf(secret), scope, createdAt: new Date().toISOString() };
+    const rec: ApiTokenRec = { id, name, hash: hashOf(secret), scope, createdAt: new Date().toISOString(), hint: secret.slice(-4) };
     const data = this.load();
     data.tokens.push(rec);
     this.save(data);
@@ -87,6 +91,27 @@ export class ApiTokenStore {
     return true;
   }
 
+  /** New secret for the same id (the old token stops working at once). */
+  rotate(id: string): string {
+    const data = this.load();
+    const t = data.tokens.find((x) => x.id === id && !x.revokedAt);
+    if (!t) throw new Error('no such active token');
+    const secret = crypto.randomBytes(32).toString('base64url');
+    Object.assign(t, { hash: hashOf(secret), hint: secret.slice(-4) });
+    this.save(data);
+    return `tga_${id}_${secret}`;
+  }
+
+  setEnabled(id: string, enabled: boolean): boolean {
+    const data = this.load();
+    const t = data.tokens.find((x) => x.id === id && !x.revokedAt);
+    if (!t) return false;
+    if (enabled) delete t.disabled;
+    else t.disabled = true;
+    this.save(data);
+    return true;
+  }
+
   /** The record for a valid, unrevoked token. Constant-time hash compare, even for unknown ids. */
   verify(bearer: string | undefined): ApiTokenRec | undefined {
     const m = bearer ? TOKEN_RE.exec(bearer) : null;
@@ -99,7 +124,7 @@ export class ApiTokenStore {
     const got = Buffer.from(hashOf(m?.[2] ?? 'x'), 'hex');
     const want = Buffer.from(rec?.hash ?? '0'.repeat(64), 'hex');
     const ok = crypto.timingSafeEqual(got, want);
-    return ok && rec && !rec.revokedAt ? rec : undefined;
+    return ok && rec && !rec.revokedAt && !rec.disabled ? rec : undefined;
   }
 }
 

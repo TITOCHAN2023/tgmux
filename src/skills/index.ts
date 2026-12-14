@@ -20,6 +20,8 @@ export interface SkillRec {
   description?: string;
   installedAt: string;
   updatedAt?: string;
+  /** false = removed from the CLIs' skill dirs, kept under $TGMUX_HOME/skills-disabled/. */
+  enabled?: boolean;
 }
 
 export function targetDir(t: SkillTarget, home = os.homedir()): string {
@@ -54,6 +56,7 @@ const isGit = (src: string) => /^(https?:\/\/|git@|ssh:\/\/)/.test(src) || src.e
 
 export class SkillManager {
   private file: string;
+  private parked: string;
 
   constructor(
     home: string,
@@ -61,6 +64,30 @@ export class SkillManager {
     private git: (args: string[]) => void = (args) => void execFileSync('git', args, { stdio: 'ignore', timeout: 120_000 }),
   ) {
     this.file = path.join(home, 'skills.json');
+    this.parked = path.join(home, 'skills-disabled');
+  }
+
+  /** Disable (move out of every CLI's skill dir) or enable (copy back) an installed skill. */
+  toggle(name: string, enabled: boolean): SkillRec {
+    const skills = this.list();
+    const rec = skills.find((s) => s.name === name);
+    if (!rec) throw new Error(`no skill named ${name}`);
+    if ((rec.enabled !== false) === enabled) return rec;
+    const park = path.join(this.parked, name);
+    if (!enabled) {
+      const live = rec.targets.map((t) => path.join(targetDir(t, this.userHome), name)).find((d) => fs.existsSync(path.join(d, 'SKILL.md')));
+      if (!live) throw new Error(`${name}: installed copy not found`);
+      fs.rmSync(park, { recursive: true, force: true });
+      copyDir(live, park);
+      for (const t of rec.targets) fs.rmSync(path.join(targetDir(t, this.userHome), name), { recursive: true, force: true });
+    } else {
+      if (!fs.existsSync(park)) throw new Error(`${name}: parked copy not found; reinstall it`);
+      for (const t of rec.targets) copyDir(park, path.join(targetDir(t, this.userHome), name));
+      fs.rmSync(park, { recursive: true, force: true });
+    }
+    rec.enabled = enabled;
+    this.save(skills);
+    return rec;
   }
 
   list(): SkillRec[] {
@@ -112,6 +139,7 @@ export class SkillManager {
   update(name: string): SkillRec {
     const rec = this.list().find((s) => s.name === name);
     if (!rec) throw new Error(`no skill named ${name}`);
+    if (rec.enabled === false) throw new Error(`${name} is disabled; enable it first`);
     return this.add(rec.source, { targets: rec.targets, name });
   }
 
@@ -120,6 +148,7 @@ export class SkillManager {
     const rec = skills.find((s) => s.name === name);
     if (!rec) return false;
     for (const t of rec.targets) fs.rmSync(path.join(targetDir(t, this.userHome), name), { recursive: true, force: true });
+    fs.rmSync(path.join(this.parked, name), { recursive: true, force: true });
     this.save(skills.filter((s) => s.name !== name));
     return true;
   }

@@ -38,6 +38,8 @@ export interface Connector {
   /** Keep (redacted) request bodies in the call log. Default true. */
   logBodies?: boolean;
   agent?: string;
+  /** Last 4 characters of the token / HMAC key (dashboard). */
+  secretHint?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -59,6 +61,7 @@ export interface CallLog {
   ok: boolean;
   status: number;
   ms: number;
+  remote?: string;
   errorCode?: string;
   query?: Record<string, string>;
   headers?: Record<string, string>;
@@ -163,7 +166,7 @@ export class ConnectorStore {
     const secret = c.secret?.trim() || crypto.randomBytes(24).toString('base64url');
     const mode = c.verify?.mode ?? 'token';
     const { secret: _s, ...rest } = c;
-    const connector: Connector = { ...rest, id, enabled: c.enabled !== false, verify: { ...c.verify, mode, ...(mode === 'token' ? { tokenHash: sha(secret) } : {}) }, logBodies: c.logBodies !== false, createdAt: new Date().toISOString() };
+    const connector: Connector = { ...rest, id, enabled: c.enabled !== false, verify: { ...c.verify, mode, ...(mode === 'token' ? { tokenHash: sha(secret) } : {}) }, logBodies: c.logBodies !== false, secretHint: secret.slice(-4), createdAt: new Date().toISOString() };
     if (mode === 'hmac') setSecret(secretName(id), secret);
     const data = this.load();
     data.connectors.push(connector);
@@ -184,6 +187,7 @@ export class ConnectorStore {
     const modeChanged = next.verify.mode !== cur.verify.mode;
     if (rotateSecret || newSecret?.trim() || modeChanged) {
       secret = newSecret?.trim() || crypto.randomBytes(24).toString('base64url');
+      next.secretHint = secret.slice(-4);
       if (next.verify.mode === 'token') next.verify.tokenHash = sha(secret);
       else {
         delete next.verify.tokenHash;
@@ -253,7 +257,7 @@ export class WebhookService {
     const m = /^\/webhook\/(conn_[0-9a-f]{12})(?:\/([^/]+))?\/?$/.exec(url.pathname);
     if (!m) return url.pathname.startsWith('/webhook/') ? sendJson(res, 404, { ok: false, errorCode: 'not_found', error: 'unknown or disabled connector' }) : false;
     const t0 = this.now();
-    const log: CallLog = { at: new Date(t0).toISOString(), connectorId: m[1], ok: false, status: 0, ms: 0 };
+    const log: CallLog = { at: new Date(t0).toISOString(), connectorId: m[1], ok: false, status: 0, ms: 0, ...(req.socket.remoteAddress ? { remote: req.socket.remoteAddress } : {}) };
     const finish = (status: number, body: Record<string, unknown>) => {
       log.status = status;
       log.ok = status < 400;
@@ -535,49 +539,6 @@ export class WebhookService {
   // ---------------------------------------------------------------- admin API (dashboard cookie)
 
   /** `/api/connectors…` (the dashboard already checked the cookie; writes need ctx.csrfOk). */
-  adminHandler = async (req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx?: { cookie?: boolean; csrfOk?: boolean; remote?: string }): Promise<boolean> => {
-    const p = url.pathname;
-    if (p !== '/api/connectors' && !p.startsWith('/api/connectors/')) return false;
-    if (!ctx?.cookie) return sendJson(res, 401, { error: 'unauthorized' });
-    const method = req.method || 'GET';
-    try {
-      if (method !== 'GET' && !ctx.csrfOk) throw new HttpError(403, 'csrf', 'bad csrf token or cross-origin request');
-      const base = this.d.baseUrl?.();
-      if (p === '/api/connectors' && method === 'GET') return sendJson(res, 200, { connectors: this.d.store.list().map((c) => connectorView(c, base)) });
-      if (p === '/api/connectors/logs' && method === 'GET') {
-        const ok = url.searchParams.get('ok');
-        const range = url.searchParams.get('range');
-        const since = range === '24h' ? this.now() - 86400_000 : range === '7d' ? this.now() - 7 * 86400_000 : range === '30d' ? this.now() - 30 * 86400_000 : undefined;
-        return sendJson(res, 200, this.logs({ id: url.searchParams.get('id') ?? undefined, ok: ok === null ? undefined : ok === '1' || ok === 'true', since, limit: Number(url.searchParams.get('limit')) || 200, search: url.searchParams.get('q') ?? undefined }));
-      }
-      if (p === '/api/connectors' && method === 'POST') {
-        const body = JSON.parse((await readRaw(req, 64 * 1024)).toString('utf8') || '{}');
-        const out = this.d.store.create(body, this.d.setSecret);
-        audit('webhook.create', { id: out.connector.id, remote: ctx.remote });
-        return sendJson(res, 200, { ok: true, connector: connectorView(out.connector, base), secret: out.secret, url: `${base ?? ''}/webhook/${out.connector.id}${out.connector.verify.mode === 'token' ? `/${out.secret}` : ''}` });
-      }
-      const m = /^\/api\/connectors\/(conn_[0-9a-f]{12})$/.exec(p);
-      if (m && method === 'GET') {
-        const c = this.d.store.get(m[1]);
-        return c ? sendJson(res, 200, { connector: connectorView(c, base) }) : sendJson(res, 404, { error: 'unknown connector' });
-      }
-      if (m && (method === 'PUT' || method === 'PATCH')) {
-        const body = JSON.parse((await readRaw(req, 64 * 1024)).toString('utf8') || '{}');
-        const out = this.d.store.update(m[1], body, this.d.setSecret);
-        audit('webhook.update', { id: m[1], rotated: !!out.secret, remote: ctx.remote });
-        return sendJson(res, 200, { ok: true, connector: connectorView(out.connector, base), ...(out.secret ? { secret: out.secret } : {}) });
-      }
-      if (m && method === 'DELETE') {
-        const ok = this.d.store.remove(m[1]);
-        audit('webhook.remove', { id: m[1], remote: ctx.remote });
-        return sendJson(res, ok ? 200 : 404, { ok });
-      }
-      return sendJson(res, 404, { error: 'not found' });
-    } catch (e) {
-      if (e instanceof SyntaxError) return sendJson(res, 400, { ok: false, errorCode: 'bad_json' });
-      return sendError(res, e);
-    }
-  };
 }
 
 /** Read the call log (newest first), shared by the HTTP API and `tgmux webhook logs`. */

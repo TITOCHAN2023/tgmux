@@ -3,13 +3,17 @@
   const $ = (id) => document.getElementById(id);
   const sid = location.pathname.split('/').pop();
   const store = `tgmux-term-${sid}`;
+  // /host/<name>: owner-only host shell; /term/<uuid>: a session's CLI.
+  const wsPath = location.pathname.startsWith('/host/') ? `/ws/host/${sid}` : `/ws/term/${sid}`;
+  // Embedded in the workbench / monitor room: no page chrome.
+  if (new URLSearchParams(location.search).has('embed')) document.documentElement.classList.add('embed');
 
   // The writable grant arrives in the URL fragment (never sent to the server, never logged).
   // Move it to sessionStorage and drop it from the address bar / history.
   const m = /(?:^#|&)k=([^&]+)/.exec(location.hash);
   if (m) {
     sessionStorage.setItem(store, decodeURIComponent(m[1]));
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + location.search);
   }
   const grant = sessionStorage.getItem(store) || '';
 
@@ -159,8 +163,8 @@
 
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(`${proto}//${location.host}/ws/term/${sid}`);
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', k: grant || undefined }));
+    ws = new WebSocket(`${proto}//${location.host}${wsPath}`);
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', k: grant || undefined, s: sessionStorage.getItem('tgmux-session') || undefined }));
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'hello') {

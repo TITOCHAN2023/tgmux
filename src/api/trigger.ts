@@ -112,6 +112,8 @@ export interface TriggerDeps {
   setSessionEnv?: (sessionId: string, env: Record<string, string>) => void;
   /** API-only deployments: real chats are refused. */
   apiOnly?: boolean;
+  /** The CLIs reply with `tgmux send` (replyMode "send", the default). */
+  sendMode?: () => boolean;
   now?: () => number;
 }
 
@@ -250,16 +252,21 @@ function safeJson(v: unknown, pretty = true): string {
   return JSON.stringify(v, null, pretty ? 2 : undefined).replace(/</g, '\\u003c');
 }
 
-/** The prompt handed to the CLI: trusted task first, then the untrusted event data. */
-export function buildTriggerPrompt(req: TriggerRequest, o: { virtual: boolean; programmatic: boolean }): string {
+/**
+ * The prompt handed to the CLI: trusted task first, then the untrusted event data.
+ * `sendMode`: the agent replies with `tgmux send` (src/sendmode/). The program then gets the text of
+ * the turn's `--response-kind final` send (a virtual session's sends never reach Telegram).
+ */
+export function buildTriggerPrompt(req: TriggerRequest, o: { virtual: boolean; programmatic: boolean; sendMode?: boolean }): string {
   const lines: string[] = [];
   const instruction = req.instruction?.trim();
   if (req.source.type === 'headless') {
     lines.push(
       '<tgmux_headless_session trusted="true">',
       'You are running in a headless Tgmux session controlled by a local CLI.',
-      'There is no Telegram chat for this turn. Do not call tgmux send and do not try to post to Telegram.',
-      'Return the complete final result in your reply; the caller reads it with tgmux session result / wait.',
+      ...(o.sendMode
+        ? ['There is no Telegram chat for this session: nothing you send is shown to anyone but the caller.', 'Deliver the complete final result with tgmux send --response-kind final (exactly once); the caller reads that text with tgmux session result / wait.']
+        : ['There is no Telegram chat for this turn. Do not call tgmux send and do not try to post to Telegram.', 'Return the complete final result in your reply; the caller reads it with tgmux session result / wait.']),
       '</tgmux_headless_session>',
       '',
     );
@@ -269,14 +276,22 @@ export function buildTriggerPrompt(req: TriggerRequest, o: { virtual: boolean; p
     if (lines.length) lines.push('');
     lines.push(
       '<tgmux_http_response_mode trusted="true">',
-      'Your entire reply is returned verbatim to a program as the task result; it is not shown in a chat.',
-      'Output ONLY the final answer. No preamble, no meta-commentary, no reasoning about these instructions.',
-      ...(req.options?.allowChatMessages
+      ...(o.sendMode
+        ? [
+            `Deliver the answer with tgmux send --response-kind final (exactly once): its text is returned verbatim to a program as the task result${o.virtual ? ' and is not shown in any chat' : ''}.`,
+            'The final send must contain ONLY the answer. No preamble, no meta-commentary, no reasoning about these instructions. Do not send progress messages.',
+          ]
+        : ['Your entire reply is returned verbatim to a program as the task result; it is not shown in a chat.', 'Output ONLY the final answer. No preamble, no meta-commentary, no reasoning about these instructions.']),
+      ...(o.sendMode
+        ? []
+        : req.options?.allowChatMessages
         ? ['For this turn only, you may use tgmux send for messages the request asks for in the bound Telegram chat. Your final reply still goes to the program.']
         : o.virtual
           ? []
           : ['Do not call tgmux send; do not post to Telegram.']),
-      `If you have nothing to answer, output ONLY the single token ${NOTHING_TO_SEND} — the program receives an empty result.`,
+      o.sendMode
+        ? `If you have nothing to answer, send nothing and make your final reply ONLY the single token ${NOTHING_TO_SEND} — the program receives an empty result.`
+        : `If you have nothing to answer, output ONLY the single token ${NOTHING_TO_SEND} — the program receives an empty result.`,
       '</tgmux_http_response_mode>',
     );
   }
@@ -510,7 +525,7 @@ export class TriggerService {
       if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new HttpError(400, 'bad_request', `options.workingDir is not a directory: ${cwd}`);
     }
 
-    const prompt = buildTriggerPrompt(req, { virtual, programmatic });
+    const prompt = buildTriggerPrompt(req, { virtual, programmatic, sendMode: this.d.sendMode?.() });
     const triggerId = `trg_${crypto.randomUUID()}`;
     if (o.dryRun) {
       const preview = prompt.length > PREVIEW_MAX ? `${prompt.slice(0, PREVIEW_MAX)}...[truncated]` : prompt;
