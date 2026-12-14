@@ -27,5 +27,8 @@
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2"
+  },
+  "optionalDependencies": {
+    "@napi-rs/canvas": "^1.2.1"
   }
 }

@@ -76,12 +76,18 @@ export class StreamRunner implements Runner {
         this.inTurn = true;
         if (se?.type === 'content_block_start' && se.content_block?.type === 'text') this.ev.textBreak();
         if (se?.type === 'content_block_delta' && se.delta?.type === 'text_delta') this.ev.text(se.delta.text);
+        if (se?.type === 'content_block_delta' && se.delta?.type === 'thinking_delta' && se.delta.thinking) this.ev.thinking?.(se.delta.thinking);
         break;
       }
       case 'assistant':
         this.usage.onAssistant(e.message);
         for (const b of e.message?.content || []) {
-          if (b.type === 'tool_use') this.ev.tool(summarizeTool(b.name, b.input));
+          if (b.type === 'tool_use') this.ev.tool(summarizeTool(b.name, b.input), b.id);
+        }
+        break;
+      case 'user':
+        for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
+          if (b?.type === 'tool_result') this.ev.toolResult?.(b.tool_use_id, !b.is_error);
         }
         break;
       case 'control_request': {

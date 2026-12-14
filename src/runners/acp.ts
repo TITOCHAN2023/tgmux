@@ -89,9 +89,15 @@ export class AcpRunner implements Runner {
       case 'tool_call':
         if (u.toolCallId && !this.seenTools.has(u.toolCallId)) {
           this.seenTools.add(u.toolCallId);
-          this.ev.tool(`🔧 ${String(u.title || u.name || u.kind || 'tool').split('\n')[0].slice(0, 160)}`);
+          this.ev.tool(`🔧 ${String(u.title || u.name || u.kind || 'tool').split('\n')[0].slice(0, 160)}`, u.toolCallId);
           this.ev.textBreak();
         }
+        break;
+      case 'tool_call_update':
+        if (u.toolCallId && (u.status === 'completed' || u.status === 'failed')) this.ev.toolResult?.(u.toolCallId, u.status === 'completed');
+        break;
+      case 'agent_thought_chunk':
+        if (u.content?.type === 'text' && u.content.text) this.ev.thinking?.(u.content.text);
         break;
       case 'usage_update':
         this.usage.onUpdate(u);

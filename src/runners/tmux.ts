@@ -212,14 +212,23 @@ export class TmuxRunner implements Runner {
     } catch {
       return;
     }
-    if (e.type !== 'assistant' || e.isSidechain) return;
+    if (e.isSidechain) return;
+    if (e.type === 'user') {
+      for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
+        if (b?.type === 'tool_result') this.ev.toolResult?.(b.tool_use_id, !b.is_error);
+      }
+      return;
+    }
+    if (e.type !== 'assistant') return;
     this.usage.onEntry(e);
     for (const b of e.message?.content || []) {
       if (b.type === 'text' && b.text) {
         this.ev.textBreak();
         this.ev.text(b.text);
+      } else if (b.type === 'thinking' && b.thinking) {
+        this.ev.thinking?.(b.thinking);
       } else if (b.type === 'tool_use') {
-        this.ev.tool(summarizeTool(b.name, b.input));
+        this.ev.tool(summarizeTool(b.name, b.input), b.id);
       }
     }
   }

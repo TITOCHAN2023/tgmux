@@ -37,7 +37,12 @@ export interface RunnerEvents {
   text(delta: string): void;
   /** A new assistant text block starts. */
   textBreak(): void;
-  tool(summary: string): void;
+  /** A tool call; `id` (tool_use id) lets toolResult mark it. */
+  tool(summary: string, id?: string): void;
+  /** A tool call finished (✓/✗ in the timeline). Without id: the oldest open one. */
+  toolResult?(id: string | undefined, ok: boolean): void;
+  /** Thinking / reasoning text (shown as a snippet unless /cot off). */
+  thinking?(delta: string): void;
   turnEnd(info: TurnEnd): void;
   exit(code: number | null, detail?: string): void;
   /** The agent asks whether it may run a tool. Answer with Runner.answerPermission(id, optionId). */

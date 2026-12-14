@@ -3,7 +3,7 @@ import type { BotConfig, Config } from './config.js';
 import { expandHome, loadToken, secrets } from './config.js';
 import { escapeHtml, mdToHtml } from './render.js';
 import { botOf, type SessionRec, type Target } from './store.js';
-import type { SendOpts, Transport } from './transport.js';
+import type { PhotoOpts, SendOpts, Transport } from './transport.js';
 
 /**
  * Several Telegram bots in one daemon.
@@ -95,6 +95,19 @@ export class BotRouter implements Transport {
     const tx = this.of({ chatId, bot });
     if (!tx.createTopic) return Promise.reject(new Error('topics are not supported here'));
     return tx.createTopic(chatId, name);
+  }
+  // ---- display (src/display.ts)
+  sendPhoto(t: Target, png: Buffer, opts?: PhotoOpts): Promise<number> {
+    const tx = this.of(t);
+    return tx.sendPhoto ? tx.sendPhoto(t, png, opts) : Promise.reject(new Error('photos are not supported here'));
+  }
+  editPhoto(t: Target, id: number, png: Buffer, opts?: PhotoOpts): Promise<void> {
+    const tx = this.of(t);
+    return tx.editPhoto ? tx.editPhoto(t, id, png, opts) : Promise.reject(new Error('photos are not supported here'));
+  }
+  draft(t: Target, draftId: number, html: string): Promise<void> {
+    const tx = this.of(t);
+    return tx.draft ? tx.draft(t, draftId, html) : Promise.reject(new Error('drafts are not supported here'));
   }
 }
 
@@ -261,6 +274,14 @@ export class LabeledTransport implements Transport {
   react(t: Target, id: number, emoji: string) {
     this.tag();
     return this.inner.react(t, id, emoji);
+  }
+  // ---- display (src/display.ts)
+  sendPhoto(t: Target, png: Buffer, opts?: PhotoOpts): Promise<number> {
+    this.tag();
+    return this.inner.sendPhoto ? this.inner.sendPhoto(t, png, opts) : Promise.reject(new Error('photos are not supported here'));
+  }
+  editPhoto(t: Target, id: number, png: Buffer, opts?: PhotoOpts): Promise<void> {
+    return this.inner.editPhoto ? this.inner.editPhoto(t, id, png, opts) : Promise.reject(new Error('photos are not supported here'));
   }
 }
 

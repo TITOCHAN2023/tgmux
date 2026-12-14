@@ -1,0 +1,250 @@
+/**
+ * Terminal screenshots for tmux-backed sessions (botmux "display mode" parity):
+ * - one-shot photos (/screenshot, the 📸 button after a turn)
+ * - per-session display mode `screenshot`: while a turn runs, ONE photo message is
+ *   kept up to date via editMessageMedia every 10 s, plus a one-shot +1 s after user
+ *   input or a button action; identical frames are skipped (hash), a final frame is
+ *   taken when the turn ends.
+ * Without @napi-rs/canvas the same flow sends / edits a `<pre>` text snapshot.
+ */
+import crypto from 'node:crypto';
+import { warn } from './log.js';
+import { escapeHtml } from './render.js';
+import { tmux } from './runners/tmux.js';
+import { ansiToText, renderAnsiPng, type RenderOpts, type ShotOptions } from './screenshot.js';
+import type { SessionRec, Target } from './store.js';
+import type { Button, Transport } from './transport.js';
+
+export type DisplayMode = 'hidden' | 'screenshot';
+
+export interface PaneShot {
+  ansi: string;
+  cols: number;
+  rows: number;
+}
+
+export interface DisplayDeps {
+  tx: Transport;
+  /** Visible pane of the session (with ANSI), or undefined when it has no live tmux pane. */
+  capture(rec: SessionRec): Promise<PaneShot | undefined>;
+  /** Persist the session's display mode. */
+  saveMode(rec: SessionRec, mode: DisplayMode): void;
+  /** PNG renderer; default renderAnsiPng (undefined result = text fallback). */
+  render?(ansi: string, opts: RenderOpts & ShotOptions): Promise<Buffer | undefined>;
+  shot?: ShotOptions;
+  /** Live refresh period. Default 10 s. */
+  intervalMs?: number;
+  /** One-shot delay after an action. Default 1 s. */
+  actionDelayMs?: number;
+  /** Min gap between screenshot sends/edits in one chat. Default 3 s. */
+  chatGapMs?: number;
+}
+
+/** tmux pane of a session: visible screen with colors, plus its size. */
+export async function capturePane(name: string): Promise<PaneShot> {
+  const t = `=${name}:`;
+  const [raw, info] = await Promise.all([tmux(['capture-pane', '-p', '-e', '-t', t]), tmux(['display-message', '-p', '-t', t, '#{pane_width} #{pane_height}'])]);
+  const [cols, rows] = info.trim().split(/\s+/).map(Number);
+  return { ansi: raw.endsWith('\n') ? raw.slice(0, -1) : raw, cols: cols || 80, rows: rows || 24 };
+}
+
+function clock(): string {
+  const d = new Date();
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+/** Per-chat spacing of screenshot uploads (Telegram flood limits are per chat). */
+class ChatGate {
+  private last = new Map<number, number>();
+  constructor(private gapMs: number) {}
+  waitMs(chatId: number): number {
+    const t = this.last.get(chatId);
+    return t === undefined ? 0 : Math.max(0, t + this.gapMs - Date.now());
+  }
+  mark(chatId: number): void {
+    this.last.set(chatId, Date.now());
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The live screenshot message of one turn. */
+class LiveShot {
+  msgId?: number;
+  private kind?: 'photo' | 'text';
+  private lastHash = '';
+  private interval?: NodeJS.Timeout;
+  private pending?: NodeJS.Timeout;
+  private inFlight?: Promise<void>;
+  private stopped = false;
+
+  constructor(
+    private hub: DisplayHub,
+    private rec: SessionRec,
+  ) {}
+
+  start(): void {
+    void this.frame();
+    this.loop();
+  }
+
+  private loop(): void {
+    clearInterval(this.interval);
+    this.interval = setInterval(() => void this.frame(), this.hub.intervalMs);
+  }
+
+  /** One frame +1 s after an action, then the regular cadence again. */
+  poke(): void {
+    if (this.stopped) return;
+    clearTimeout(this.pending);
+    clearInterval(this.interval);
+    this.interval = undefined;
+    this.pending = setTimeout(() => {
+      this.pending = undefined;
+      void this.frame().then(() => {
+        if (!this.stopped) this.loop();
+      });
+    }, this.hub.actionDelayMs);
+  }
+
+  /** Final frame (waits for the chat gate), then no more updates. */
+  async stop(final: boolean): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    clearInterval(this.interval);
+    clearTimeout(this.pending);
+    if (this.inFlight) await this.inFlight.catch(() => {});
+    if (final) await this.frame(true);
+  }
+
+  private frame(final = false): Promise<void> {
+    if (this.inFlight) return this.inFlight;
+    if (this.stopped && !final) return Promise.resolve();
+    this.inFlight = this.draw(final)
+      .catch((e) => {
+        warn('screenshot', e?.message || e);
+        // The message may be gone (deleted by the user): start a new one next time.
+        if (/message to edit not found|MESSAGE_ID_INVALID/i.test(String(e?.message))) this.msgId = undefined;
+      })
+      .finally(() => {
+        this.inFlight = undefined;
+      });
+    return this.inFlight;
+  }
+
+  private async draw(final: boolean): Promise<void> {
+    const shot = await this.hub.deps.capture(this.rec);
+    if (!shot) return;
+    const hash = crypto.createHash('sha1').update(`${shot.cols}x${shot.rows}\n${shot.ansi}`).digest('hex');
+    // The final frame always goes out when a message exists, to drop its buttons.
+    if (hash === this.lastHash && !(final && this.msgId !== undefined)) return;
+    const chat = this.rec.target.chatId;
+    const wait = this.hub.gate.waitMs(chat);
+    if (wait > 0) {
+      if (!final) return; // the next tick catches up
+      await sleep(wait);
+    }
+    const caption = `🖥 <b>終端畫面</b> · ${final ? '最後畫面' : '即時'} · ${clock()}`;
+    const buttons: Button[][] | undefined = final ? undefined : [[{ text: '🙈 隱藏截圖', data: `disp:${this.rec.id}:hidden` }]];
+    this.hub.gate.mark(chat);
+    const t = this.rec.target;
+    const png = this.kind === 'text' ? undefined : await this.hub.renderPng(shot);
+    if (png && this.hub.deps.tx.sendPhoto) {
+      this.kind = 'photo';
+      if (this.msgId === undefined) this.msgId = await this.hub.deps.tx.sendPhoto(t, png, { caption, buttons });
+      else await this.hub.deps.tx.editPhoto!(t, this.msgId, png, { caption, buttons });
+    } else {
+      this.kind = 'text';
+      const html = `${caption}\n${textSnapshot(shot.ansi)}`;
+      if (this.msgId === undefined) this.msgId = await this.hub.deps.tx.send(t, html, { buttons });
+      else await this.hub.deps.tx.edit(t, this.msgId, html, { buttons });
+    }
+    this.lastHash = hash;
+  }
+}
+
+/** `<pre>` snapshot used when the PNG renderer is unavailable. */
+export function textSnapshot(ansi: string, max = 3500): string {
+  const text = ansiToText(ansi, max);
+  return `<pre>${escapeHtml(text || '（畫面是空的）')}</pre>`;
+}
+
+export class DisplayHub {
+  readonly gate: ChatGate;
+  readonly intervalMs: number;
+  readonly actionDelayMs: number;
+  private lives = new Map<string, LiveShot>();
+
+  constructor(readonly deps: DisplayDeps) {
+    this.gate = new ChatGate(deps.chatGapMs ?? 3000);
+    this.intervalMs = deps.intervalMs ?? 10_000;
+    this.actionDelayMs = deps.actionDelayMs ?? 1000;
+  }
+
+  renderPng(shot: PaneShot): Promise<Buffer | undefined> {
+    const r = this.deps.render ?? renderAnsiPng;
+    return r(shot.ansi, { cols: shot.cols, rows: shot.rows, ...this.deps.shot }).catch((e) => {
+      warn('screenshot render', e?.message || e);
+      return undefined;
+    });
+  }
+
+  mode(rec: SessionRec): DisplayMode {
+    return rec.display === 'screenshot' ? 'screenshot' : 'hidden';
+  }
+
+  isLive(rec: SessionRec): boolean {
+    return this.lives.has(rec.id);
+  }
+
+  /** A turn started: in screenshot mode, open its live screenshot message. */
+  turnStart(rec: SessionRec): void {
+    if (this.mode(rec) !== 'screenshot' || this.lives.has(rec.id)) return;
+    const l = new LiveShot(this, rec);
+    this.lives.set(rec.id, l);
+    l.start();
+  }
+
+  /** User input or a button action: refresh +1 s later. */
+  poke(rec: SessionRec): void {
+    this.lives.get(rec.id)?.poke();
+  }
+
+  /** The turn ended: final frame, stop refreshing. */
+  async turnEnd(rec: SessionRec): Promise<void> {
+    const l = this.lives.get(rec.id);
+    if (!l) return;
+    this.lives.delete(rec.id);
+    await l.stop(true);
+  }
+
+  /** Session closed / daemon stopping: stop without a final frame. */
+  dispose(id: string): void {
+    const l = this.lives.get(id);
+    this.lives.delete(id);
+    void l?.stop(false);
+  }
+
+  disposeAll(): void {
+    for (const id of [...this.lives.keys()]) this.dispose(id);
+  }
+
+  /** Persist the mode; start / stop the live message if a turn is running. */
+  async setMode(rec: SessionRec, mode: DisplayMode, busy: boolean): Promise<void> {
+    this.deps.saveMode(rec, mode);
+    if (mode === 'screenshot' && busy) this.turnStart(rec);
+    if (mode === 'hidden') await this.turnEnd(rec);
+  }
+
+  /** Send one screenshot now. Returns an error text, or '' when sent. */
+  async oneShot(rec: SessionRec, target: Target = rec.target): Promise<string> {
+    const shot = await this.deps.capture(rec).catch(() => undefined);
+    if (!shot) return '這個會話目前沒有終端畫面（tmux 尚未啟動或已結束）。';
+    this.gate.mark(target.chatId);
+    const caption = `🖥 <b>終端畫面</b> · ${clock()}`;
+    const png = await this.renderPng(shot);
+    if (png && this.deps.tx.sendPhoto) await this.deps.tx.sendPhoto(target, png, { caption });
+    else await this.deps.tx.send(target, `${caption}\n${textSnapshot(shot.ansi)}`);
+    return '';
+  }
+}

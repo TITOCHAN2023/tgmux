@@ -25,6 +25,15 @@
 - ⬜ Ask 轉發：OpenCode（plugin）、Kimi／Cursor 的提問；Claude 的 PermissionRequest hook 轉成按鈕（目前靠 Notification + 畫面選項）
 - ✅ 每回合用量事件（Claude、Codex、ACP、agy、OpenCode）
 
+## 顯示（subagent display）
+- ✅ 回覆狀態列：狀態（思考中／執行工具／回覆中／等待你的回應／完成／出錯／已中斷）、agent、即時經過時間、目前工具；可展開的工具時間軸（✓／✗、「…另外 N 個工具」）、思考片段（`/cot off` 隱藏）；結尾用量
+- ✅ 按鈕：執行中 ⏹ 停止／📸 截圖／🖥 終端（走 `/term` 私訊流程），結束後 🔁 重試／📸 截圖；新回合開始時移除舊回覆的按鈕
+- ✅ 終端截圖：`/screenshot`（`/shot`）、`/display screenshot|hidden`（每會話保存）；10 秒更新同一張圖、操作後 +1 秒、雜湊去重、結束補最後一張、每聊天室 3 秒間隔；沒有 canvas 時退回 `<pre>` 文字
+- ✅ 工具結果與思考事件：Claude（stream-json、tmux transcript）、Codex（item/completed、reasoning）、ACP（tool_call_update、agent_thought_chunk）
+- ⬜ 截圖：游標位置、滾動到捲動區、截圖裡的 OSC 8 連結；遠端（非 tmux）agent 的畫面
+- ⬜ 畫面擷取型 TUI（generic、cursor、gemini…）的工具結果 ✓／✗、思考片段
+- ⬜ 狀態列的「長時間無進展」提示、背景子任務數（botmux 的卡頭顏色狀態）
+
 ## Onboarding（subagent A）
 - ✅ `tgmux setup` 互動式引導：驗證 token、配對白名單、選預設 agent 和工作目錄；`--non-interactive` 腳本模式
 - ✅ `/pair <code>` 配對流程（一次性配對碼、雜湊存放、限速），`tgmux pair` 產生新碼；第一位配對者成為 admin
@@ -52,7 +61,8 @@
 ## 之後
 - ✅ 用量帳本（usage ledger，`~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`）、回覆結尾的 token 與上下文用量、`/usage`、`tgmux usage`、後台「用量」頁（Claude、Codex、ACP、agy、OpenCode 的 runner 都已回報 `usage`）
 - ⬜ Workflow；用量依 provider／定價歸屬、預算上限
-- ⬜ 原生串流 sendMessageDraft、Rich Messages
+- ✅ 原生串流 sendMessageDraft（私聊，`"streamMode": "draft"`，失敗自動退回編輯）
+- ⬜ Rich Messages（sendRichMessage／sendRichMessageDraft）
 - ✅ 選用檔案沙箱（bwrap，`"sandbox": true`）：tmpfs 根目錄、私有家目錄、工作目錄與 CLI 狀態目錄可寫
 - ⬜ 沙箱：macOS（sandbox-exec）、網路限制、Codex 內建沙箱與 bwrap 巢狀時的相容性（未測 shell 指令）
 
