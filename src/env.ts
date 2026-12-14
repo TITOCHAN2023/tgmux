@@ -17,6 +17,12 @@ export function tmuxEnvFlags(env: NodeJS.ProcessEnv, extra: Record<string, strin
     const v = env[k];
     if (v !== undefined) out.push('-e', `${k}=${v}`);
   }
+  // ---- extensions (src/extension.ts): per-session variables a session extender added (e.g. ANTHROPIC_BASE_URL)
+  for (const k of (env.TGMUX_PANE_ENV ?? '').split(',')) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || /^(TGMUX_|BOTMUX_)/.test(k) || out.includes(`${k}=${env[k]}`)) continue;
+    const v = env[k];
+    if (v !== undefined) out.push('-e', `${k}=${v}`);
+  }
   for (const [k, v] of Object.entries(extra)) out.push('-e', `${k}=${v}`);
   return out;
 }

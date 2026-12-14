@@ -140,6 +140,7 @@ const NULL_TX: Transport = {
 
 export { scrubEnv } from './env.js';
 import { scrubEnv } from './env.js';
+import { withSandboxRo, type SessionExtender } from './extension.js'; // ---- extensions
 
 export class Manager {
   private live = new Map<string, Live>();
@@ -1881,6 +1882,8 @@ export class Manager {
       const envFile = this.claudeEnvFile();
       if (envFile) env.CLAUDE_ENV_FILE = envFile;
     }
+    // ---- extensions (src/plugins/, src/proxy/, src/decide/): per-session env, Claude flags, prompt, sandbox paths
+    const ext = this.applyExtenders(rec, baseArgs, env);
     return {
       replyMode: this.sendMode.mode,
       pluginDir,
@@ -1891,13 +1894,13 @@ export class Manager {
       extraArgs: claudeFork ? [...baseArgs, '--fork-session'] : baseArgs,
       resumeId: rec.cliSessionId ?? (claudeFork ? fork : undefined),
       forkFrom: claudeFork ? undefined : fork,
-      systemPrompt: [this.sendMode.systemPrompt(SYSTEM_PROMPT), this.chat?.systemExtra?.(rec)].filter(Boolean).join('\n\n'),
+      systemPrompt: [this.sendMode.systemPrompt(SYSTEM_PROMPT), this.chat?.systemExtra?.(rec), ...ext.systemExtra].filter(Boolean).join('\n\n'),
       env,
       sessionName: tmuxName(rec),
       hookCommand: `${shq(process.execPath)} ${shq(path.join(this.binDir, '..', 'dist', 'cli.js'))} hook`,
       transcriptPath: rec.transcriptPath,
       resumeOffset: this.live.get(rec.id)?.resumeOffset,
-      sandbox: this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined),
+      sandbox: withSandboxRo(this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined), ext.sandboxRo),
       // Claude tmux: PermissionRequest hook -> Telegram buttons (agent option "permissionHook": false turns it off).
       permissionHook: (this.cfg.agents[rec.agent]?.options as any)?.permissionHook !== false,
     };
@@ -2049,6 +2052,53 @@ export class Manager {
     const state = live.interrupting ? 'interrupted' : info.ok ? 'done' : 'error';
     const note = info.ok ? (info.costUsd ? `累計 $${info.costUsd.toFixed(3)}` : undefined) : state === 'error' ? info.error : undefined;
     void this.endTurn(live, state, note);
+  }
+
+  // ---------------------------------------------------------------- extensions (src/plugins/, src/proxy/, src/decide/)
+
+  private extenders: SessionExtender[] = [];
+
+  /** Add per-session launch options (env, Claude flags, system prompt, sandbox read paths). */
+  addSessionExtender(fn: SessionExtender): void {
+    this.extenders.push(fn);
+  }
+
+  private applyExtenders(rec: SessionRec, baseArgs: string[], env: NodeJS.ProcessEnv): { systemExtra: string[]; sandboxRo: string[] } {
+    const out = { systemExtra: [] as string[], sandboxRo: [] as string[] };
+    const spec = this.cfg.agents[rec.agent];
+    const claude = isClaudeDriver(spec?.driver);
+    const paneKeys = new Set((env.TGMUX_PANE_ENV ?? '').split(',').filter(Boolean));
+    for (const fn of this.extenders) {
+      try {
+        const x = fn({ rec, bot: botOf(rec.target), agent: rec.agent, spec, claude });
+        if (!x) continue;
+        for (const [k, v] of Object.entries(x.env ?? {})) {
+          env[k] = v;
+          paneKeys.add(k);
+        }
+        if (claude && x.claudeArgs?.length) baseArgs.push(...x.claudeArgs);
+        if (x.systemExtra) out.systemExtra.push(x.systemExtra);
+        if (x.sandboxRo) out.sandboxRo.push(...x.sandboxRo);
+      } catch (e: any) {
+        warn('session extender', e?.message);
+      }
+    }
+    if (paneKeys.size) env.TGMUX_PANE_ENV = [...paneKeys].join(',');
+    return out;
+  }
+
+  /** Usage measured outside the CLI (model proxy): same ledger / budget / footer path as runner usage. */
+  recordExternalUsage(sessionId: string, u: UsageDelta): boolean {
+    const live = this.live.get(sessionId);
+    if (!live) return false;
+    this.onUsage(live, u);
+    return true;
+  }
+
+  /** Why calls of this session should be refused for budget (at 100%, no override), or undefined. */
+  budgetBlockFor(sessionId: string): string | undefined {
+    const rec = this.store.get(sessionId);
+    return rec ? this.budgetBlock(rec.target) : undefined;
   }
 
   /** Shell snippet for CLAUDE_ENV_FILE: tgmux's bin dir first on PATH. */

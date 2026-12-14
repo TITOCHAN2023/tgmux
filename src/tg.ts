@@ -236,6 +236,9 @@ export interface TelegramHooks {
   lifecycle?: boolean;
   // ---- chat features (src/chatcmd/): guests, mention mode, oncall, roles, pickers, feedback ...
   chat?: ChatTgHooks;
+  // ---- extensions (src/plugins/): extra menu entries (plugin slash commands), re-sent when they change
+  menuExtra?: () => MenuCommand[];
+  watchMenu?: (changed: () => void) => () => void;
   // ---- integrations (src/voice/index.ts)
   /** Voice / audio messages: speech to text. `text` goes in front of the prompt; `error` is replied and the message dropped. */
   transcribe?: (m: { target: Target; files: string[]; kind: 'voice' | 'audio'; messageId: number }) => Promise<{ text?: string; error?: string }>;
@@ -717,7 +720,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   // Command menus per role (BotCommandScope): everyone gets the default list; admins of
   // this bot also see /admin in their private chat with it. Refreshed when admins change.
-  const baseCommands = [
+  const baseCommands = (): MenuCommand[] => [
     { command: 'new', description: '開新會話（可帶路徑）' },
     { command: 'stop', description: '中斷目前回合' },
     { command: 'status', description: '會話狀態' },
@@ -757,10 +760,12 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       : []),
     ...(hooks.commands?.dash ? [{ command: 'dash', description: '管理後台（Mini App）' }] : []),
     ...(hooks.chat?.menu() ?? []),
+    ...(hooks.menuExtra?.() ?? []).slice(0, 30), // ---- extensions: plugin commands
     { command: 'help', description: '說明' },
   ];
-  const menus = new CommandMenus(bot, baseCommands, () => adminsFor(cfg, hooks.bot?.name), () => [...allowed]);
+  const menus = new CommandMenus(bot, baseCommands(), () => adminsFor(cfg, hooks.bot?.name), () => [...allowed]);
   await menus.init();
+  const offMenu = hooks.watchMenu?.(() => void menus.setBase(baseCommands())); // ---- extensions
   const onAdmins = () => void menus.refresh();
   accessEvents.on('admins', onAdmins);
 
@@ -771,6 +776,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   return async () => {
     accessEvents.off('revoke', onRevoke);
     accessEvents.off('admins', onAdmins);
+    offMenu?.();
     await bot.stop();
     if (hooks.lifecycle !== false) await manager.shutdown();
   };
@@ -793,6 +799,14 @@ export class CommandMenus {
     /** Users who may hold a stale admin menu from an earlier run (cleared quietly at start). */
     private others: () => number[] = () => [],
   ) {}
+
+  /** extensions: a new default list (plugin commands changed); re-sends the default and admin menus. */
+  async setBase(base: MenuCommand[]): Promise<void> {
+    if (JSON.stringify(base) === JSON.stringify(this.base)) return;
+    this.base = base;
+    this.shown.clear();
+    await this.init();
+  }
 
   adminCommands(): MenuCommand[] {
     const i = this.base.findIndex((c) => c.command === 'help');
