@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
+import { FileState, type HubState } from './state.js';
 
 /**
  * Cross-machine bot roster kept by the hub. Every daemon with a hub registers its bots
@@ -53,43 +53,68 @@ export function cleanRosterBot(b: any): RosterBot {
   };
 }
 
+interface RosterDoc {
+  version: 1;
+  bots: RosterEntry[];
+}
+
 export class Roster {
   readonly file: string;
-  private entries: RosterEntry[] = [];
+  private state: HubState;
 
-  constructor(dir: string, private now: () => number = Date.now) {
+  /** `state`: shared hub state (several hub processes); default a private file-backed copy in `dir`. */
+  constructor(
+    dir: string,
+    private now: () => number = Date.now,
+    state?: HubState,
+  ) {
+    this.state = state ?? new FileState(dir);
     this.file = path.join(dir, 'bots.json');
-    try {
-      const raw = readNoFollow(this.file);
-      if (raw.trim()) {
-        const d = JSON.parse(raw);
-        if (Array.isArray(d?.bots)) this.entries = d.bots;
-      }
-    } catch {
-      this.entries = [];
-    }
   }
 
-  private save(): void {
-    writePrivateFileAtomic(this.file, JSON.stringify({ version: 1, bots: this.entries }, null, 1));
-  }
+  private init = (): RosterDoc => ({ version: 1, bots: [] });
 
   /** Replace what `tokenId` registered for `machine` with `bots`. */
   register(tokenId: string, machine: string, bots: RosterBot[]): number {
     const now = this.now();
-    this.entries = this.entries.filter((e) => !(e.tokenId === tokenId && e.machine === machine) && now - e.seenAt < ROSTER_FORGET_MS);
-    for (const b of bots) this.entries.push({ ...b, machine, seenAt: now, tokenId });
-    if (this.entries.length > MAX_ENTRIES) this.entries.sort((a, b) => b.seenAt - a.seenAt).splice(MAX_ENTRIES);
-    this.save();
+    this.state.update(
+      'bots',
+      this.init,
+      (d) => {
+        if (!Array.isArray(d.bots)) d.bots = [];
+        d.bots = d.bots.filter((e) => !(e.tokenId === tokenId && e.machine === machine) && now - e.seenAt < ROSTER_FORGET_MS);
+        for (const b of bots) d.bots.push({ ...b, machine, seenAt: now, tokenId });
+        if (d.bots.length > MAX_ENTRIES) d.bots.sort((a, b) => b.seenAt - a.seenAt).splice(MAX_ENTRIES);
+      },
+      { durable: true },
+    );
     return bots.length;
+  }
+
+  private entries(): RosterEntry[] {
+    const d = this.state.read('bots', this.init);
+    return Array.isArray(d.bots) ? d.bots : [];
   }
 
   /** Entries visible to a reader (filter by bot id), with an online flag; no token ids. */
   list(visible: (botId: string) => boolean): (Omit<RosterEntry, 'tokenId'> & { online: boolean })[] {
     const now = this.now();
-    return this.entries
+    return this.entries()
       .filter((e) => visible(e.id) && now - e.seenAt < ROSTER_FORGET_MS)
       .map(({ tokenId: _t, ...e }) => ({ ...e, online: now - e.seenAt < ROSTER_ONLINE_MS }))
       .sort((a, b) => a.machine.localeCompare(b.machine) || a.name.localeCompare(b.name));
+  }
+
+  /** Machines per token (status page): label, bot count, last heartbeat. */
+  machines(): { tokenId: string; machine: string; bots: number; seenAt: number }[] {
+    const m = new Map<string, { tokenId: string; machine: string; bots: number; seenAt: number }>();
+    for (const e of this.entries()) {
+      const k = `${e.tokenId}\0${e.machine}`;
+      const cur = m.get(k) ?? { tokenId: e.tokenId, machine: e.machine, bots: 0, seenAt: 0 };
+      cur.bots++;
+      cur.seenAt = Math.max(cur.seenAt, e.seenAt);
+      m.set(k, cur);
+    }
+    return [...m.values()];
   }
 }

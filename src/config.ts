@@ -193,6 +193,13 @@ export interface Config extends ChatOptions {
     machineName?: string;
     /** Register this daemon's bots at the hub and list other machines' bots (default true). */
     roster?: boolean;
+    /** Private CA of the hub and / or a client certificate for mutual TLS (tgmux hub cert issue). */
+    tls?: { ca?: string; cert?: string; key?: string };
+    /**
+     * Primary / standby: several daemons with the same bots; the one holding the hub lease
+     * polls Telegram, the others wait and take over when the lease expires.
+     */
+    primary?: { enabled?: boolean; ttlSeconds?: number; holder?: string };
   };
   /** Message history (local JSONL; also pushed to the hub when `hub` is set). */
   history?: { enabled?: boolean; retentionDays?: number; maxPerChat?: number; /** Tag records with this machine's hostname (sent to the hub). Default off. */ recordHost?: boolean };

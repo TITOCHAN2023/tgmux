@@ -4,7 +4,8 @@ import { audit } from './audit.js';
 import { paths, secrets, storeBotToken } from './config.js';
 import { formatEvents, HISTORY_USAGE, parseHistoryArgs } from './history/cli.js';
 import type { HistoryEvent } from './history/types.js';
-import { serveHub } from './hub/server.js';
+import { hasOpenssl, Pki } from './hub/pki.js';
+import { createHubServer, serveHub } from './hub/server.js';
 import { TokenStore, type TokenScope } from './hub/tokens.js';
 import { callIpc } from './ipc.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
@@ -37,11 +38,22 @@ export async function historyCmd(args: string[]): Promise<number> {
 }
 
 const HUB_USAGE = `tgmux hub serve [--port 8787] [--host 127.0.0.1] [--data DIR] [--retention-days N] [--max-per-chat N]
-                [--tls-cert cert.pem --tls-key key.pem]     serve HTTPS directly (PEM files, read at start)
+                [--tls-cert cert.pem --tls-key key.pem]     serve HTTPS directly (re-read on change and on SIGHUP)
+                [--tls-ca ca.pem]                           also require client certificates signed by this CA (mutual TLS)
+                [--mtls]                                    HTTPS + mutual TLS with the CA from tgmux hub cert init
                 [--rate N] [--rate-burst N]                 requests per minute per token (default 600; 0 = off) → 429 + Retry-After
-tgmux hub token create --name NAME [--bot ID]... [--chat ID]... [--read-only | --write-only] [--data DIR]
+                [--memory-state]                            keep rate limits / leases in this process only (default: shared files, several hub processes may run on one --data)
+tgmux hub token create --name NAME [--bot ID]... [--chat ID]... [--read-only | --write-only] [--admin] [--data DIR]
 tgmux hub token list [--data DIR]
-tgmux hub token revoke <id> [--data DIR]`;
+tgmux hub token revoke <id> [--data DIR]
+tgmux hub cert init [--san HOST|IP]... [--days N] [--force]   private CA + hub server certificate (needs openssl)
+tgmux hub cert issue <node> [--out DIR] [--days N]            client certificate for a node (key + cert + ca.crt)
+tgmux hub cert renew-server [--san HOST|IP]... [--days N]
+tgmux hub cert revoke <serial|node>
+tgmux hub cert list
+tgmux hub status [--data DIR]                               nodes, last seen, rate-limit use, certificates, leases (offline, from --data)
+
+A running hub re-reads tokens, revocations and certificates within 2 s; kill -HUP <hub pid> forces it.`;
 
 function opt(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -64,9 +76,14 @@ export async function hubCmd(args: string[]): Promise<number> {
     const port = Number(opt(args, '--port') ?? 8787);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('bad --port');
     const num = (k: string) => (opt(args, k) !== undefined ? Number(opt(args, k)) : undefined);
-    const cert = opt(args, '--tls-cert');
-    const key = opt(args, '--tls-key');
+    const pki = new Pki(dir);
+    const mtls = args.includes('--mtls');
+    if (mtls && !pki.exists()) throw new Error(tr('integrations.hub.noCa', { dir: pki.dir }));
+    const cert = opt(args, '--tls-cert') ?? (mtls ? pki.serverCert : undefined);
+    const key = opt(args, '--tls-key') ?? (mtls ? pki.serverKey : undefined);
+    const ca = opt(args, '--tls-ca') ?? (mtls ? pki.caCert : undefined);
     if (!!cert !== !!key) throw new Error('--tls-cert and --tls-key go together');
+    if (ca && !cert) throw new Error('--tls-ca needs --tls-cert and --tls-key');
     const rate = num('--rate');
     if (rate !== undefined && !(Number.isFinite(rate) && rate >= 0)) throw new Error('bad --rate');
     const server = await serveHub({
@@ -75,7 +92,8 @@ export async function hubCmd(args: string[]): Promise<number> {
       host: opt(args, '--host'),
       retentionDays: num('--retention-days'),
       maxPerChat: num('--max-per-chat'),
-      ...(cert && key ? { tls: { cert: path.resolve(cert), key: path.resolve(key) } } : {}),
+      ...(cert && key ? { tls: { cert: path.resolve(cert), key: path.resolve(key), ...(ca ? { ca: path.resolve(ca) } : {}) } } : {}),
+      ...(args.includes('--memory-state') ? { sharedState: false } : {}),
       ...(rate !== undefined ? { ratePerMinute: rate } : {}),
       ...(num('--rate-burst') !== undefined ? { rateBurst: num('--rate-burst') } : {}),
     });
@@ -101,12 +119,13 @@ export async function hubCmd(args: string[]): Promise<number> {
         chats: chats.length ? chats : ['*'],
         read: !args.includes('--write-only'),
         write: !args.includes('--read-only'),
+        ...(args.includes('--admin') ? { admin: true } : {}),
       };
       if (!scope.read && !scope.write) throw new Error('--read-only and --write-only are exclusive');
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const { token, rec } = store.create(name, scope);
       audit('hub.token_create', { tokenId: rec.id, name, scope });
-      console.log(`token id: ${rec.id}\nscope:    bots=${scope.bots.join(',')} chats=${scope.chats.join(',')} ${scope.read ? 'read' : ''}${scope.read && scope.write ? '+' : ''}${scope.write ? 'write' : ''}`);
+      console.log(`token id: ${rec.id}\nscope:    bots=${scope.bots.join(',')} chats=${scope.chats.join(',')} ${scope.read ? 'read' : ''}${scope.read && scope.write ? '+' : ''}${scope.write ? 'write' : ''}${scope.admin ? ' +admin' : ''}`);
       console.log(`\n${token}\n\n${tr('integrations.security.hubTokenOnce')}`);
       return 0;
     }
@@ -115,7 +134,7 @@ export async function hubCmd(args: string[]): Promise<number> {
       if (!rows.length) console.log('no tokens');
       for (const t of rows) {
         console.log(
-          `${t.id}  ${t.revokedAt ? 'REVOKED ' : 'active  '}  ${t.name.padEnd(16)}  bots=${t.scope.bots.join(',')} chats=${t.scope.chats.join(',')} ${t.scope.read ? 'r' : '-'}${t.scope.write ? 'w' : '-'}  ${t.createdAt}`,
+          `${t.id}  ${t.revokedAt ? 'REVOKED ' : 'active  '}  ${t.name.padEnd(16)}  bots=${t.scope.bots.join(',')} chats=${t.scope.chats.join(',')} ${t.scope.read ? 'r' : '-'}${t.scope.write ? 'w' : '-'}${t.scope.admin ? 'a' : '-'}  ${t.createdAt}`,
         );
       }
       return 0;
@@ -128,6 +147,91 @@ export async function hubCmd(args: string[]): Promise<number> {
       console.log(ok ? `revoked ${id}` : 'no such active token');
       return ok ? 0 : 1;
     }
+  }
+  if (sub === 'cert') return hubCertCmd(dir, args.slice(1));
+  if (sub === 'status') {
+    const pki = new Pki(dir);
+    const tls = pki.exists() && fs.existsSync(pki.serverCert) ? { cert: pki.serverCert, key: pki.serverKey, ca: pki.caCert } : undefined;
+    const h = createHubServer({ dir, port: 0, watchMs: 0, ...(tls ? { tls } : {}) });
+    console.log(formatHubStatus(h.status() as any));
+    return 0;
+  }
+  console.log(HUB_USAGE);
+  return sub ? 1 : 0;
+}
+
+const day = 86400_000;
+const fmtDate = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const left = (ms: number) => Math.floor((ms - Date.now()) / day);
+
+/** `tgmux hub status`: the same document as GET /v1/status, read from the data directory. */
+export function formatHubStatus(st: { hub: any; certs: any; nodes: any[]; leases: any[] }): string {
+  const out: string[] = [];
+  out.push(tr('integrations.hub.status.head', { tls: st.hub.tls ? (st.hub.mtls ? 'mTLS' : 'TLS') : 'HTTP', state: st.hub.sharedState ? 'shared' : 'memory', rate: st.hub.rate ? `${st.hub.rate.perMinute}/min` : 'off' }));
+  for (const [label, c] of [['server', st.certs?.server], ['ca', st.certs?.ca]] as const) {
+    if (c) out.push(tr('integrations.hub.status.cert', { label, cn: c.cn, date: fmtDate(c.notAfter), days: left(c.notAfter) }));
+  }
+  out.push(tr('integrations.hub.status.nodes', { n: st.nodes.length }));
+  for (const n of st.nodes) {
+    const seen = n.lastSeen ? `${Math.round((Date.now() - n.lastSeen) / 60_000)}m` : '-';
+    const rate = n.rate ? `${n.rate.usedPct}%` : '-';
+    const machines = n.machines.map((m: any) => m.machine).join(',') || '-';
+    const cert = n.cert ? `${n.cert.cn} ${fmtDate(n.cert.notAfter)}${n.cert.revoked ? ' REVOKED' : ''}` : '-';
+    out.push(`  ${n.tokenId}  ${(n.revoked ? 'REVOKED ' : 'active  ') + String(n.name).padEnd(16)}  seen ${seen.padEnd(6)} rate ${rate.padEnd(5)} machines ${machines}  cert ${cert}`);
+  }
+  for (const c of st.certs?.issued ?? []) {
+    if (c.kind === 'client') out.push(`  cert ${c.serial}  ${String(c.name).padEnd(16)}  ${c.revoked ? 'REVOKED' : `until ${c.notAfter.slice(0, 10)} (${left(Date.parse(c.notAfter))}d)`}`);
+  }
+  for (const l of st.leases) out.push(tr('integrations.hub.status.lease', { name: l.name, holder: l.holder, epoch: l.epoch, state: l.active ? 'active' : 'expired' }));
+  return out.join('\n');
+}
+
+function hubCertCmd(dir: string, args: string[]): number {
+  const pki = new Pki(dir);
+  const [sub] = args;
+  const sans = opts(args, '--san');
+  const days = opt(args, '--days') !== undefined ? Number(opt(args, '--days')) : undefined;
+  if (days !== undefined && !(Number.isInteger(days) && days > 0 && days <= 36500)) throw new Error('bad --days');
+  const needOpenssl = () => {
+    if (!hasOpenssl()) throw new Error(tr('integrations.hub.noOpenssl'));
+  };
+  if (sub === 'init') {
+    needOpenssl();
+    const r = pki.init({ sans, days, force: args.includes('--force') });
+    audit('hub.cert_init', { serverSerial: r.server.serial, sans });
+    console.log(tr('integrations.hub.certInit', { dir: pki.dir, ca: r.ca.notAfter.slice(0, 10), server: r.server.notAfter.slice(0, 10), sans: (sans.length ? sans : ['localhost', '127.0.0.1']).join(', ') }));
+    return 0;
+  }
+  if (sub === 'issue') {
+    needOpenssl();
+    const name = args[1];
+    if (!name || name.startsWith('-')) throw new Error('usage: tgmux hub cert issue <node> [--out DIR] [--days N]');
+    const out = path.resolve(opt(args, '--out') ?? path.join(process.cwd(), `tgmux-hub-${name}`));
+    const r = pki.issue({ name, outDir: out, days });
+    audit('hub.cert_issue', { serial: r.serial, name });
+    console.log(tr('integrations.hub.certIssued', { name, serial: r.serial, date: r.notAfter.slice(0, 10), files: r.files.join('\n  ') }));
+    return 0;
+  }
+  if (sub === 'renew-server') {
+    needOpenssl();
+    const r = pki.renewServer({ sans: sans.length ? sans : ['localhost', '127.0.0.1'], days });
+    audit('hub.cert_renew_server', { serial: r.serial, sans });
+    console.log(tr('integrations.hub.certRenewed', { serial: r.serial, date: r.notAfter.slice(0, 10) }));
+    return 0;
+  }
+  if (sub === 'revoke') {
+    const what = args[1];
+    if (!what) throw new Error('usage: tgmux hub cert revoke <serial|node>');
+    const hit = pki.revoke(what);
+    for (const c of hit) audit('hub.cert_revoke', { serial: c.serial, name: c.name });
+    console.log(hit.length ? tr('integrations.hub.certRevoked', { list: hit.map((c) => `${c.name} ${c.serial}`).join(', ') }) : tr('integrations.hub.certNoMatch', { what }));
+    return hit.length ? 0 : 1;
+  }
+  if (sub === 'list') {
+    const rows = pki.index();
+    if (!rows.length) console.log(tr('integrations.hub.certNone'));
+    for (const c of rows) console.log(`${c.serial}  ${c.kind.padEnd(6)}  ${c.name.padEnd(16)}  until ${c.notAfter.slice(0, 10)}  ${c.revokedAt ? `REVOKED ${c.revokedAt}` : 'active'}`);
+    return 0;
   }
   console.log(HUB_USAGE);
   return sub ? 1 : 0;

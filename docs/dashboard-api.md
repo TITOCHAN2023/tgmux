@@ -205,6 +205,15 @@ Registered by `src/plugins/wiring.ts`. Admin; install and remove need owner.
 
 - `GET ''` (admin) → `{ port, running, requests, errors, fallbacks, upstreams[{ name, protocol, baseUrl, key: boolean }], routes[], recent[{ at, session, protocol, path, model?, upstream?, tried[], status, ms, tokens?, error? }] }`
 
+### Hub `/api/hub`
+
+Registered by `src/hub/dashboard.ts` when `hub.url` is set. The daemon asks its hub for
+`GET /v1/status` (cached 10 s) and adds what it knows locally. An admin hub token
+(`tgmux hub token create --admin`) sees every node; other tokens see only their own.
+
+- `GET ''` (admin) → `{ url, reachable, error?, pending, primary: { enabled, role: 'primary'|'standby'|'off', holder? }, local: { clientCert, ca }, remote: null | { now, hub: { tls, mtls, sharedState, rate }, certs: null | { server, ca, issued?[{ serial, name, kind, notAfter, issuedAt, revokedAt?, revoked }] }, nodes[{ tokenId, name, revoked, admin, scope, lastSeen, ip?, cert: { cn, serial, notAfter, revoked } | null, machines[{ machine, bots, seenAt }], rate: { perMinute, burst, available, usedPct } | null }], leases[{ name, holder, epoch, acquiredAt, expiresAt, active }] }, at }`
+  (certificates: `{ cn, serial, notAfter }`, `notAfter` in ms)
+
 ### Decisions (決策看板) `/api/decisions`
 
 Registered by `src/decide/service.ts`.
