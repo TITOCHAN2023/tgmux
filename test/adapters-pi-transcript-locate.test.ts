@@ -54,7 +54,7 @@ const header = (cwd: string, timestamp = '2026-10-20T17:03:23.621Z') => (
 function pi130Turn(cwd: string, prompt: string, answer: string): object[] {
   return [
     header(cwd),
-    { type: 'model_change', id: 'be6e9421', parentId: null, timestamp: '2026-10-20T17:03:23.914Z', provider: 'super-relay', modelId: 'opensource/deepseek_v4_1_flash' },
+    { type: 'model_change', id: 'be6e9421', parentId: null, timestamp: '2026-10-20T17:03:23.914Z', provider: 'example-relay', modelId: 'opensource/deepseek_v4_1_flash' },
     { type: 'thinking_level_change', id: '85a122a2', parentId: 'be6e9421', timestamp: '2026-10-20T17:03:23.914Z', thinkingLevel: 'high' },
     { type: 'custom', customType: PI_TURN_BOUNDARY_CUSTOM_TYPE, data: { lastStopReason: null }, id: '97ae3457', parentId: '85a122a2', timestamp: '2026-10-20T17:03:24.104Z' },
     { type: 'message', id: 'f29c322a', parentId: '97ae3457', timestamp: '2026-10-20T17:03:24.171Z', message: { role: 'system', content: '', sections: { preamble: 'You are an expert coding assistant operating inside pi.' } } },

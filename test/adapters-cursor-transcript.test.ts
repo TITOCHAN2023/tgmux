@@ -176,8 +176,8 @@ describe('cursor chat discovery without a readable fd table', () => {
     // workspace-paths (`s(e)`): every non-[a-zA-Z0-9] char -> '-', collapse
     // runs, trim leading/trailing '-', case preserved. Expected strings are
     // written literally, not derived from cursorProjectSlug.
-    expect(cursorProjectSlug('/data00/home/boming.zhang/botmux-cursor'))
-      .toBe('data00-home-boming-zhang-botmux-cursor');
+    expect(cursorProjectSlug('/srv/home/alice.dev/tgmux-cursor'))
+      .toBe('srv-home-alice-dev-tgmux-cursor');
     expect(cursorProjectSlug('/Users/Name/Application Support/Cursor Workspace'))
       .toBe('Users-Name-Application-Support-Cursor-Workspace');
     expect(cursorProjectSlug('/proj/my_project_v2')).toBe('proj-my-project-v2');
@@ -187,9 +187,9 @@ describe('cursor chat discovery without a readable fd table', () => {
 
   it('finds the opening transcript under the Cursor slug of a dot-containing cwd', () => {
     const projects = join(dir, 'projects');
-    const cwd = '/data00/home/boming.zhang/botmux-cursor';
+    const cwd = '/srv/home/alice.dev/tgmux-cursor';
     // Directory name hardcoded from Cursor's own rule (the SUT must map cwd here).
-    const slugDir = join(projects, 'data00-home-boming-zhang-botmux-cursor', 'agent-transcripts', chatId);
+    const slugDir = join(projects, 'srv-home-alice-dev-tgmux-cursor', 'agent-transcripts', chatId);
     mkdirSync(slugDir, { recursive: true });
     const transcript = join(slugDir, `${chatId}.jsonl`);
     writeFileSync(transcript, opening());

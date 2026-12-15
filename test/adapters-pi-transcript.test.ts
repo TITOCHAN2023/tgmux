@@ -309,7 +309,7 @@ describe('drainPiTranscript: turn terminal contract', () => {
       assistantToolUse('2026-08-03T05:14:20.000Z'),
       toolResult('r1', '2026-08-03T05:14:21.000Z'),
       assistantFinal('error', '', '2026-08-03T05:20:00.000Z',
-        'API key auth failed for provider super-relay: Failed to resolve API key for provider "super-relay" from shell command: bytedcli auth get-bytecloud-jwt-token'),
+        'API key auth failed for provider example-relay: Failed to resolve API key for provider "example-relay" from shell command: example-cli auth get-token'),
       turnSettled('error', '2026-08-03T05:20:00.010Z'),
     ]);
     const fails = drainAll(path).filter((e) => e.terminalStatus === 'failed');
@@ -323,7 +323,7 @@ describe('drainPiTranscript: turn terminal contract', () => {
     // 10s timeout; on a loaded box the token helper overruns, the request never
     // leaves the machine, and Pi ends the turn without retrying. The shared
     // classifier would call it a generic task failure.
-    const errorMessage = 'API key auth failed for provider super-relay: Failed to resolve API key for provider "super-relay" from shell command: bytedcli auth get-bytecloud-jwt-token';
+    const errorMessage = 'API key auth failed for provider example-relay: Failed to resolve API key for provider "example-relay" from shell command: example-cli auth get-token';
     const path = writeTranscript([
       sessionHeader(),
       userMsg('复审 PR'),
