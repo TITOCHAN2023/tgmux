@@ -50,6 +50,11 @@ export function claudeSendProfile(o: SendRunnerOptions, sessionId: string | unde
     argv: (ro: RunnerOptions) => [
       ...ro.command,
       '--permission-mode', ro.permissionMode,
+      // Same as botmux: a process-scoped --settings (never written to disk) skips the one-time
+      // bypass-mode warning, which otherwise defaults to "No, exit".
+      ...(ro.permissionMode === 'bypassPermissions' && !ro.extraArgs.includes('--settings')
+        ? ['--settings', JSON.stringify({ skipDangerousModePermissionPrompt: true })]
+        : []),
       '--append-system-prompt', ro.systemPrompt,
       ...(o.pluginDir ? ['--plugin-dir', o.pluginDir] : []),
       '--allowedTools', ...CLAUDE_ALLOWED,
@@ -61,7 +66,8 @@ export function claudeSendProfile(o: SendRunnerOptions, sessionId: string | unde
     readyPattern: CLAUDE_READY,
     busyPattern: CLAUDE_BUSY,
     promptPattern: CLAUDE_PROMPT,
-    trustPattern: /trust (the files in )?this folder|Yes, I trust|Yes, proceed/i,
+    // Folder trust, and the one-time warning shown when the configured mode is bypassPermissions.
+    trustPattern: /trust (the files in )?this folder|Yes, I trust|Yes, proceed|Bypass Permissions mode[\s\S]*Yes, I accept/i,
     // Routing goes into the system prompt; the first message needs no preamble.
     preamble: false,
     backgroundPattern: CLAUDE_BACKGROUND,
