@@ -1,4 +1,3 @@
-import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig, paths, secrets } from '../config.js';
@@ -13,7 +12,7 @@ import { ApiTokenStore, readHostToken } from './tokens.js';
 import { ConnectorStore, connectorView, readCallLogs, type Connector } from './webhook.js';
 import { t } from '../i18n/index.js';
 
-/** `tgmux api|session|webhook|hooks|voice|skills|prompt|upgrade` (package C command line). */
+/** `tgmux api|session|webhook|hooks|voice|skills|prompt` (package C command line). */
 
 function flags(args: string[], bool: string[] = []): { pos: string[]; f: Record<string, string | true> } {
   const pos: string[] = [];
@@ -534,41 +533,3 @@ export function promptCmd(args: string[]): number {
   }
 }
 
-// ---------------------------------------------------------------- tgmux upgrade
-
-export function upgradeCmd(args: string[], root: string): number {
-  const { f } = flags(args, ['check', 'dry-run']);
-  const git = fs.existsSync(path.join(root, '.git'));
-  const plan: string[][] = git
-    ? [['git', '-C', root, 'pull', '--ff-only'], ['npm', '--prefix', root, 'ci'], ['npm', '--prefix', root, 'run', 'build']]
-    : [['npm', 'install', '-g', 'tgmux@latest']];
-  if (f.check) {
-    try {
-      if (git) {
-        execFileSync('git', ['-C', root, 'fetch', '--quiet'], { stdio: 'ignore', timeout: 60_000 });
-        const behind = execFileSync('git', ['-C', root, 'rev-list', '--count', 'HEAD..@{u}'], { encoding: 'utf8' }).trim();
-        console.log(Number(behind) ? t('integrations.api.upgrade.behind', { n: Number(behind) }) : t('integrations.api.upgrade.upToDate'));
-      } else {
-        const cur = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
-        const latest = execFileSync('npm', ['view', 'tgmux', 'version'], { encoding: 'utf8', timeout: 60_000 }).trim();
-        console.log(latest && latest !== cur ? t('integrations.api.upgrade.newer', { cur, latest }) : t('integrations.api.upgrade.upToDateVersion', { cur }));
-      }
-      return 0;
-    } catch (e: any) {
-      console.error(t('integrations.api.upgrade.checkFailed', { error: e?.message || e }));
-      return 1;
-    }
-  }
-  if (f['dry-run']) {
-    for (const c of plan) console.log(c.join(' '));
-    console.log('then: tgmux restart');
-    return 0;
-  }
-  for (const c of plan) {
-    console.log(`$ ${c.join(' ')}`);
-    const r = spawnSync(c[0], c.slice(1), { stdio: 'inherit' });
-    if (r.status !== 0) return (console.error(`failed: ${c.join(' ')}`), 1);
-  }
-  console.log(t('integrations.api.upgrade.done'));
-  return 0;
-}

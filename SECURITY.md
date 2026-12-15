@@ -88,6 +88,8 @@ What this buys: a credential copied out of a turn (a transcript, a log line, a p
 | `run/opencode/tgmux-ask.js` | Generated OpenCode ask plugin, loaded only via the session's `OPENCODE_CONFIG_CONTENT` (`observe` mode) | `0600` |
 | `plugins/claude/` | tgmux's Claude plugin (`.claude-plugin/plugin.json`, `skills/tgmux-*/SKILL.md`), passed per process with `--plugin-dir` (`send` mode); rewritten on start | default umask; no secrets |
 | `run/claude-env.sh` | `CLAUDE_ENV_FILE` for Claude's Bash tool: prepends tgmux's bin dir to PATH | `0600`; no secrets |
+| `env` | `KEY=VALUE` environment for the boot service (PATH, proxy); `tgmux service install` adds missing keys | `0600`; may hold a proxy URL with credentials |
+| `app/` | The code, when installed with `install.sh` | default umask; no secrets |
 | `token` | Legacy plain-text bot token | Migrated into `secrets.json` and deleted on first start |
 | `state.json` | Sessions incl. per-session IPC secrets; in-flight turn state (message ids, and in `send` mode which sends happened, final/reminder flags) | `0600` |
 | `schedules.json` | Scheduled prompts, next/last run, ledger, preconditions, triggers | `0600`, atomic writes |
@@ -96,7 +98,7 @@ What this buys: a credential copied out of a turn (a transcript, a log line, a p
 | `history/<bot>/<chat>.jsonl` | Message history (incl. `replyTo` of quoted messages; edits are newer revisions of the same key) | `0600`, plain text |
 | `history/<bot>/<chat>.fts` | Full-text index of that history (bigram postings, offsets) | `0600`, rebuilt automatically when missing or stale |
 | `workflows/*.json` | Workflow definitions (host-maintained) | read only by the daemon; symlinks refused; max 256 KiB |
-| `workflow-runs.json` | Last 100 workflow runs incl. step outputs (up to 8000 chars each) | `0600`, atomic writes |
+| `workflow-runs/<runId>.json` | Workflow runs incl. node prompts and outputs (trimmed); the last 200 are kept. A legacy `workflow-runs.json` is imported once | `0600`, atomic writes |
 | `history/.spool/hub.jsonl` | Events not yet accepted by the hub | `0600` |
 | `audit/YYYY-MM.jsonl` | Audit log | `0600`, append-only, credential-like fields redacted |
 | `groups.json` | Topics / groups created by `/g`, `/t`, `/tw` and private reply modes (chat, topic, title, creator, bound dir / worktree), private `/reply-mode` per chat | `0600`, atomic writes |

@@ -1,0 +1,155 @@
+# Operations
+
+[← README](../../README.md)
+
+Installing, setting up, running, updating and removing tgmux.
+
+## Install
+
+### Installer (recommended)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TITOCHAN2023/tgmux/main/install.sh | bash
+```
+
+What it does, step by step:
+
+1. Checks Node.js 20+, npm and git (prints how to get Node with nvm or your package manager if it is missing; it never installs system packages itself) and warns when tmux is missing.
+2. Clones the repository into `~/.tgmux/app`, or updates it with `git pull` when it is already there.
+3. Runs `npm ci` and builds `dist/`, then drops optional packages (see below).
+4. Links `~/.local/bin/tgmux` and tells you if `~/.local/bin` is not on your `PATH`.
+5. Runs `tgmux setup` when there is a terminal to ask questions on (this also works when piped from curl), otherwise prints the next command. If tgmux was already set up, it keeps your settings and restarts a running daemon instead.
+
+Running it again is safe: it updates the code and keeps everything in `~/.tgmux`.
+
+Options and variables (pass options after `bash -s --`, e.g. `curl … | bash -s -- --no-setup`):
+
+| Option / variable | Effect |
+|---|---|
+| `--no-setup` | Install only; run `tgmux setup` yourself later |
+| `--with-optional` | Keep optional packages: `@napi-rs/canvas` (PNG terminal screenshots) and `telegram` (gramjs, for `/g` real groups). Without it, screenshots are sent as text |
+| `--uninstall` | Remove tgmux (see [Uninstall](#uninstall)) |
+| `TGMUX_HOME` | Data directory (default `~/.tgmux`) |
+| `TGMUX_DIR` | Code directory (default `$TGMUX_HOME/app`) |
+| `TGMUX_REF` | Branch, tag or commit (default `main`) |
+| `TGMUX_REPO` | Git URL to clone (default `https://github.com/TITOCHAN2023/tgmux.git`; a local path or `file://` URL works for testing) |
+| `TGMUX_BIN_DIR` | Where to link the command (default `~/.local/bin`) |
+| `HTTPS_PROXY` | Used by git, npm and, through `~/.tgmux/env`, by the daemon |
+
+### Manual install
+
+```bash
+git clone https://github.com/TITOCHAN2023/tgmux ~/.tgmux/app && cd ~/.tgmux/app
+npm ci && npm run build
+ln -s ~/.tgmux/app/bin/tgmux ~/.local/bin/tgmux
+tgmux setup
+```
+
+`npm install -g github:TITOCHAN2023/tgmux` is wired up (`prepare` builds `dist/`, `files` lists what ships), but global git installs are unreliable with npm 10 and 11, which can leave a link to a deleted temp directory. Prefer the installer or the manual steps.
+
+## Setup
+
+`tgmux setup` walks through:
+
+1. **Language** (English, Traditional Chinese, or auto per Telegram user).
+2. **Bot token**: how to create a bot with `/newbot` in @BotFather; paste the token (hidden as you type). It is checked with `getMe` (through `HTTPS_PROXY` / `TGMUX_PROXY`) and stored encrypted in `~/.tgmux` with mode 600. Never put it in a repository.
+3. **Default agent**: lists the agents and marks which CLIs are on your `PATH`.
+4. **Default working directory** and **permission mode** (`default`, `acceptEdits`, `plan`, `bypassPermissions`).
+5. **Pairing**: a one-time code when the allow-list is empty (valid for 10 minutes).
+6. Optional: a `/g --topic` workspace group, more bots.
+7. **Boot service**: installs `tgmux service install` (default yes) and writes `~/.tgmux/env`.
+8. **Start**: starts the daemon, then prints the pairing line: `👉 … send this to @your_bot: /pair ABCD-EFGH`.
+
+Send the `/pair` message to your bot from your own account. You join `allowedUsers` and, as the first person, `admins`. To add someone later, run `tgmux pair` (or `/admin pair` in chat) and have them send the new code. More on pairing: [Commands → Pairing](commands.md#pairing).
+
+For groups, turn privacy mode off with `/setprivacy` in @BotFather so the bot sees messages that do not @ it. See [Groups](groups.md).
+
+### Scripted setup
+
+```bash
+echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
+  --agent claude --cwd ~/projects/app --permission-mode acceptEdits \
+  --allowed-users 123456789 --service --start
+```
+
+The token can also come from `TGMUX_BOT_TOKEN`. `--service` installs the boot service, `--start` starts the daemon, `--no-pair` skips the pairing code. `tgmux setup --help` lists every flag, including `--add-bot` and `--workspace-chat`.
+
+## Run
+
+```bash
+tgmux start -d           # run in the background; log: ~/.tgmux/logs/tgmux.log
+tgmux status             # daemon state, keep-alive method, sessions (--json: machine-readable, includes busy)
+tgmux logs [-f] [-n 50]  # show the log (-f follows)
+tgmux stop | restart     # wait up to 60 s for running turns; --force does not wait
+tgmux start              # run in the foreground
+tgmux start --console    # no Telegram; simulate a chat in the terminal
+tgmux list               # list sessions
+tgmux attach <id prefix> # enter a tmux session (Ctrl-b d to leave)
+tgmux dashboard          # print the dashboard login link (the first line is just the link)
+tgmux dashboard rotate   # new token; old links, logged-in browsers and terminal links stop working
+```
+
+## Boot service
+
+```bash
+tgmux service install            # systemd user unit if available, else one crontab line
+tgmux service install --dry-run  # print what would be written
+tgmux service uninstall
+```
+
+- **systemd**: writes `~/.config/systemd/user/tgmux.service` (`Restart=on-failure`). Once enabled, `tgmux start/stop/restart` go through `systemctl --user`. To keep it running after you log out of a server, run `sudo loginctl enable-linger $USER` once.
+- **cron**: runs `scripts/run.sh` every 5 minutes and starts the daemon if it is not running. After `tgmux stop`, cron leaves it stopped until you run `tgmux start`.
+- **`~/.tgmux/env`**: both read this file (`KEY=VALUE`, one per line, mode 600). `tgmux service install` adds the current `PATH` (so the service finds node, claude and other CLIs) and proxy variables (`TGMUX_PROXY`, `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `NO_PROXY`) when they are set and not already in the file. Existing lines are never changed; edit the file when your `PATH` or proxy changes, then `tgmux restart`.
+- With a non-default `TGMUX_HOME`, the unit name carries a hash, so several instances can run side by side.
+
+## Doctor
+
+`tgmux doctor` checks the Node version, tmux, each agent's executable and `--version`, whether a token exists (it is not printed), whether Telegram is reachable through the proxy, the socket path length, file permissions in `~/.tgmux`, the systemd / cron state, privacy mode of each bot, the `/g` workspace, and the sandbox tools. Each failure comes with a fix. `--offline` skips network checks.
+
+## Update
+
+```bash
+tgmux update            # alias: tgmux upgrade
+tgmux update --check    # only check whether the checkout is behind
+tgmux update --dry-run  # print the steps
+```
+
+For a git checkout (the installer's `~/.tgmux/app`), `tgmux update`:
+
+1. waits for running turns to finish (up to 60 s, like `tgmux restart`; `--force` skips this),
+2. runs `git pull --ff-only`, `npm ci` and `npm run build`, then prunes optional packages unless they were installed,
+3. restarts the daemon if it was running (waiting again for turns that started during the build).
+
+If a step fails, the daemon keeps running the old version. Running the installer again does the same (without the initial wait).
+
+## Restarts do not interrupt turns
+
+- Sessions survive a daemon restart: headless (stream-json) sessions continue with `--resume`, tmux sessions re-attach to the tmux session that is still running.
+- In the default `send` reply mode nothing depends on transcripts; see [Reply modes → Restarts](reply-modes.md#restarts). The points below describe `observe` mode.
+- On SIGTERM the daemon flushes pending edits and stores the turn in progress (reply message or draft id, start time, position in Claude's transcript) in `state.json`.
+- After a restart, Claude tmux sessions reattach to the same reply message (or draft) and re-read the transcript from the start of the turn (nothing missed, nothing duplicated); elapsed time counts from the original start. If Claude finished while the daemon was down and the Stop hook could not be delivered, the turn is closed from the transcript's end-of-turn records (`stop_hook_summary` / `turn_duration`) or from screen idleness.
+- Codex (tmux) and the other tmux TUIs keep the open turn too, bound to the same reply: Codex replays the turn's items from `thread/resume` (and keeps following it if it still runs, or ends it as recorded); agy / OpenCode re-read their transcript / database from the turn's start; screen-scraped TUIs only pick up lines that appear after the reattach. A turn whose pane is gone is marked "interrupted". Terminal-less agents exit with the daemon, so their reply is marked interrupted on shutdown.
+- Codex, first turn of a new conversation: Codex saves nothing resumable until that turn completes, so `thread/resume` fails after a restart. If the app-server in tmux still has the thread loaded, tgmux rejoins it (a metadata-only resume, or it polls `thread/read` until the turn ends and then subscribes); if the app-server is gone too, a new conversation starts and the open reply ends with an error that says so; use `/retry`. This applies in both reply modes.
+- `tgmux stop` / `tgmux restart` / `tgmux update` warn and wait (up to 60 seconds) while a turn runs; `--force` does not wait. Check `busy` first with `tgmux status --json`.
+
+## Files
+
+| Path | Content |
+|---|---|
+| `~/.tgmux/config.json` | Settings ([Configuration](configuration.md)) |
+| `~/.tgmux/secrets.json`, `secrets.key` | Encrypted secrets and their key ([Security](security.md)) |
+| `~/.tgmux/env` | Environment for the boot service |
+| `~/.tgmux/state.json` | Sessions and per-chat settings |
+| `~/.tgmux/logs/tgmux.log` | Daemon log (rotated at 10 MB) |
+| `~/.tgmux/history/`, `usage/`, `audit/` | Message history, usage ledger, audit log |
+| `~/.tgmux/app` | Code installed by `install.sh` |
+
+All files are mode 600 and directories 700. Full list: [SECURITY.md](../../SECURITY.md).
+
+## Uninstall
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TITOCHAN2023/tgmux/main/install.sh | bash -s -- --uninstall
+```
+
+This stops the daemon, removes the boot service, the `~/.local/bin/tgmux` link and `~/.tgmux/app`. Settings, secrets and history stay in `~/.tgmux`; delete that directory too to remove everything. For a manual install: `tgmux stop && tgmux service uninstall`, then delete the checkout and the link.

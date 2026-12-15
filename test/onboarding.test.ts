@@ -139,3 +139,41 @@ test('i18n: doctor, setup and config validation speak English under en', async (
   assert.deepEqual(U.parseSetupArgs(['-y', '--locale', 'auto']).locale, 'auto');
   assert.throws(() => U.parseSetupArgs(['--locale', 'fr']));
 });
+
+test('env file: adds PATH and proxy once, keeps existing lines, mode 600, sh/systemd-safe quoting', () => {
+  const file = path.join(home, 'env-test');
+  fs.writeFileSync(file, 'HTTPS_PROXY=http://kept:1\n', { mode: 0o644 });
+  const added = S.ensureEnvFile({ PATH: `/usr/bin:/definitely/missing:${home}`, HTTPS_PROXY: 'http://new:2', TGMUX_PROXY: 'socks5://a b' }, file);
+  assert.deepEqual(added, ['PATH', 'TGMUX_PROXY']);
+  const text = fs.readFileSync(file, 'utf8');
+  assert.match(text, /^HTTPS_PROXY=http:\/\/kept:1$/m);
+  assert.match(text, new RegExp(`^PATH=/usr/bin:${home}$`, 'm'));
+  assert.match(text, /^TGMUX_PROXY='socks5:\/\/a b'$/m);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(S.ensureEnvFile({ PATH: '/bin', HTTPS_PROXY: 'x' }, file), []); // idempotent
+  assert.equal(S.envLine('X', "it's"), undefined);
+});
+
+test('setup: --service installs the service, the pairing code comes last and names the bot', async () => {
+  fs.rmSync(paths.config, { force: true });
+  const calls: string[] = [];
+  const out: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => void out.push(a.join(' '));
+  try {
+    const deps = { checkToken: async () => ({ ok: true as const, id: 1, username: 'fake_bot' }), startDaemon: async () => (calls.push('start'), 0), serviceInstall: () => (calls.push('service'), 0) };
+    assert.equal(await U.runSetup(['-y', '--token', FAKE, '--service', '--start'], deps), 0);
+  } finally {
+    console.log = log;
+  }
+  assert.deepEqual(calls, ['service', 'start']);
+  assert.match(out.at(-1)!, /@fake_bot \(https:\/\/t\.me\/fake_bot\).*\/pair [A-Z0-9]{4}-[A-Z0-9]{4}$/);
+});
+
+test('update plan: git checkout pulls, reinstalls and builds; keeps optional deps that are present', async () => {
+  const { updatePlan } = await import('../src/update.ts');
+  const plan = updatePlan('/r', (p) => p === '/r/.git');
+  assert.deepEqual(plan.map((c) => c.slice(0, 4).join(' ')), ['git -C /r pull', 'npm --prefix /r ci', 'npm --prefix /r run', 'npm --prefix /r prune']);
+  assert.equal(updatePlan('/r', (p) => p === '/r/.git' || p === '/r/node_modules/@napi-rs/canvas').length, 3);
+  assert.deepEqual(updatePlan('/g', () => false), [['npm', 'install', '-g', 'github:TITOCHAN2023/tgmux']]);
+});

@@ -234,7 +234,7 @@ export const zhTW = {
 /context-sharing on|off 這個群組的近況共享（被叫到時補看錯過的訊息）
 /schedule claim &lt;id&gt; 認領定時任務，之後以你的身分執行
 回覆（引用）一則訊息再叫我，我會看到被引用的內容和附件
-/g [名稱] 一個需求一個專屬空間（新話題或真群組；--start 直接開工、--agents、--dir、--branch）
+/g [名稱] 一個需求一個專屬空間（預設用 Telegram 選擇器建一個新群組；--topic 改開話題；--start 直接開工、--agents、--dir、--branch）
 /t [標題]、/tw [標題] 在這個 Forum 群組開新話題（/tw 先建 git worktree）
 /reply-mode chat|topic|group 私聊裡每則新訊息怎麼開會話
 /lang en|zh-TW|auto 這個聊天的介面語言
@@ -685,7 +685,7 @@ The status bar above a reply shows state, agent, elapsed time and the current to
 /context-sharing on|off share recent group context (catch up on missed messages when called)
 /schedule claim &lt;id&gt; claim a scheduled task so it runs as you
 Reply to (quote) a message when calling me and I see the quoted content and attachments
-/g [name] a dedicated space per task (new topic or real group; --start begins right away, --agents, --dir, --branch)
+/g [name] a dedicated space per task (by default a new group you create with Telegram's picker; --topic for a forum topic; --start begins right away, --agents, --dir, --branch)
 /t [title], /tw [title] open a new topic in this forum group (/tw creates a git worktree first)
 /reply-mode chat|topic|group how each new private message opens a session
 /lang en|zh-TW|auto this chat's interface language

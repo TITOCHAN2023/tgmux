@@ -332,6 +332,11 @@ export function printDaemonStatus(): boolean {
   return !!pid;
 }
 
+/** A systemd unit or crontab entry exists for this TGMUX_HOME. */
+export function serviceInstalled(): boolean {
+  return fs.existsSync(unitPath()) || cronInstalled();
+}
+
 export function keepAliveDescription(): string {
   if (fs.existsSync(unitPath())) {
     const sd = systemdUserAvailable();
@@ -379,12 +384,57 @@ export interface InstallOpts {
 }
 
 /** Drop PATH entries that do not exist (e.g. per-shell temp dirs) before baking PATH into a unit. */
-function existingPathDirs(p: string): string {
+export function existingPathDirs(p: string): string {
   return [...new Set(p.split(path.delimiter).filter((d) => d && fs.existsSync(d)))].join(path.delimiter) || '/usr/bin:/bin';
+}
+
+/** Variables copied into $TGMUX_HOME/env so the service sees what this shell sees. */
+export const ENV_FILE_KEYS = ['PATH', 'TGMUX_PROXY', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'NO_PROXY', 'no_proxy'];
+
+/** `KEY=value` for both systemd's EnvironmentFile and `sh` (run.sh sources it); undefined if it cannot be quoted safely. */
+export function envLine(key: string, value: string): string | undefined {
+  if (/[\n\r]/.test(value)) return undefined;
+  if (/^[A-Za-z0-9_\/:.,@%+=~-]*$/.test(value)) return `${key}=${value}`;
+  return value.includes("'") ? undefined : `${key}='${value}'`;
+}
+
+/**
+ * Write $TGMUX_HOME/env (0600) with the current PATH (so the service finds node, claude, …) and
+ * proxy variables. Only keys that are missing are added; existing lines are never changed.
+ * Returns the keys that were added.
+ */
+export function ensureEnvFile(env: NodeJS.ProcessEnv = process.env, file = path.join(paths.home, 'env')): string[] {
+  let text = '';
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {}
+  const have = new Set(text.split('\n').map((l) => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/.exec(l)?.[1]).filter(Boolean));
+  const add: string[] = [];
+  const keys: string[] = [];
+  for (const k of ENV_FILE_KEYS) {
+    const v = env[k];
+    if (have.has(k) || !v) continue;
+    const line = envLine(k, k === 'PATH' ? existingPathDirs(v) : v);
+    if (!line) continue;
+    add.push(line);
+    keys.push(k);
+  }
+  if (!add.length) {
+    if (text) fs.chmodSync(file, 0o600);
+    return [];
+  }
+  const head = text ? (text.endsWith('\n') ? text : text + '\n') : '# tgmux service environment (KEY=VALUE per line), read by systemd and scripts/run.sh\n';
+  fs.writeFileSync(file, head + add.join('\n') + '\n', { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  return keys;
 }
 
 export function serviceInstall(o: InstallOpts = {}): number {
   ensureHome();
+  if (!o.dryRun) {
+    const added = ensureEnvFile();
+    if (added.length) console.log(t('cli.service.envWritten', { file: path.join(paths.home, 'env'), keys: added.join(', ') }));
+  }
   const mode = o.mode && o.mode !== 'auto' ? o.mode : systemdUserAvailable() ? 'systemd' : 'cron';
   const sock = process.env.TGMUX_SOCK;
   if (mode === 'systemd') {

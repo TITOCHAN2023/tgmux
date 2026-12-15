@@ -13,7 +13,7 @@ import { ensureHome, expandHome, loadConfig, loadToken, paths, secrets, storeBot
 import { privacyHint } from './introduce.js';
 import { formatCode, mintPairingCode, PAIR_TTL_MS } from './pairing.js';
 import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, type TokenCheck } from './probe.js';
-import { daemonPid, startDaemon } from './service.js';
+import { daemonPid, serviceInstall, serviceInstalled, startDaemon } from './service.js';
 import { groupSetupStep, parseWorkspaceId } from './group/setup.js';
 import { getDefaultLocale, parseLocaleSetting, setDefaultLocale, t, type LocaleSetting } from './i18n/index.js';
 import { defaultLocaleFor } from './i18n/resolve.js';
@@ -38,6 +38,8 @@ export interface SetupFlags {
   skipVerify: boolean;
   pair: boolean;
   start: boolean;
+  /** Install the boot service (`tgmux service install`): true / false; undefined = ask (interactive) or skip (-y). */
+  service?: boolean;
   help: boolean;
   /** `--add-bot [name]`: register another bot (token under secret bot-token-<name>, appended to `bots`). */
   addBot?: string | true;
@@ -98,6 +100,12 @@ export function parseSetupArgs(argv: string[]): SetupFlags {
         break;
       case '--start':
         f.start = true;
+        break;
+      case '--service':
+        f.service = true;
+        break;
+      case '--no-service':
+        f.service = false;
         break;
       case '--add-bot': {
         const next = argv[i + 1];
@@ -301,9 +309,12 @@ async function chooseLocale(p: Prompter, f: SetupFlags): Promise<LocaleSetting> 
 export interface SetupDeps {
   checkToken: (token: string) => Promise<TokenCheck>;
   startDaemon: () => Promise<number>;
+  /** `tgmux service install` (also writes $TGMUX_HOME/env). Optional so older callers keep working. */
+  serviceInstall?: () => number;
+  serviceInstalled?: () => boolean;
 }
 
-const DEFAULT_DEPS: SetupDeps = { checkToken: (t) => checkBotToken(t, 15), startDaemon };
+const DEFAULT_DEPS: SetupDeps = { checkToken: (t) => checkBotToken(t, 15), startDaemon, serviceInstall: () => serviceInstall(), serviceInstalled };
 
 export async function runSetup(argv: string[], deps: SetupDeps = DEFAULT_DEPS): Promise<number> {
   const f = parseSetupArgs(argv);
@@ -465,6 +476,7 @@ async function addBotInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps, pr
 async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Promise<number> {
   // 1. token
   let token: string | undefined;
+  let username: string | undefined;
   if (f.tokenStdin) token = fs.readFileSync(0, 'utf8').trim();
   else if (f.token) {
     token = f.token.trim();
@@ -484,6 +496,7 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
       const r = await deps.checkToken(token);
       console.log(describeCheck(r));
       if (!r.ok) return 1;
+      username = r.username;
     }
     storeBotToken(token);
     console.log(t('cli.setup.tokenSaved'));
@@ -528,15 +541,25 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
   writeConfigPatch(patch);
   console.log(t('cli.setup.configWritten', { file: paths.config }));
 
-  // 3. pairing
-  if (f.pair && !cfg.allowedUsers.length && !f.allowedUsers?.length) printPairing();
-  if (f.start) return deps.startDaemon();
+  // 3. service, start, then the pairing code last (it is what the user acts on next)
+  const pair = f.pair && !cfg.allowedUsers.length && !f.allowedUsers?.length;
+  if (f.service && deps.serviceInstall && deps.serviceInstall() !== 0) return 1;
+  if (f.start) {
+    const code = await deps.startDaemon();
+    if (code !== 0) {
+      if (pair) console.log(t('cli.setup.pairLater'));
+      return code;
+    }
+  }
+  if (pair) printPairing(username);
   return 0;
 }
 
-function printPairing(): void {
+/** The pairing code, ending with one line that says exactly what to send to which bot. */
+function printPairing(username?: string): void {
   const { code, expiresAt } = mintPairingCode();
-  console.log(t('cli.setup.pairing', { code: formatCode(code), minutes: Math.round(PAIR_TTL_MS / 60_000), until: new Date(expiresAt).toLocaleTimeString() }));
+  const bot = username ? `@${username} (https://t.me/${username})` : t('cli.setup.yourBot');
+  console.log(t('cli.setup.pairing', { code: formatCode(code), minutes: Math.round(PAIR_TTL_MS / 60_000), until: new Date(expiresAt).toLocaleTimeString(), bot }));
 }
 
 async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Promise<number> {
@@ -550,10 +573,15 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
 
     // 1. token
     let haveToken = false;
+    let username: string | undefined;
     const old = existingToken();
     if (old && (f.keepToken || (await p.confirm(t('cli.setup.keepToken'), true)))) {
       haveToken = true;
-      if (!f.skipVerify) console.log(describeCheck(await deps.checkToken(old)));
+      if (!f.skipVerify) {
+        const r = await deps.checkToken(old);
+        console.log(describeCheck(r));
+        if (r.ok) username = r.username;
+      }
     }
     for (let attempt = 0; !haveToken; attempt++) {
       if (attempt >= 5) {
@@ -571,6 +599,7 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
         console.log(describeCheck(r));
         if (!r.ok && r.kind === 'unauthorized') continue;
         if (!r.ok && !(await p.confirm(t('cli.setup.saveUnverified'), false))) continue;
+        if (r.ok) username = r.username;
       }
       storeBotToken(token);
       console.log(t('cli.setup.tokenSaved600'));
@@ -619,7 +648,7 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
 
     // 5. pairing
     const hasUsers = cfg.allowedUsers.length > 0 || !!f.allowedUsers?.length;
-    if (f.pair && (!hasUsers || (await p.confirm(t('cli.setup.askPairing'), false)))) printPairing();
+    const pair = f.pair && (!hasUsers || (await p.confirm(t('cli.setup.askPairing'), false)));
 
     // 5b. /g workspace (src/group/)
     const groupPatch = f.workspaceChat ? { group: { ...(cfg.group ?? {}), workspaceChatId: f.workspaceChat } } : await groupSetupStep(p, cfg);
@@ -633,17 +662,27 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
       await addBotInteractive({ ...f, addBot: true }, loadConfig(), deps, p);
     }
 
-    // 7. start
+    // 7. boot service (also writes $TGMUX_HOME/env with PATH and the proxy)
+    const installed = deps.serviceInstalled?.() ?? false;
+    if (deps.serviceInstall && !installed && f.service !== false) {
+      if (f.service || (await p.confirm(`\n${t('cli.setup.askService')}`, true))) deps.serviceInstall();
+    }
+
+    // 8. start, then the pairing code last
     if (daemonPid()) {
       console.log(`\n${t('cli.setup.daemonRunning')}`);
     } else if (f.start || (await p.confirm(`\n${t('cli.setup.askStart')}`, true))) {
       p.close();
       const code = await deps.startDaemon();
-      if (code === 0) console.log(`\n${t('cli.setup.afterStart')}`);
-      return code;
+      if (code !== 0) {
+        if (pair) console.log(t('cli.setup.pairLater'));
+        return code;
+      }
+      console.log(`\n${t('cli.setup.afterStart')}`);
     } else {
       console.log(`\n${t('cli.setup.laterStart')}`);
     }
+    if (pair) printPairing(username);
     return 0;
   } catch (e: any) {
     console.error(`\n${e?.message || e}`);
