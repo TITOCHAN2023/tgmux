@@ -100,10 +100,12 @@ test('a permission dialog in the TUI (bullet blinking) reaches the chat as butto
   await e.idle();
   const after = e.lastId();
   e.say('perm cleanup');
-  const ask = await e.waitMsg(/等待確認[\s\S]*Do you want to proceed/, { after, timeout: 30000 });
+  // The dialog's own heading is the title (not the notification text); the result names the option.
+  const ask = await e.waitMsg(/在等你確認：Bash command<\/b>[\s\S]*Do you want to proceed/, { after, timeout: 30000 });
   assert.ok(ask.buttons.flat().some((b) => /^1\. Yes/.test(b.text)), JSON.stringify(ask.buttons));
   await e.press(ask, /^1\. Yes/);
   await e.waitMsg(/🟢 完成[\s\S]*allowed cleanup/, { after, timeout: 30000 });
+  assert.match(e.visible().find((m) => m.id === ask.id)!.text, /✅ 已選 Yes/);
 });
 
 test('/stop interrupts a running turn; card says interrupted', async () => {
@@ -161,8 +163,12 @@ test('/fork → new topic with a native fork; /forklist lists it', async () => {
 
 test('/sessions, /close, /resume (button and id), /new, /cd, /agent', async () => {
   await e.idle();
-  const cl = await e.cmd('/close', /已關閉會話 <code>([0-9a-f]{8})/);
-  const id = /<code>([0-9a-f]{8})/.exec(cl.text)![1];
+  // botmux session-closed card: title, ▶️ resume, the CLI's own resume command, the directory.
+  const cl = await e.cmd('/close', /🛑 <b>會話已關閉<\/b>/);
+  const id = /<code>([0-9a-f]{8})<\/code>/.exec(cl.text)![1];
+  assert.match(cl.text, /<pre>claude --resume [0-9a-f-]{36}<\/pre>/);
+  assert.match(cl.text, /📁 工作目錄：<code>/);
+  assert.deepEqual(cl.buttons.flat().map((b) => b.text), ['▶️ 恢復會話']);
   const list = await e.cmd('/sessions', /最近關閉/);
   const btn = list.buttons.flat().find((b) => b.text.includes(id));
   assert.ok(btn, 'a resume button for the closed session');
@@ -174,9 +180,14 @@ test('/sessions, /close, /resume (button and id), /new, /cd, /agent', async () =
     const st = await e.cmd('/status', new RegExp(id));
     assert.ok(st);
   });
-  await e.cmd('/close', /已關閉會話/);
+  await e.cmd('/close', /會話已關閉/);
   const res = await e.cmd(`/resume ${id}`, /已恢復會話/);
   assert.match(res.text, /接續上下文/);
+  // ▶️ on the close card resumes too.
+  const card = await e.cmd('/close', /會話已關閉/);
+  const before = e.lastId();
+  await e.press(card, '▶️ 恢復會話');
+  await e.waitMsg(new RegExp(`已恢復會話 <code>${id}`), { after: before });
 
   const n = await e.cmd('/new', /已開新會話 <code>([0-9a-f]{8})/);
   assert.ok(!n.text.includes(id));

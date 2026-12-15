@@ -20,7 +20,12 @@
 #                        "TRANSCRIPT_NARRATION <text>", model + usage) like Claude Code does, stays
 #                        busy ~4 s, then final "<text>" (the CoT side channel test)
 #   perm <text>          a permission dialog (bullet blinking like Claude's) until 1 / 2 is
-#                        pressed; then final "allowed <text>" or "denied <text>"
+#                        pressed; then final "allowed <text>" or "denied <text>"; Esc stops
+#                        the turn without a reply (as Claude does)
+#   md                   final reply with a table, a rule, a task list and <details>
+#   long                 final reply of about six Telegram pages
+#   album                final reply with two PNGs and a text file
+#   nothing              no reply: the screen ends with tgmux's nothing-to-send sentinel
 #   anything else        final reply "ok: <text>"
 # FAKE_TGMUX (the tgmux command) and FAKE_LOG (argv / message log) come from the environment
 # file next to this script.
@@ -88,7 +93,8 @@ permission() {
     if IFS= read -rsn1 -t 1 k; then # about once per tgmux screen poll, like Claude's blink
       case "$k" in
         1 | $'\r' | $'\n') return 0 ;;
-        2 | $'\e') return 1 ;;
+        2) return 1 ;;
+        $'\e') return 2 ;; # like Claude: Esc rejects and stops the turn, nothing is sent
       esac
     fi
   done
@@ -105,7 +111,7 @@ handle() {
   # The command is the first line that starts with a known verb (workflow / schedule / trigger
   # notes come around it); else the last non-empty line.
   local line
-  line="$(printf '%s\n' "$body" | grep -m1 -E '^(echo|progress|aux|buttons|file|image|dm|mention|slow|silent|handoff|sh|perm|think)( |$)')"
+  line="$(printf '%s\n' "$body" | grep -m1 -E '^(echo|progress|aux|buttons|file|image|dm|mention|slow|silent|handoff|sh|perm|think|md|long|album|nothing)( |$)')"
   [ -z "$line" ] && line="$(printf '%s' "$body" | sed -e '/^[[:space:]]*$/d' | tail -n 1)"
   body="$line"
   printf 'msg %s\n' "$body" >>"$LOG"
@@ -151,7 +157,25 @@ handle() {
       sleep 2.5
       send --response-kind final --no-mention "$rest"; last="$rest" ;;
     perm)
-      if permission; then send --response-kind final --no-mention "allowed $rest"; last="allowed $rest"; else send --response-kind final --no-mention "denied $rest"; last="denied $rest"; fi ;;
+      permission
+      case $? in
+        0) send --response-kind final --no-mention "allowed $rest"; last="allowed $rest" ;;
+        1) send --response-kind final --no-mention "denied $rest"; last="denied $rest" ;;
+        *) last='Interrupted by user'; printf 'interrupted\n' >>"$LOG" ;;
+      esac ;;
+    md)
+      send --response-kind final --no-mention $'| name | 數量 |\n|---|--:|\n| apple | 3 |\n| 香蕉 | 12 |\n\n---\n\n- [x] done\n- [ ] todo\n\n<details><summary>Logs</summary>\nline one\n</details>'
+      last='md' ;;
+    long)
+      local txt='' i
+      for i in $(seq 1 1600); do txt+="word$i "; done
+      send --response-kind final --no-mention "$txt"; last='long' ;;
+    album)
+      printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' | base64 -d >"$PWD/a1.png"
+      cp "$PWD/a1.png" "$PWD/a2.png"
+      printf 'notes\n' >"$PWD/notes.txt"
+      send --response-kind final --no-mention --images "$PWD/a1.png,$PWD/a2.png" --files "$PWD/notes.txt" "two charts"; last='album' ;;
+    nothing) last='TGMUX_NOTHING_TO_SEND' ;;
     /*) last="slash $body" ;;
     *) send --response-kind final --no-mention "ok: $body"; last="ok: $body" ;;
   esac

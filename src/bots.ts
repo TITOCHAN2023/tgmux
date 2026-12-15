@@ -3,7 +3,7 @@ import type { BotConfig, Config } from './config.js';
 import { expandHome, loadToken, secrets } from './config.js';
 import { escapeHtml, mdToHtml } from './render.js';
 import { botOf, type SessionRec, type Target } from './store.js';
-import type { DraftOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
+import type { DraftOpts, FileOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
 import { t } from './i18n/index.js';
 
 /**
@@ -84,8 +84,12 @@ export class BotRouter implements Transport {
   edit(t: Target, id: number, html: string, opts?: SendOpts) {
     return this.of(t).edit(t, id, html, opts);
   }
-  sendFile(t: Target, file: string, caption?: string) {
-    return this.of(t).sendFile(t, file, caption);
+  sendFile(t: Target, file: string, caption?: string, opts?: FileOpts) {
+    return this.of(t).sendFile(t, file, caption, opts);
+  }
+  sendMediaGroup(t: Target, files: string[], opts?: FileOpts & { caption?: string }): Promise<void> {
+    const tx = this.of(t);
+    return tx.sendMediaGroup ? tx.sendMediaGroup(t, files, opts) : Promise.reject(new Error('albums are not supported here'));
   }
   typing(t: Target) {
     return this.of(t).typing(t);
@@ -332,9 +336,13 @@ export class LabeledTransport implements Transport {
   edit(t: Target, id: number, html: string, opts?: SendOpts) {
     return this.inner.edit(t, id, html, opts);
   }
-  sendFile(t: Target, file: string, caption?: string) {
+  sendFile(t: Target, file: string, caption?: string, opts?: FileOpts) {
     this.tag();
-    return this.inner.sendFile(t, file, caption);
+    return this.inner.sendFile(t, file, caption, opts);
+  }
+  sendMediaGroup(t: Target, files: string[], opts?: FileOpts & { caption?: string }): Promise<void> {
+    this.tag();
+    return this.inner.sendMediaGroup ? this.inner.sendMediaGroup(t, files, opts) : Promise.reject(new Error('albums are not supported here'));
   }
   typing(t: Target) {
     return this.inner.typing(t);

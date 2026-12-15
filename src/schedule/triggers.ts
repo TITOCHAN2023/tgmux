@@ -2,7 +2,7 @@ import { t } from '../i18n/index.js';
 import { withTargetLocale } from '../i18n/resolve.js';
 import { log, warn } from '../log.js';
 import type { Target } from '../store.js';
-import type { DraftOpts, PhotoOpts, SendOpts, Transport } from '../transport.js';
+import type { DraftOpts, FileOpts, PhotoOpts, SendOpts, Transport } from '../transport.js';
 import type { ReplyRef } from '../history/types.js';
 import { DEFAULT_TRIGGER_DEBOUNCE_MS, DEFAULT_TRIGGER_PER_HOUR, type Schedule, type Scheduler } from './scheduler.js';
 
@@ -292,8 +292,11 @@ export class ObservingTransport implements Transport {
     await this.inner.edit(t, id, html, opts);
     this.later(t, id, opts?.plain ?? htmlText(html));
   }
-  sendFile(t: Target, file: string, caption?: string) {
-    return this.inner.sendFile(t, file, caption);
+  sendFile(t: Target, file: string, caption?: string, opts?: FileOpts) {
+    return this.inner.sendFile(t, file, caption, opts);
+  }
+  sendMediaGroup(t: Target, files: string[], opts?: FileOpts & { caption?: string }): Promise<void> {
+    return this.inner.sendMediaGroup ? this.inner.sendMediaGroup(t, files, opts) : Promise.reject(new Error('albums are not supported here'));
   }
   typing(t: Target) {
     return this.inner.typing(t);

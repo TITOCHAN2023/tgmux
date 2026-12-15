@@ -229,6 +229,11 @@ export class FakeTelegram {
         return this.store(bot, body, 'photo', String(body.caption ?? ''), { caption: body.caption });
       case 'sendDocument':
         return this.store(bot, body, 'document', String(body.caption ?? ''), { caption: body.caption, fileName: body.__file_document });
+      case 'sendMediaGroup': {
+        // One stored photo per item (caption on the first), each replying where the album replies.
+        const media = typeof body.media === 'string' ? JSON.parse(body.media) : body.media;
+        return (media as any[]).map((it) => this.store(bot, body, 'photo', String(it.caption ?? ''), { caption: it.caption }));
+      }
       case 'sendVoice':
       case 'sendAudio':
         return this.store(bot, body, 'voice', String(body.caption ?? ''));

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Target } from '../store.js';
-import type { DraftOpts, PhotoOpts, SendOpts, Transport } from '../transport.js';
+import type { DraftOpts, FileOpts, PhotoOpts, SendOpts, Transport } from '../transport.js';
 import type { HistoryEvent, ReplyRef } from './types.js';
 
 export interface RecorderOpts {
@@ -96,9 +96,15 @@ export class RecordingTransport implements Transport {
     this.pendingEdits.set(key, { timer, ev });
   }
 
-  async sendFile(t: Target, file: string, caption?: string): Promise<void> {
-    await this.inner.sendFile(t, file, caption);
-    this.o.record(this.event(t, `${this.o.bot}:${t.chatId}:f-${crypto.randomUUID()}`, caption ?? '', undefined, [file]));
+  async sendFile(t: Target, file: string, caption?: string, opts?: FileOpts): Promise<void> {
+    await this.inner.sendFile(t, file, caption, opts);
+    this.o.record(this.event(t, `${this.o.bot}:${t.chatId}:f-${crypto.randomUUID()}`, caption ? (opts?.html ? htmlToText(caption) : caption) : '', undefined, [file]));
+  }
+
+  async sendMediaGroup(t: Target, files: string[], opts?: FileOpts & { caption?: string }): Promise<void> {
+    if (!this.inner.sendMediaGroup) throw new Error('albums are not supported here');
+    await this.inner.sendMediaGroup(t, files, opts);
+    this.o.record(this.event(t, `${this.o.bot}:${t.chatId}:f-${crypto.randomUUID()}`, opts?.caption ? htmlToText(opts.caption) : '', undefined, files));
   }
 
   typing(t: Target): Promise<void> {
