@@ -566,14 +566,16 @@ tgmux schedule update <id> --no-on-message
 
 A Telegram bot cannot create groups by itself (Bot API 10.5 has no method for creating groups), so `/g` has three backends, used the same way (`group.backend`, or `/g --space topic|group|real` per call):
 
-| | Topic (`topic`, default) | Group you create (`request_chat`) | Real group (`mtproto`, optional) |
+| | Topic (`topic`) | Group you create (`request_chat`, default) | Real group (`mtproto`, optional) |
 |---|---|---|---|
 | What gets created | A new topic in a Forum supergroup | A group you create (or pick) in Telegram's own chat picker | A new supergroup |
 | Requires | A topic-enabled "workspace" group where the bot is an admin who can manage topics | Nothing: the bot sends you a button in your private chat | `tgmux group login`: creates the group with **your own Telegram account** |
 | Other bots (`--agents`) | Bots already in the workspace | One-tap "add to group" links in the receipt (bots cannot add bots) | Automatically added to the new group and made admins |
 | Receipt | The topic's t.me link | A group invite link | A group invite link |
 
-**Group you create (`request_chat`)**: `/g --space group <name>` (or `"group": { "backend": "request_chat" }`) sends a reply-keyboard button (Bot API `KeyboardButtonRequestChat`) to your private chat with the bot; Telegram only shows that button in private chats, so a `/g` sent in a group points you there. Tap it and choose "Create a new group" (or one of your own groups): Telegram adds the bot with the requested admin rights and tells tgmux which chat it was (`chat_shared`). From then on the whole group is one session, like a real group. A name given to `/g` renames the group; otherwise the name you typed in Telegram is kept. `✖️ Cancel` drops the request; a request is valid for a day.
+**Group you create (`request_chat`, default)**: `/g <name>` sends a reply-keyboard button (Bot API `KeyboardButtonRequestChat`) to your private chat with the bot; Telegram only shows that button in private chats, so a `/g` sent in a group points you there. Tap it and choose "Create a new group" (or one of your own groups): Telegram adds the bot with the requested admin rights and tells tgmux which chat it was (`chat_shared`). From then on the whole group is one session, like a real group. A name given to `/g` renames the group; otherwise the name you typed in Telegram is kept. `✖️ Cancel` drops the request; a request is valid for a day.
+
+Prefer forum topics? Use `/g --topic <name>` (or `--space topic`) for one call, or set `"group": { "backend": "topic" }` to make topics the default again.
 
 ### Topic mode: setting up the workspace
 

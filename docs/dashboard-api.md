@@ -211,7 +211,7 @@ Registered by `src/group/dashboard.ts`. Admin. Runs the same code as `/g` sent i
 the Telegram user behind the request (Mini App user; token login: the bot's first admin), so
 receipts, request_chat keyboards and private topics land there.
 
-- `GET ''` → `{ bots: [{ name, username?, online }], backend: 'topic'|'request_chat'|'mtproto' (default), loggedIn, workspaceChatId?, backends[], colors[], profiles[] }`
+- `GET ''` → `{ bots: [{ name, username?, online }], backend: 'topic'|'request_chat'|'mtproto' (the bot's /g default; request_chat unless configured), loggedIn, workspaceChatId?, backends[], colors[], profiles[] }`
 - `POST ''` `{ bot?, name?, task?, start?, agents?: string[], dir?, branch?, backend?, tag?, avatar?, card?, roleProfile? }` → `{ receipt (Telegram HTML), pending (request_chat: waiting for the user to pick the group), userId }`; errors `400 { error }`
 
 ### Hub `/api/hub`

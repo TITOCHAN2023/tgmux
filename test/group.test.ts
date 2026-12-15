@@ -262,7 +262,7 @@ function harness(opts: { cfg?: any; specs?: any[]; userClient?: any; canPost?: (
   const specs = opts.specs ?? [{ name: 'main', tokenSecret: 'bot-token', primary: true }];
   const store = new Store(path.join(dir, 'state.json'));
   const groups = new GroupStore(path.join(dir, 'groups.json'));
-  const cfg = { allowedUsers: [7], admins: [7], defaultCwd: dir, defaultAgent: 'claude', agents: { ...BUILTIN_AGENTS }, ...(opts.cfg ?? {}) };
+  const cfg = { allowedUsers: [7], admins: [7], defaultCwd: dir, defaultAgent: 'claude', agents: { ...BUILTIN_AGENTS }, ...(opts.cfg ?? {}), group: { backend: 'topic', ...(opts.cfg?.group ?? {}) } };
   let titler = async (t: string) => (titles.push(t), `AI:${t.slice(0, 4)}`);
   const clock = { now: Date.UTC(2026, 0, 1) };
   const svc = new GroupService({
@@ -599,4 +599,13 @@ test('/g real group: --role-profile / --card / --avatar name via extras; /dismis
   assert.deepEqual(deleted, [{ id: '5550002', accessHash: '9' }]);
   assert.equal(h.groups.get('main/-1005550002:0'), undefined);
   assert.match(h.sent.at(-1)!.html, /正在用建群的帳號刪除群組/);
+});
+
+test('/g defaults to the request_chat (real group) backend; topic stays opt-in', () => {
+  const h = harness({ cfg: { group: { backend: undefined } } });
+  assert.equal(h.svc.formInfo().backend, 'request_chat');
+  const t = harness({ cfg: { group: { backend: 'topic' } } });
+  assert.equal(t.svc.formInfo().backend, 'topic');
+  const a = harness({ cfg: { group: { backend: 'auto' } } });
+  assert.equal(a.svc.formInfo().backend, 'request_chat');
 });

@@ -431,8 +431,8 @@ export class GroupService {
   }
 
   private backendFor(bot: string, explicit?: GroupBackendKind): GroupBackendKind {
-    const want = explicit ?? this.defaults(bot).backend ?? this.d.cfg.group?.backend ?? 'topic';
-    if (want === 'auto') return this.d.userClient?.() ? 'mtproto' : 'topic';
+    const want = explicit ?? this.defaults(bot).backend ?? this.d.cfg.group?.backend ?? 'request_chat';
+    if (want === 'auto') return this.d.userClient?.() ? 'mtproto' : 'request_chat';
     return want;
   }
 
@@ -639,7 +639,7 @@ export class GroupService {
     const first = this.d.specs[0]?.name;
     return {
       bots: this.d.specs.map((sp) => ({ name: sp.name, username: this.d.bot(sp.name)?.username, online: !!this.d.bot(sp.name)?.api })),
-      backend: first ? this.backendFor(first) : 'topic',
+      backend: first ? this.backendFor(first) : 'request_chat',
       loggedIn: !!this.d.userClient?.(),
       ...(this.d.cfg.group?.workspaceChatId ? { workspaceChatId: this.d.cfg.group.workspaceChatId } : {}),
     };

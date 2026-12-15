@@ -496,6 +496,8 @@ export class E2E {
       screenshot: { defaultMode: 'hidden' },
       ...(o.extraBots ? { bots: [{ name: 'main' }, ...Object.keys(o.extraBots).map((name) => ({ name }))] } : {}),
       ...o.config,
+      // Most suites exercise the forum-topic /g backend; the shipped default is request_chat.
+      group: { backend: 'topic', ...((o.config as any)?.group ?? {}) },
     };
     this.cfg = cfg;
     this.writeConfig();

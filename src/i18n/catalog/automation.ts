@@ -292,7 +292,7 @@ tgmux schedule done <id|self> [--note "結果說明"]      (--until-done 任務�
   'automation.group.cfg.backend': 'groupCreation.backend 必須是 topic、request_chat、mtproto 或 auto',
   'automation.group.cfg.replyMode': 'groupCreation.privateReplyMode 必須是 chat、topic 或 group',
   // ---- src/group/backends.ts
-  'automation.group.noWorkspaceHelp': `這裡不能開話題，也還沒設定 /g 工作區。Telegram bot 不能自己建群，tgmux 預設用「Forum 超級群組裡的話題」當作一個需求的專屬空間：
+  'automation.group.noWorkspaceHelp': `這裡不能開話題，也還沒設定 /g 工作區。話題模式用「Forum 超級群組裡的話題」當作一個需求的專屬空間（不想設定的話，改用預設的 /g 自己建群即可）：
 
 1. 在 Telegram 建一個群組 → 群組設定 → 開啟「話題（Topics）」
 2. 把 bot 加進去並設為管理員，至少勾選「管理話題」
@@ -311,7 +311,7 @@ tgmux schedule done <id|self> [--note "結果說明"]      (--until-done 任務�
   'automation.group.cli.help': `tgmux group — /g 的真群組模式（選用）
 
 Telegram bot 不能自己建群組。登入你自己的 Telegram 帳號後，/g 可以用這個帳號建一個真正的超級群組，
-把這個 daemon 的 bot 加進去並設為管理員。預設的 /g 只開話題，不需要這一步。
+把這個 daemon 的 bot 加進去並設為管理員。預設的 /g 會請你在 Telegram 的選群畫面自己建群，不需要這一步。
 
   tgmux group login    互動式登入（api_id / api_hash、手機號碼、登入碼、兩步驟驗證密碼）
   tgmux group status   顯示登入狀態與 /g 設定
@@ -827,7 +827,7 @@ tgmux schedule done <id|self> [--note "result"]        (mark an --until-done tas
   'automation.group.cfg.backend': 'groupCreation.backend must be topic, request_chat, mtproto or auto',
   'automation.group.cfg.replyMode': 'groupCreation.privateReplyMode must be chat, topic or group',
   // ---- src/group/backends.ts
-  'automation.group.noWorkspaceHelp': `Topics can't be opened here, and no /g workspace is set up yet. Telegram bots can't create groups, so by default tgmux uses "a topic in a forum supergroup" as the dedicated space for one request:
+  'automation.group.noWorkspaceHelp': `Topics can't be opened here, and no /g workspace is set up yet. Topic mode uses "a topic in a forum supergroup" as the dedicated space for one request (to skip this setup, use the default /g, which has you create the group yourself):
 
 1. Create a group in Telegram → group settings → turn on "Topics"
 2. Add the bot and make it an admin with at least "Manage topics"
@@ -846,7 +846,7 @@ For a truly separate group: run tgmux group login on the host (creates groups wi
   'automation.group.cli.help': `tgmux group — real-group mode for /g (optional)
 
 Telegram bots can't create groups. After you log in with your own Telegram account, /g can use that account to create
-a real supergroup, add this daemon's bots and make them admins. The default /g only opens topics and does not need this.
+a real supergroup, add this daemon's bots and make them admins. The default /g has you create the group in Telegram's chat picker and does not need this.
 
   tgmux group login    interactive login (api_id / api_hash, phone number, login code, two-step verification password)
   tgmux group status   show login state and /g settings

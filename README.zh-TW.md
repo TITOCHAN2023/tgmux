@@ -566,14 +566,16 @@ tgmux schedule update <id> --no-on-message
 
 Telegram bot 不能自己建群組（Bot API 10.5 沒有任何建群的方法），所以 `/g` 有三種後端，用法一樣（`group.backend`，或每次用 `/g --space topic|group|real`）：
 
-| | 話題（`topic`，預設） | 自己建的群組（`request_chat`） | 真群組（`mtproto`，選用） |
+| | 話題（`topic`） | 自己建的群組（`request_chat`，預設） | 真群組（`mtproto`，選用） |
 |---|---|---|---|
 | 建出來的是 | Forum 超級群組裡的一個新話題 | 你在 Telegram 自己的選群選單裡建立（或選擇）的群組 | 一個新的超級群組 |
 | 需要 | 一個開啟話題的「工作區」群組，bot 是可管理話題的管理員 | 不需要：bot 在私聊給你一個按鈕 | `tgmux group login`：用**你自己的 Telegram 帳號**建群 |
 | 其他 bot（`--agents`） | 已經在工作區裡的 bot | 回執裡附一鍵「加入群組」連結（bot 不能拉 bot） | 自動加進新群並設為管理員 |
 | 回執 | 話題的 t.me 連結 | 加群邀請連結 | 加群邀請連結 |
 
-**自己建的群組（`request_chat`）**：`/g --space group <名稱>`（或 `"group": { "backend": "request_chat" }`）會在你和 bot 的私聊送出一個鍵盤按鈕（Bot API `KeyboardButtonRequestChat`）；Telegram 只在私聊顯示這種按鈕，所以在群組裡下 `/g` 會請你到私聊。點按鈕選「建立新群組」（或你自己的群組），Telegram 會以要求的管理員權限把 bot 加進去，並告訴 tgmux 是哪個群（`chat_shared`）。之後整個群組就是一個會話，和真群組一樣。`/g` 有給名稱就改成那個名稱，否則保留你在 Telegram 裡取的群名。按 `✖️ 取消建群` 會取消；按鈕一天內有效。
+**自己建的群組（`request_chat`，預設）**：`/g <名稱>` 會在你和 bot 的私聊送出一個鍵盤按鈕（Bot API `KeyboardButtonRequestChat`）；Telegram 只在私聊顯示這種按鈕，所以在群組裡下 `/g` 會請你到私聊。點按鈕選「建立新群組」（或你自己的群組），Telegram 會以要求的管理員權限把 bot 加進去，並告訴 tgmux 是哪個群（`chat_shared`）。之後整個群組就是一個會話，和真群組一樣。`/g` 有給名稱就改成那個名稱，否則保留你在 Telegram 裡取的群名。按 `✖️ 取消建群` 會取消；按鈕一天內有效。
+
+想用 forum 話題？單次用 `/g --topic <名稱>`（或 `--space topic`），或設定 `"group": { "backend": "topic" }` 把話題改回預設。
 
 ### 話題模式：設定工作區
 
