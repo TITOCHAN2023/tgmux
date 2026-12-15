@@ -7,7 +7,6 @@ tgmux reimplements [botmux](https://github.com/deepcoldy/botmux) for Telegram. T
 channel and the runtime labels); each file names the botmux source it comes from. Lark-specific
 code and botmux daemon globals were removed; the parsing logic is kept.
 
-- `src/botmux/antigravity-cot.ts` ← `src/services/antigravity-cot.ts`
 - `src/botmux/antigravity-transcript.ts` → re-exports `src/adapters/services/antigravity-transcript.ts`
 - `src/botmux/antigravity-usage.ts` ← `src/services/antigravity-usage.ts` (subset)
 - `src/botmux/claude-transcript.ts` ← `src/services/claude-transcript.ts` (subset: CoT reader, serving model, submit-fingerprint search)

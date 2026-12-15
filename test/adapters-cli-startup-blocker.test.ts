@@ -125,4 +125,11 @@ describe('detectCliStartupBlocker', () => {
     expect(terms).toMatchObject({ kind: 'first_run', rule: 'antigravity-onboarding-terms' });
     expect(terms.excerpt!.includes('Yes, I agree to help improve Antigravity CLI')).toBe(true);
   });
+
+  // tgmux: Claude Code 2.1.347 repository-wide trust dialog (home folder is a git repository).
+  // Reconstructed from a capture with neutral paths; "No, exit" is pre-selected there.
+  it('reports the Claude repository-wide trust dialog with its folder', () => {
+    const b = detectCliStartupBlocker(fixture('claude-2.1.347-repo-trust.txt'))!;
+    expect(b).toMatchObject({ kind: 'folder_trust', rule: 'claude-folder-trust', folder: '/srv/home/alice/projects/work' });
+  });
 });

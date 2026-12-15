@@ -14,7 +14,7 @@ const { envelope, routingBlock, SENTINEL, NO_FINAL_REMINDER, splitSentinel, coun
 const { SendTurn } = await import('../src/sendmode/turn.ts');
 const { ensureClaudePlugin, SKILLS } = await import('../src/sendmode/skills.ts');
 const { parseSendArgs } = await import('../src/sendmode/send-args.ts');
-const { ClaudeSendRunner, sendModeRunner, CLAUDE_READY, CLAUDE_BUSY, CLAUDE_PROMPT } = await import('../src/sendmode/runners.ts');
+const { sendModeRunner, CLAUDE_READY, CLAUDE_BUSY, CLAUDE_PROMPT } = await import('../src/sendmode/runners.ts');
 const { StatusCard } = await import('../src/sendmode/controller.ts');
 import type { RunnerEvents } from '../src/runners/types.ts';
 import type { SendOpts, Transport } from '../src/transport.ts';
@@ -211,23 +211,13 @@ const baseOpts = (over: any = {}) => ({
   ...over,
 });
 
-test('claude send runner: per-process flags only (system prompt, plugin dir, session id), no hooks', () => {
+test('send mode: TUI agents without a CLI adapter drop transcript / database / usage readers', () => {
   const ev = {} as RunnerEvents;
-  const r = new ClaudeSendRunner(baseOpts() as any, ev);
-  const argv: string[] = (r as any).p.argv(baseOpts());
-  assert.ok(!argv.includes('--settings'), 'no --settings hooks');
-  assert.deepEqual(argv.slice(argv.indexOf('--plugin-dir'), argv.indexOf('--plugin-dir') + 2), ['--plugin-dir', '/x/plugins/claude']);
-  assert.match(argv[argv.indexOf('--append-system-prompt') + 1], /<tgmux_routing>/);
-  assert.match(argv[argv.indexOf('--session-id') + 1], /^[0-9a-f-]{36}$/);
-  assert.ok(argv.includes('Bash(tgmux send:*)'));
-  assert.deepEqual(argv.slice(-2), ['--model', 'haiku']);
-  const resumed: string[] = (new ClaudeSendRunner(baseOpts({ resumeId: 'r1' }) as any, ev) as any).p.argv(baseOpts({ resumeId: 'r1' }));
-  assert.ok(resumed.includes('--resume') && !resumed.includes('--session-id'), 'plain resume keeps its id');
-  // TUI agents in send mode drop transcript / database / usage readers.
-  const agy = sendModeRunner({ driver: 'tui', command: ['agy'], options: { profile: 'agy' } }, baseOpts({ command: ['agy'] }) as any, ev) as any;
-  assert.equal(agy.p.transcript, undefined);
-  assert.equal(agy.p.usage, undefined);
-  assert.equal(agy.p.osc7501, true, 'OSC 7501 status stays (the CLI emits it itself)');
+  const gem = sendModeRunner({ driver: 'tui', command: ['gemini'], options: { profile: 'gemini' } }, baseOpts({ command: ['gemini'] }) as any, ev) as any;
+  assert.equal(gem.p.transcript, undefined);
+  assert.equal(gem.p.usage, undefined);
+  // Ported CLIs (claude-tmux, codex-tmux, tui profiles with an adapter) are not handled here.
+  assert.equal(sendModeRunner({ driver: 'claude-tmux', command: ['claude'] } as any, baseOpts() as any, ev), undefined);
 });
 
 test('claude screen patterns: composer vs busy vs selection dialog', () => {
@@ -335,15 +325,14 @@ test('manager (send mode): launch options carry the routing prompt and plugin di
   assert.equal(opts.replyMode, 'send');
   assert.ok(opts.pluginDir && fs.existsSync(path.join(opts.pluginDir, 'skills', 'tgmux-send', 'SKILL.md')));
   assert.equal(opts.env.TGMUX_REPLY_MODE, 'send');
-  // The real factory picks the hook-free Claude runner.
+  // The real factory runs a claude-tmux agent through the claude-code CLI adapter in send mode
+  // (its process flags are covered by test/adapters-*.test.ts); `options.adapter: false` opts out.
   const { Manager: M2 } = await import('../src/manager.ts');
+  const { AdapterRunner } = await import('../src/adapters/glue/adapter-runner.ts');
   const real = new M2({ ...cfg }, new Store(path.join(home, 'x.json')), new MemTx(), path.join(home, 'bin'));
   managers.push(real);
-  const r = real.runnerFactory(cfg.agents.ct, opts, {} as RunnerEvents);
-  assert.ok(r instanceof ClaudeSendRunner);
-  const argv: string[] = (r as any).p.argv(opts);
-  assert.ok(!argv.includes('--settings'));
-  assert.ok(argv.includes('--plugin-dir'));
+  assert.ok(real.runnerFactory(cfg.agents.ct, opts, {} as RunnerEvents) instanceof AdapterRunner);
+  assert.ok(!(real.runnerFactory({ ...cfg.agents.ct, options: { adapter: false } }, opts, {} as RunnerEvents) instanceof AdapterRunner));
 });
 
 test('manager (send mode): envelope to the CLI; progress into the card; final finishes the card with 🔁; idle ends the turn', async () => {
@@ -569,4 +558,40 @@ test('send turn: delivered = final out with nothing queued behind it', () => {
   assert.equal(t.delivered, true);
   t.close();
   assert.equal(t.delivered, false);
+});
+
+// ---------------------------------------------------------------- adapter default / migration / /cot
+
+test('adapter default: built-in agents of ported CLIs use driver "adapter"; legacy tmux drivers map to their adapter', async () => {
+  const { BUILTIN_AGENTS, adapterCliFor, migrateAgents, driverKind } = await import('../src/config.ts');
+  assert.deepEqual(
+    ['claude', 'codex', 'agy', 'opencode', 'cursor', 'kimi', 'copilot'].map((id) => [BUILTIN_AGENTS[id].driver, BUILTIN_AGENTS[id].cli]),
+    [['adapter', 'claude-code'], ['adapter', 'codex'], ['adapter', 'antigravity'], ['adapter', 'opencode'], ['adapter', 'cursor'], ['adapter', 'kimi'], ['adapter', 'copilot']],
+  );
+  // Observe mode still classifies them as the tmux driver they replaced.
+  assert.equal(driverKind(BUILTIN_AGENTS.claude), 'claude-tmux');
+  assert.equal(driverKind(BUILTIN_AGENTS.agy), 'tui');
+  assert.equal(BUILTIN_AGENTS.gemini.driver, 'tui', 'no adapter: unchanged');
+  assert.equal(adapterCliFor({ driver: 'claude-tmux' }), 'claude-code');
+  assert.equal(adapterCliFor({ driver: 'tui', options: { profile: 'kiro' } }), 'kiro-cli');
+  assert.equal(adapterCliFor({ driver: 'tui', options: { profile: 'gemini' } }), undefined);
+  assert.equal(adapterCliFor({ driver: 'tui', options: { profile: 'kimi', adapter: false } }), undefined);
+  assert.equal(adapterCliFor({ driver: 'claude-stream' }), undefined);
+  // Migration: entries that name a driver keep it; a driverless override of a built-in layers on it; `cli` alone means adapter.
+  const out = migrateAgents({
+    claude: { command: ['/opt/claude'] },
+    mine: { driver: 'claude-tmux', command: ['claude'] },
+    g: { cli: 'grok', command: ['grok'] },
+  } as any);
+  assert.deepEqual([out.claude.driver, out.claude.cli, out.claude.command], ['adapter', 'claude-code', ['/opt/claude']]);
+  assert.equal(out.mine.driver, 'claude-tmux');
+  assert.deepEqual([out.g.driver, out.g.cli], ['adapter', 'grok']);
+});
+
+test('/cot is admin-only (as botmux): non-admin senders are refused, admins and local callers pass', async () => {
+  const { m } = mk({ admins: [9], allowedUsers: [1, 9] });
+  const target = { chatId: 5 };
+  assert.match((await m.command(target, 'cot', '', { id: 1 }))!, /admin|管理者/i);
+  assert.doesNotMatch((await m.command(target, 'cot', 'off', { id: 9 }))!, /admin|管理者/i);
+  assert.doesNotMatch((await m.command(target, 'cot', 'on'))!, /admin|管理者/i);
 });

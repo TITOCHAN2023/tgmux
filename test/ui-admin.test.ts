@@ -75,7 +75,7 @@ test('per-bot admins: bots[].admins overrides the global list; promote/demote ch
   accessEvents.off('admins', on);
 });
 
-test('command menus: default scope for all, /admin added in admins’ private chats, refreshed on change', async () => {
+test('command menus: default scope for all, /cot and /admin added in admins’ private chats, refreshed on change', async () => {
   const calls: any[] = [];
   const api = {
     setMyCommands: async (cmds: any[], o?: any) => void calls.push(['set', o?.scope?.chat_id ?? 'default', cmds.map((c) => c.command)]),
@@ -87,7 +87,7 @@ test('command menus: default scope for all, /admin added in admins’ private ch
   assert.deepEqual(calls, [
     ['set', 'default', ['new', 'help']],
     ['del', 8],
-    ['set', 7, ['new', 'admin', 'help']],
+    ['set', 7, ['new', 'cot', 'admin', 'help']],
   ]);
   calls.length = 0;
   await m.refresh();
@@ -95,7 +95,7 @@ test('command menus: default scope for all, /admin added in admins’ private ch
   admins = [8];
   await m.refresh();
   assert.deepEqual(calls, [
-    ['set', 8, ['new', 'admin', 'help']],
+    ['set', 8, ['new', 'cot', 'admin', 'help']],
     ['del', 7],
   ]);
 });

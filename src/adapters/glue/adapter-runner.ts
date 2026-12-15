@@ -46,7 +46,7 @@ import { resolveBotmuxDataDir } from '../core/data-dir.js';
 import { lookupCliDisplayName } from '../cli/display-names.js';
 import { tmuxHasSession, TMUX_SOCKET } from '../../runners/tmux.js';
 import type { Runner, RunnerEvents, RunnerOptions, TurnEnd, UsageDelta } from '../../runners/types.js';
-import { claudeCot, type CotChannel } from '../../sendmode/cot.js';
+import { claudeCot, opencodeCot, type CotChannel } from '../../sendmode/cot.js';
 import { CLAUDE_ALLOWED, CLAUDE_BACKGROUND, CLAUDE_PROMPT } from '../../sendmode/runners.js';
 import { t } from '../../i18n/index.js';
 import { paths } from '../../config.js';
@@ -70,6 +70,10 @@ export interface AdapterRunnerOptions extends RunnerOptions {
 
 /** botmux worker.ts TRUST_DIALOG_PATTERN. */
 const TRUST_DIALOG_PATTERN = /Yes, I trust this folder|Yes, continue|Trust and continue/;
+/** tgmux: the selection marker sits on a declining option ("No, exit", "No, quit"). */
+const TRUST_DECLINE_SELECTED = /^[ \t│]*[❯›>][ \t]*(?:\d+[.)][ \t]*)?No\b/m;
+/** tgmux: the accepting option is the line right under the selected "No". */
+const TRUST_YES_BELOW = /^[ \t│]*[❯›>][ \t]*(?:\d+[.)][ \t]*)?No\b[^\n]*\n[ \t│]*(?:\d+[.)][ \t]*)?Yes, I trust this folder[ \t]*$/m;
 /** botmux worker.ts READY_SIGNAL_TIMEOUT_MS. */
 const READY_SIGNAL_TIMEOUT_MS = Number(process.env.TGMUX_TEST_READY_SIGNAL_TIMEOUT_MS) || 45_000;
 /** botmux worker IDLE_PROBE_INTERVAL_MS (busy-marker re-probe). */
@@ -286,10 +290,12 @@ export class AdapterRunner implements Runner {
     this.backend.claudeJsonlPath = claudeJsonlPathForSession(sid, this.o.cwd);
   }
 
+  /** CoT side channel for CLIs whose bridge does not carry it: Claude's transcript, OpenCode's database. */
   private startCot(): void {
-    if (this.o.cot === false || this.adapter.id !== 'claude-code') return;
+    const factory = this.adapter.id === 'claude-code' ? claudeCot : this.adapter.id === 'opencode' || this.adapter.id === 'opencode2' ? opencodeCot : undefined;
+    if (this.o.cot === false || !factory) return;
     try {
-      this.cot = claudeCot(
+      this.cot = factory(
         { cwd: this.o.cwd, env: this.o.env, sessionId: this.cliSessionId ?? this.o.resumeId, marker: `tgmux:${this.o.sessionName}`, startedAt: this.spawnedAt || Date.now() },
         { thinking: (d) => this.ev.thinking?.(d), tool: (s, id) => this.ev.tool(s, id), toolResult: (id, ok) => this.ev.toolResult?.(id, ok) },
       );
@@ -331,6 +337,20 @@ export class AdapterRunner implements Runner {
     log(`adapter: ${this.o.sessionName}: trust dialog detected, auto-accepting`);
     setTimeout(() => {
       if (this.dead) return;
+      // tgmux: Claude Code 2.1.347 pre-selects "No, exit", so a bare Enter (botmux) quits the CLI.
+      // The folder-only dialog is still accepted as botmux intends: move to "Yes" first. The
+      // repository-wide variant ("trust this folder and its repository", e.g. when the home folder
+      // is a git repository) is left to the user; the folder-trust startup blocker reports it.
+      const screen = stripAnsiScreenText(this.backend.captureViewport());
+      if (TRUST_DECLINE_SELECTED.test(screen)) {
+        if (/Yes, I trust this folder and its repository/.test(screen) || !TRUST_YES_BELOW.test(screen)) {
+          warn(`adapter: ${this.o.sessionName}: trust dialog covers a whole repository; not answering it`);
+          return;
+        }
+        this.detector.resetReadyEvidence();
+        this.backend.sendSpecialKeys('Down', 'Enter');
+        return;
+      }
       this.detector.resetReadyEvidence();
       this.backend.sendSpecialKeys('Enter');
     }, 400);
@@ -437,7 +457,9 @@ export class AdapterRunner implements Runner {
 
   /** A turn is in flight (a prompt was sent, or a daemon restart found one open). */
   turnStarted(): void {
-    if (this.turn === 'open') return;
+    // Before the CLI is ready the prompt has not been written yet: send() opens the turn once it is.
+    // Opening it here would let the idle detector end a turn the CLI never received.
+    if (this.turn === 'open' || !this.ready) return;
     this.openTurn();
   }
 

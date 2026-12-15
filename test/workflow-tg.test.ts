@@ -141,7 +141,7 @@ test('workflow e2e: /workflow run → parallel topic nodes → join with send-mo
       admins: [7],
       defaultCwd: work,
       defaultAgent: 'fake',
-      agents: { fake: { driver: 'tui', command: ['bash', agent], options: { profile: 'kimi' } } },
+      agents: { fake: { driver: 'tui', command: ['bash', agent], options: { profile: 'kimi', adapter: false } } },
       editIntervalMs: 0,
       screenshot: { defaultMode: 'hidden' },
       workflows: { boardMs: 0, pollMs: 200 },

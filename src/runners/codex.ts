@@ -42,11 +42,6 @@ abstract class CodexBase implements Runner {
   private asks = new Map<string, { ask: CodexAsk; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private usage = new CodexUsage();
   protected closed = false;
-  /**
-   * Turn ends come from the screen (send mode, CodexSendRunner): protocol turn/completed only
-   * updates state; usage waits for flushUsage().
-   */
-  protected screenTurns = false;
   /** Collab agents spawned by this thread: child thread id -> last known status. */
   private agents = new Map<string, string>();
   /** Child thread id -> the spawnAgent tool item still shown as running on the card. */
@@ -114,7 +109,7 @@ abstract class CodexBase implements Runner {
     this.threadId = res.thread.id;
     this.ev.init(this.threadId!);
     await this.afterThread();
-    if (!this.o.resumeTurnAt || this.screenTurns) return;
+    if (!this.o.resumeTurnAt) return;
     if (resumeFailed) {
       // The turn in flight belonged to a thread that is gone (first turn, app-server restarted too):
       // say so instead of leaving the card spinning; the user can /retry into the new thread.
@@ -207,7 +202,6 @@ abstract class CodexBase implements Runner {
       thread = { ...(thread ?? {}), ...(r?.thread ?? {}) };
     }
     this.onTurnCompleted();
-    if (this.screenTurns) return;
     // The thread is idle now: recoverTurn replays the turn's items and ends it as recorded.
     await this.recoverTurn({ ...thread, status: { type: 'idle' } }, since);
     this.drain();
@@ -258,12 +252,6 @@ abstract class CodexBase implements Runner {
     } finally {
       this.replaying = false;
     }
-  }
-
-  /** Usage of the turn so far (screen-ended turns). */
-  flushUsage(): void {
-    const u = this.usage.flush();
-    if (u) this.ev.usage?.(u);
   }
 
   /** The app-server reports a turn in progress on this thread. */
@@ -360,7 +348,7 @@ abstract class CodexBase implements Runner {
     this.closed = true;
     if (this.inTurn) {
       this.inTurn = false;
-      if (!this.screenTurns) this.ev.turnEnd({ ok: false, error: 'codex connection closed' });
+      this.ev.turnEnd({ ok: false, error: 'codex connection closed' });
     }
     this.ev.exit(null, 'codex app-server connection closed');
   }
@@ -400,8 +388,6 @@ abstract class CodexBase implements Runner {
         this.inTurn = false;
         this.turnId = undefined;
         this.onTurnCompleted();
-        // Send mode: the screen decides when the turn is over (and flushes usage then).
-        if (this.screenTurns) break;
         const u = this.usage.flush();
         if (u) this.ev.usage?.(u);
         const ok = t.status === 'completed';
@@ -551,21 +537,8 @@ export class CodexAppRunner extends CodexBase {
 export class CodexTmuxRunner extends CodexBase {
   readonly persistent = true;
 
-  /**
-   * `screenTurns`: send mode (src/sendmode/runners.ts CodexSendRunner) types into the TUI and ends
-   * turns from the screen; `tuiFlags`: extra flags for the `codex resume --remote` window.
-   */
-  constructor(o: RunnerOptions & { sessionName: string }, ev: RunnerEvents, x: { screenTurns?: boolean; tuiFlags?: string[] } = {}) {
+  constructor(o: RunnerOptions & { sessionName: string }, ev: RunnerEvents) {
     super(o, ev);
-    this.screenTurns = !!x.screenTurns;
-    this.tuiFlags = x.tuiFlags ?? [];
-  }
-
-  private readonly tuiFlags: string[];
-
-  /** Send mode: turns end on the screen from now on (the TUI window is watched). */
-  useScreenTurns(on: boolean): void {
-    this.screenTurns = on;
   }
 
   private get name(): string {
@@ -618,9 +591,6 @@ export class CodexTmuxRunner extends CodexBase {
   }
 
   private tuiOpen = false;
-  /** Called once the `tui` window exists (CodexSendRunner attaches its screen watcher). */
-  onTui?: () => void;
-
   get hasTui(): boolean {
     return this.tuiOpen;
   }
@@ -631,10 +601,9 @@ export class CodexTmuxRunner extends CodexBase {
     if (!windows.split('\n').includes('tui')) {
       await tmux(['new-window', '-t', `=${this.name}:`, '-n', 'tui', '-c', this.o.cwd, ...tmuxEnvFlags(this.o.env), '--',
         // No startup update dialog: nobody may be at the pane to answer it (botmux does the same).
-        ...sandboxArgv([...this.o.command, '-c', 'check_for_update_on_startup=false', 'resume', ...this.tuiFlags, '--remote', `unix://${this.sock}`, this.threadId!], { ...this.o, tty: true, runRw: [this.sockDir] })]);
+        ...sandboxArgv([...this.o.command, '-c', 'check_for_update_on_startup=false', 'resume', '--remote', `unix://${this.sock}`, this.threadId!], { ...this.o, tty: true, runRw: [this.sockDir] })]);
     }
     this.tuiOpen = true;
-    this.onTui?.();
   }
 
   protected kill(): void {

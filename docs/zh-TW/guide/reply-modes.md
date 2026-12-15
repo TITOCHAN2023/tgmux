@@ -6,12 +6,12 @@ agent 的答覆如何回到 Telegram。在 `config.json` 用 `"replyMode"` 設�
 
 | 模式 | 誰負責交付答覆 | 會動 CLI 嗎？ |
 |---|---|---|
-| `send`（預設） | agent 執行 `tgmux send --response-kind final` | 不會：不寫 hook、不改設定；答覆永遠不從 CLI 讀取（思考與工具進度只被動讀來顯示，見下文） |
+| `send`（預設） | agent 執行 `tgmux send --response-kind final` | 有 botmux adapter 的 CLI：寫入和 botmux 相同的 hook 與設定（清單見 [agents](agents.md)）；其他 TUI：不寫。答覆永遠不從 CLI 讀取（思考與工具進度只被動讀來顯示，見下文） |
 | `observe` | tgmux 讀 CLI 的輸出並串流出去 | 會：透過 `--settings` 加 hook，讀 transcript／資料庫／畫面 |
 
 ## `send`（預設）：agent 用 `tgmux send` 回覆
 
-和 botmux 的預設模式相同：使用者在 Telegram 裡看不到終端機，所以 agent 必須自己執行 `tgmux send` 來交付答覆。tgmux **不會介入 CLI**：
+和 botmux 的預設模式相同：使用者在 Telegram 裡看不到終端機，所以 agent 必須自己執行 `tgmux send` 來交付答覆。有 botmux adapter 的 CLI（Claude Code、Codex、Antigravity、OpenCode，以及 [agents](agents.md) 列出的其他 CLI）完全照 botmux 的方式執行，包含它安裝的 hook 與設定，動到的每個檔案都列在那一頁。本節其餘內容說明沒有 adapter 的 TUI（Gemini、通用 TUI），這時 tgmux **不會介入 CLI**：
 
 - 它不寫 hook（不加 hook 的 `--settings`、不替 agy 裝全域 hook、不載入 OpenCode 插件），絕不從 transcript 或 CLI 的資料庫讀取答覆，也不修改使用者或全域設定。思考過程與工具進度只被動讀來顯示（[見下文](#思考過程旁路cot只用來顯示)），可以用 `/cot off` 關掉。
 - 它只使用 CLI 官方支援、且只作用於這個行程的旗標和環境變數：Claude 用 `--append-system-prompt`（路由規則）、`--plugin-dir`（tgmux 的技能，放在 `$TGMUX_HOME/plugins/claude`）、`--session-id`（tgmux 自己指派會話 id，重啟後用 `--resume` 接續，所以不需要 SessionStart hook）、`--allowedTools 'Bash(tgmux send:*)' …`，以及 `CLAUDE_ENV_FILE`（指向 `$TGMUX_HOME/run/claude-env.sh`，讓 Claude 的 Bash 工具在登入 shell 重設 PATH 之後仍找得到 `tgmux`）；agy 用 `AGY_CLI_OSC7501`（CLI 自己發出的狀態訊號）和 `--settings '{"permissions":{"allow":["command(tgmux send)", …]}}'`（agy 只把 `--settings` 套用在這個會話，也不會儲存；沒有它的話，agy 即使在 `auto` 模式也會在每次 `tgmux send` 之前詢問；允許清單涵蓋 `tgmux send|history|skill|bots`；用 agent 選項 `"allowTgmux": false` 可以省略，或在 `args` 傳你自己的 `--settings`，它就會取代這個設定）。
