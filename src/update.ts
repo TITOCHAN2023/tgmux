@@ -2,7 +2,7 @@
  * `tgmux update` (alias `upgrade`): bring the installed copy up to date and restart the daemon.
  *
  * A git checkout (install.sh puts one in ~/.tgmux/app) is pulled, reinstalled with `npm ci` and
- * rebuilt. A global npm install from GitHub is reinstalled with `npm install -g github:…`.
+ * rebuilt (optional packages are pruned again unless they were installed). A global npm install from GitHub is reinstalled with `npm install -g github:…`.
  * Running turns are waited for (like `tgmux restart`) before anything changes on disk.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -17,10 +17,12 @@ export const REPO_SLUG = 'TITOCHAN2023/tgmux';
 export function updatePlan(root: string, exists: (p: string) => boolean = fs.existsSync): string[][] {
   if (!exists(path.join(root, '.git'))) return [['npm', 'install', '-g', `github:${REPO_SLUG}`]];
   const optional = ['@napi-rs/canvas', 'telegram', 'teleproto'].some((p) => exists(path.join(root, 'node_modules', p)));
+  // The TypeScript 7 compiler is an optional (native) package: build with everything, then prune.
   return [
     ['git', '-C', root, 'pull', '--ff-only'],
-    ['npm', '--prefix', root, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', ...(optional ? [] : ['--omit=optional'])],
+    ['npm', '--prefix', root, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
     ['npm', '--prefix', root, 'run', 'build'],
+    ...(optional ? [] : [['npm', '--prefix', root, 'prune', '--omit=optional', '--no-audit', '--no-fund']]),
   ];
 }
 

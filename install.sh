@@ -170,12 +170,18 @@ say "  at $(git -C "$TGMUX_DIR" log -1 --format='%h %s')"
 
 step "Installing dependencies and building"
 # Keep optional packages that an earlier install (or --with-optional) put there.
-omit="--omit=optional"
-if [ "$OPTIONAL" = 1 ] || [ -d "$TGMUX_DIR/node_modules/@napi-rs/canvas" ]; then omit=""; fi
+keep_optional=$OPTIONAL
+if [ -d "$TGMUX_DIR/node_modules/@napi-rs/canvas" ]; then keep_optional=1; fi
+# The TypeScript 7 compiler is itself an optional (native) package, so the build needs a full
+# `npm ci`; optional packages are pruned afterwards (same result as --omit=optional).
 # --ignore-scripts: the build runs once, below, instead of again from "prepare".
-(cd "$TGMUX_DIR" && npm ci $omit --ignore-scripts --no-audit --no-fund --loglevel=error)
+(cd "$TGMUX_DIR" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error)
 (cd "$TGMUX_DIR" && npm run --silent build)
 [ -f "$TGMUX_DIR/dist/cli.js" ] || die "build did not produce dist/cli.js"
+if [ "$keep_optional" = 0 ]; then
+  (cd "$TGMUX_DIR" && npm prune --omit=optional --no-audit --no-fund --loglevel=error >/dev/null)
+  say "  optional packages skipped (terminal screenshots are sent as text; rerun with --with-optional for PNG)"
+fi
 
 # ------------------------------------------------------------------ command
 step "Linking the tgmux command"
