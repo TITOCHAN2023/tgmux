@@ -7,3 +7,7 @@ export async function discoverClaudeFamilySessions(_dataDir: string, _limit: num
 export async function discoverRolloutSessions(_sessionsRoot: string, _limit: number, _exclude?: ReadonlySet<string>): Promise<ResumableSession[]> { return []; }
 /** botmux's /import picker over Antigravity history; tgmux lists sessions from its own store. */
 export async function discoverAntigravitySessions(_historyPath: string, _limit: number, _exclude?: ReadonlySet<string>): Promise<ResumableSession[]> { return []; }
+/** botmux: a prompt botmux itself injected (not typed by the user). tgmux: its instructions / reminder envelopes. */
+export function isBotmuxInjectedPrompt(text: string): boolean {
+  return /^\s*<tgmux_(instructions|reminder)\b/.test(text);
+}

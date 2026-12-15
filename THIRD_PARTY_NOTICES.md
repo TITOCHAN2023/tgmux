@@ -26,6 +26,7 @@ with a header naming its source. "stub" files keep only the types and functions 
 needs from botmux modules that are not ported (Lark, the daemon, vendor-internal services);
 `src/adapters/glue/` is tgmux's own code mapping the adapters onto tgmux runners.
 
+- `src/adapters/backend/critical-control-key.ts` ← `src/adapters/backend/critical-control-key.ts`
 - `src/adapters/backend/tmux-pipe-backend.ts` ← `src/adapters/backend/tmux-pipe-backend.ts` (partial)
 - `src/adapters/backend/types.ts` ← `src/adapters/backend/types.ts` (stub)
 - `src/adapters/cli/antigravity-models.ts` ← `src/adapters/cli/antigravity-models.ts`
@@ -33,12 +34,32 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/cli/backend-liveness.ts` ← `src/adapters/cli/backend-liveness.ts`
 - `src/adapters/cli/claude-code.ts` ← `src/adapters/cli/claude-code.ts`
 - `src/adapters/cli/claude-model-catalog.ts` ← `src/adapters/cli/claude-model-catalog.ts`
+- `src/adapters/cli/codebuddy.ts` ← `src/adapters/cli/codebuddy.ts`
 - `src/adapters/cli/codex.ts` ← `src/adapters/cli/codex.ts`
+- `src/adapters/cli/copilot.ts` ← `src/adapters/cli/copilot.ts`
+- `src/adapters/cli/cursor.ts` ← `src/adapters/cli/cursor.ts`
 - `src/adapters/cli/display-names.ts` ← `src/adapters/cli/display-names.ts`
+- `src/adapters/cli/grok-model-catalog.ts` ← `src/adapters/cli/grok-model-catalog.ts`
+- `src/adapters/cli/grok.ts` ← `src/adapters/cli/grok.ts`
+- `src/adapters/cli/hermes.ts` ← `src/adapters/cli/hermes.ts`
+- `src/adapters/cli/kimi-session.ts` ← `src/adapters/cli/kimi-session.ts`
+- `src/adapters/cli/kimi.ts` ← `src/adapters/cli/kimi.ts`
+- `src/adapters/cli/kiro-cli.ts` ← `src/adapters/cli/kiro-cli.ts`
+- `src/adapters/cli/mimocode.ts` ← `src/adapters/cli/mimocode.ts`
 - `src/adapters/cli/model-catalog-json.ts` ← `src/adapters/cli/model-catalog-json.ts`
 - `src/adapters/cli/model-choices.ts` ← `src/adapters/cli/model-choices.ts`
+- `src/adapters/cli/oh-my-pi.ts` ← `src/adapters/cli/oh-my-pi.ts`
 - `src/adapters/cli/opencode.ts` ← `src/adapters/cli/opencode.ts`
 - `src/adapters/cli/opencode2.ts` ← `src/adapters/cli/opencode2.ts`
+- `src/adapters/cli/pi-initial-prompt-extension-data.ts` ← `src/adapters/cli/pi-initial-prompt-extension-data.ts`
+- `src/adapters/cli/pi-initial-prompt-extension.ts` ← `src/adapters/cli/pi-initial-prompt-extension.ts`
+- `src/adapters/cli/pi-initial-prompt.ts` ← `src/adapters/cli/pi-initial-prompt.ts`
+- `src/adapters/cli/pi-local-models.ts` ← `src/adapters/cli/pi-local-models.ts`
+- `src/adapters/cli/pi-model.ts` ← `src/adapters/cli/pi-model.ts`
+- `src/adapters/cli/pi-turn-boundary-extension-data.ts` ← `src/adapters/cli/pi-turn-boundary-extension-data.ts`
+- `src/adapters/cli/pi-turn-boundary-extension.ts` ← `src/adapters/cli/pi-turn-boundary-extension.ts`
+- `src/adapters/cli/pi.ts` ← `src/adapters/cli/pi.ts`
+- `src/adapters/cli/reasonix.ts` ← `src/adapters/cli/reasonix.ts`
 - `src/adapters/cli/registry.ts` ← `src/adapters/cli/registry.ts`
 - `src/adapters/cli/runner-input.ts` ← `src/adapters/cli/runner-input.ts`
 - `src/adapters/cli/shared-hints.ts` ← `src/adapters/cli/shared-hints.ts` (adapted: tgmux's routing prompt)
@@ -66,11 +87,14 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/services/antigravity-session-fork.ts` ← `src/services/antigravity-session-fork.ts`
 - `src/adapters/services/antigravity-submit-ledger.ts` ← `src/services/antigravity-submit-ledger.ts`
 - `src/adapters/services/antigravity-transcript.ts` ← `src/services/antigravity-transcript.ts`
+- `src/adapters/services/bridge-fallback-gate.ts` ← `src/services/bridge-fallback-gate.ts` (stub)
 - `src/adapters/services/claude-advisor-session.ts` ← `src/services/claude-advisor-session.ts`
 - `src/adapters/services/claude-mcp-isolation-policy.ts` ← `src/services/claude-mcp-isolation-policy.ts`
 - `src/adapters/services/claude-native-wake.ts` ← `src/services/claude-native-wake.ts`
 - `src/adapters/services/claude-transcript.ts` → re-exports `src/botmux/claude-transcript.ts`
 - `src/adapters/services/cli-credential-source.ts` ← `src/services/cli-credential-source.ts`
+- `src/adapters/services/codebuddy-transcript.ts` ← `src/services/codebuddy-transcript.ts`
+- `src/adapters/services/codex-bridge-queue.ts` ← `src/services/codex-bridge-queue.ts` (stub)
 - `src/adapters/services/codex-composer-state.ts` ← `src/services/codex-composer-state.ts`
 - `src/adapters/services/codex-paths.ts` ← `src/services/codex-paths.ts`
 - `src/adapters/services/codex-reasoning-effort.ts` ← `src/services/codex-reasoning-effort.ts`
@@ -80,11 +104,20 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/services/codex-terminal-session.ts` ← `src/services/codex-terminal-session.ts`
 - `src/adapters/services/codex-transcript-input.ts` ← `src/services/codex-transcript-input.ts`
 - `src/adapters/services/codex-transcript.ts` ← `src/services/codex-transcript.ts`
-- `src/adapters/services/cursor-transcript.ts` ← `src/services/cursor-transcript.ts` (stub)
+- `src/adapters/services/cursor-footer-run.ts` ← `src/services/cursor-footer-run.ts`
+- `src/adapters/services/cursor-transcript.ts` ← `src/services/cursor-transcript.ts`
+- `src/adapters/services/grok-folder-trust.ts` ← `src/services/grok-folder-trust.ts`
+- `src/adapters/services/grok-paths.ts` ← `src/services/grok-paths.ts`
+- `src/adapters/services/grok-transcript.ts` ← `src/services/grok-transcript.ts`
+- `src/adapters/services/hermes-transcript.ts` ← `src/services/hermes-transcript.ts`
+- `src/adapters/services/mimocode-paths.ts` ← `src/services/mimocode-paths.ts`
 - `src/adapters/services/native-goal-state.ts` ← `src/services/native-goal-state.ts`
 - `src/adapters/services/native-reasoning-observation.ts` ← `src/services/native-reasoning-observation.ts`
 - `src/adapters/services/native-session-index.ts` ← `src/services/native-session-index.ts`
+- `src/adapters/services/omp-transcript.ts` ← `src/services/omp-transcript.ts`
 - `src/adapters/services/opencode-paths.ts` ← `src/services/opencode-paths.ts`
+- `src/adapters/services/pi-family-content.ts` ← `src/services/pi-family-content.ts`
+- `src/adapters/services/pi-transcript.ts` ← `src/services/pi-transcript.ts`
 - `src/adapters/services/prompt-cache-policy.ts` ← `src/services/prompt-cache-policy.ts` (stub)
 - `src/adapters/services/qoder-model-catalog.ts` ← `src/services/qoder-model-catalog.ts`
 - `src/adapters/services/resumable-session-discovery.ts` ← `src/services/resumable-session-discovery.ts` (stub)
@@ -93,6 +126,8 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/services/statusline-snapshot.ts` ← `src/services/statusline-snapshot.ts`
 - `src/adapters/services/terminal-effort-choice.ts` ← `src/services/terminal-effort-choice.ts`
 - `src/adapters/services/trigger-user-auth.ts` ← `src/services/trigger-user-auth.ts` (stub)
+- `src/adapters/services/whiteboard-store.ts` ← `src/services/whiteboard-store.ts` (stub)
+- `src/adapters/setup/cli-availability.ts` ← `src/setup/cli-availability.ts` (stub)
 - `src/adapters/skills/claude-wake-mod.ts` ← `src/skills/claude-wake-mod.ts` (stub)
 - `src/adapters/skills/injection-mode.ts` ← `src/skills/injection-mode.ts` (stub)
 - `src/adapters/skills/lead-only-guard.ts` ← `src/skills/lead-only-guard.ts` (stub)
@@ -114,6 +149,7 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/utils/crash-log.ts` ← `src/utils/crash-log.ts`
 - `src/adapters/utils/exec-limits.ts` ← `src/utils/exec-limits.ts`
 - `src/adapters/utils/executable.ts` ← `src/utils/executable.ts`
+- `src/adapters/utils/file-flock.ts` ← `src/utils/file-flock.ts`
 - `src/adapters/utils/file-lock.ts` ← `src/utils/file-lock.ts` (stub)
 - `src/adapters/utils/idle-detector.ts` ← `src/utils/idle-detector.ts`
 - `src/adapters/utils/kimi-cache-expiry-menu.ts` ← `src/utils/kimi-cache-expiry-menu.ts`
@@ -142,8 +178,21 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `test/adapters-codex-history-lookup.test.ts` ← `test/codex-history-lookup.test.ts`
 - `test/adapters-codex-reasoning-effort.test.ts` ← `test/codex-reasoning-effort.test.ts`
 - `test/adapters-codex-service-tier.test.ts` ← `test/codex-service-tier.test.ts`
+- `test/adapters-cursor-transcript.test.ts` ← `test/cursor-transcript.test.ts`
+- `test/adapters-grok-adapter-submit.test.ts` ← `test/grok-adapter-submit.test.ts`
+- `test/adapters-grok-paths.test.ts` ← `test/grok-paths.test.ts`
+- `test/adapters-grok-transcript.test.ts` ← `test/grok-transcript.test.ts`
+- `test/adapters-kimi-session-resume.test.ts` ← `test/kimi-session-resume.test.ts`
+- `test/adapters-omp-transcript.test.ts` ← `test/omp-transcript.test.ts`
 - `test/adapters-opencode-first-prompt-quiescence.test.ts` ← `test/opencode-first-prompt-quiescence.test.ts`
+- `test/adapters-pi-cot.test.ts` ← `test/pi-cot.test.ts`
+- `test/adapters-pi-family-content.test.ts` ← `test/pi-family-content.test.ts`
+- `test/adapters-pi-install-change.test.ts` ← `test/pi-install-change.test.ts`
+- `test/adapters-pi-model.test.ts` ← `test/pi-model.test.ts`
+- `test/adapters-pi-transcript-locate.test.ts` ← `test/pi-transcript-locate.test.ts`
+- `test/adapters-pi-transcript.test.ts` ← `test/pi-transcript.test.ts`
 - `test/adapters-program-status-parser.test.ts` ← `test/program-status-parser.test.ts`
+- `test/adapters-reasonix-adapter.test.ts` ← `test/reasonix-adapter.test.ts`
 - `test/fixtures/startup-blockers/` ← `test/fixtures/startup-blockers/` (a folder name replaced)
 
 ```

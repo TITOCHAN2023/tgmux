@@ -12,6 +12,17 @@ import { createCodexAdapter, codexBridgeSpec } from './codex.js';
 import { createOpenCodeAdapter } from './opencode.js';
 import { createOpenCode2Adapter } from './opencode2.js';
 import { createAntigravityAdapter, antigravityBridgeSpec } from './antigravity.js';
+import { createCursorAdapter, cursorBridgeSpec } from './cursor.js';
+import { createMiMoCodeAdapter } from './mimocode.js';
+import { createHermesAdapter } from './hermes.js';
+import { createPiAdapter, piBridgeSpec } from './pi.js';
+import { createCopilotAdapter } from './copilot.js';
+import { createOhMyPiAdapter, ompBridgeSpec } from './oh-my-pi.js';
+import { createKimiAdapter } from './kimi.js';
+import { createGrokAdapter, grokBridgeSpec } from './grok.js';
+import { createKiroCliAdapter } from './kiro-cli.js';
+import { createReasonixAdapter } from './reasonix.js';
+import { codebuddyBridgeSpec, createCodebuddyAdapter } from './codebuddy.js';
 
 /**
  * The first CLI executable (or nested runner dependency) before shell
@@ -386,7 +397,7 @@ export async function createCliAdapter(id: CliId, pathOverride?: string, opts?: 
 }
 
 // tgmux: only the adapters ported so far (see the switch below).
-export { createClaudeCodeAdapter, createCodexAdapter, createOpenCodeAdapter, createOpenCode2Adapter, createAntigravityAdapter };
+export { createClaudeCodeAdapter, createCodexAdapter, createCursorAdapter, createOpenCodeAdapter, createOpenCode2Adapter, createMiMoCodeAdapter, createAntigravityAdapter, createHermesAdapter, createPiAdapter, createCopilotAdapter, createOhMyPiAdapter, createKimiAdapter, createGrokAdapter, createKiroCliAdapter, createReasonixAdapter, createCodebuddyAdapter };
 
 /** The CLI id a session actually runs with.
  *
@@ -412,6 +423,17 @@ export function createCliAdapterSync(id: CliId, pathOverride?: string, opts?: Cl
     case 'opencode2': return createOpenCode2Adapter(pathOverride);
     // tgmux: the terminal transport only (botmux's ACP transport runs its own runner; tgmux has the acp driver).
     case 'antigravity': return createAntigravityAdapter(pathOverride);
+    case 'cursor': return createCursorAdapter(pathOverride);
+    case 'mimocode': return createMiMoCodeAdapter(pathOverride);
+    case 'hermes': return createHermesAdapter(pathOverride);
+    case 'pi': return createPiAdapter(pathOverride);
+    case 'copilot': return createCopilotAdapter(pathOverride);
+    case 'oh-my-pi': return createOhMyPiAdapter(pathOverride);
+    case 'kimi': return createKimiAdapter(pathOverride);
+    case 'grok': return createGrokAdapter(pathOverride);
+    case 'kiro-cli': return createKiroCliAdapter(pathOverride);
+    case 'reasonix': return createReasonixAdapter(pathOverride);
+    case 'codebuddy': return createCodebuddyAdapter(pathOverride);
     default:
       // A session persisted on a removed CLI (e.g. switched with `/cli gemini`)
       // fails with the migration notice, not a bare "unknown adapter".
@@ -453,6 +475,11 @@ export function bridgeSpecFor(cliId: string | undefined): StructuredBridgeSpec |
   switch (cliId) {
     case 'codex': return codexBridgeSpec;
     case 'antigravity': return antigravityBridgeSpec;
+    case 'cursor': return cursorBridgeSpec;
+    case 'pi': return piBridgeSpec;
+    case 'oh-my-pi': return ompBridgeSpec;
+    case 'grok': return grokBridgeSpec;
+    case 'codebuddy': return codebuddyBridgeSpec;
     default: return undefined;
   }
 }

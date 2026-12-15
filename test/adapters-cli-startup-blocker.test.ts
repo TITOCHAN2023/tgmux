@@ -113,4 +113,16 @@ describe('detectCliStartupBlocker', () => {
     expect(startupBlockerKey(blocker)).toBe('folder_trust:/root/example-project');
     expect(startupBlockerKey({ kind: 'login', rule: 'x' })).toBe('login:');
   });
+
+  // tgmux: Antigravity CLI 1.5.30 first-run onboarding, captured with a fresh HOME.
+  it('reports both Antigravity onboarding pages as first_run and quotes the dialog', () => {
+    const color = detectCliStartupBlocker(fixture('antigravity-1.5.30-onboarding-color-scheme.txt'))!;
+    expect(color).toMatchObject({ kind: 'first_run', rule: 'antigravity-onboarding-color-scheme' });
+    expect(color.excerpt!.split('\n')[0]).toBe('Welcome to Antigravity CLI!');
+    expect(color.excerpt!.includes('│')).toBe(false);
+    expect(color.excerpt!.includes('[Next]')).toBe(true);
+    const terms = detectCliStartupBlocker(fixture('antigravity-1.5.30-onboarding-terms.txt'))!;
+    expect(terms).toMatchObject({ kind: 'first_run', rule: 'antigravity-onboarding-terms' });
+    expect(terms.excerpt!.includes('Yes, I agree to help improve Antigravity CLI')).toBe(true);
+  });
 });

@@ -3,9 +3,10 @@
  * node:assert, so those tests stay as written in botmux (test/adapters-*.test.ts).
  */
 import assert from 'node:assert/strict';
-import { after as nodeAfter, afterEach as nodeAfterEach, before as nodeBefore, beforeEach as nodeBeforeEach, describe as nodeDescribe, it as nodeIt } from 'node:test';
+import { mock as nodeMock, after as nodeAfter, afterEach as nodeAfterEach, before as nodeBefore, beforeEach as nodeBeforeEach, describe as nodeDescribe, it as nodeIt } from 'node:test';
 
 export const describe = Object.assign((name: string, fn: () => void) => nodeDescribe(name, fn), {
+  sequential: (name: string, fn: () => void) => nodeDescribe(name, fn),
   skip: nodeDescribe.skip,
   only: nodeDescribe.only,
   skipIf: (cond: unknown) => (name: string, fn: () => void) => (cond ? nodeDescribe.skip(name, fn) : nodeDescribe(name, fn)),
@@ -65,8 +66,13 @@ function dropUndefined(v: unknown): unknown {
 }
 
 /** vitest `expect.any(Ctor)`: an asymmetric matcher inside toEqual / toMatchObject. */
-class AnyOf {
-  constructor(readonly ctor: any) {}
+/** Base of the asymmetric matchers (expect.any / objectContaining / stringMatching). */
+abstract class Asym {
+  abstract test(v: unknown): boolean;
+}
+
+class AnyOf extends Asym {
+  constructor(readonly ctor: any) { super(); }
   test(v: unknown): boolean {
     const c = this.ctor;
     if (c === String) return typeof v === 'string' || v instanceof String;
@@ -79,14 +85,14 @@ class AnyOf {
 }
 
 function hasAny(v: unknown): boolean {
-  if (v instanceof AnyOf) return true;
+  if (v instanceof Asym) return true;
   if (Array.isArray(v)) return v.some(hasAny);
   if (v && typeof v === 'object') return Object.values(v).some(hasAny);
   return false;
 }
 
 function anyEqual(a: unknown, e: unknown): boolean {
-  if (e instanceof AnyOf) return e.test(a);
+  if (e instanceof Asym) return e.test(a);
   if (Array.isArray(e)) return Array.isArray(a) && a.length === e.length && e.every((x, i) => anyEqual(a[i], x));
   if (e && typeof e === 'object') {
     if (!a || typeof a !== 'object') return false;
@@ -113,7 +119,7 @@ function looseEqualPlain(a: unknown, b: unknown): boolean {
 
 /** vitest toMatchObject: every key of `expected` matches recursively (arrays element-wise). */
 function matchesObject(a: unknown, e: unknown): boolean {
-  if (e instanceof AnyOf) return e.test(a);
+  if (e instanceof Asym) return e.test(a);
   if (Array.isArray(e)) return Array.isArray(a) && a.length === e.length && e.every((x, i) => matchesObject(a[i], x));
   if (e && typeof e === 'object' && !(e instanceof RegExp)) {
     if (!a || typeof a !== 'object') return false;
@@ -147,6 +153,8 @@ function matchers(actual: unknown, negate: boolean) {
     toMatchObject: (b: unknown) => check(matchesObject(actual, b), `expected ${JSON.stringify(actual)} to match object ${JSON.stringify(b)}`),
     toBeGreaterThan: (n: number) => check((actual as number) > n, `expected ${String(actual)} > ${n}`),
     toBeGreaterThanOrEqual: (n: number) => check((actual as number) >= n, `expected ${String(actual)} >= ${n}`),
+    toHaveProperty: (k: string, v?: unknown) => check(actual != null && Object.prototype.hasOwnProperty.call(actual, k) && (v === undefined || looseEqual((actual as any)[k], v)), `expected property ${k}`),
+    toBeLessThanOrEqual: (n: number) => check((actual as number) <= n, `expected ${String(actual)} <= ${n}`),
     toBeLessThan: (n: number) => check((actual as number) < n, `expected ${String(actual)} < ${n}`),
     toContainEqual: (x: unknown) => check(Array.isArray(actual) && actual.some((a) => looseEqual(a, x)), `expected ${JSON.stringify(actual)} to contain ${JSON.stringify(x)}`),
     toThrow: (m?: string | RegExp) => {
@@ -161,6 +169,9 @@ function matchers(actual: unknown, negate: boolean) {
       const ok = threw && (m === undefined || (typeof m === 'string' ? msg.includes(m) : m.test(msg)));
       check(ok, `expected function to throw${m ? ` ${String(m)}` : ''}`);
     },
+    toHaveBeenCalled: () => check(callsOf(actual).length > 0, 'expected the mock to have been called'),
+    toHaveBeenCalledTimes: (n: number) => check(callsOf(actual).length === n, `expected ${n} calls, got ${callsOf(actual).length}`),
+    toHaveBeenCalledWith: (...args: unknown[]) => check(callsOf(actual).some((c) => looseEqual(c, args)), `expected a call with ${JSON.stringify(args)}`),
     toHaveLength: (n: number) => check((actual as any)?.length === n, `expected length ${n}, got ${(actual as any)?.length}`),
   };
 }
@@ -172,3 +183,65 @@ export function expect(actual: unknown) {
 }
 
 expect.any = (ctor: unknown) => new AnyOf(ctor);
+class ObjectContaining extends Asym {
+  constructor(readonly expected: object) { super(); }
+  test(v: unknown): boolean { return matchesObject(v, this.expected); }
+}
+class StringMatching extends Asym {
+  constructor(readonly pattern: string | RegExp) { super(); }
+  test(v: unknown): boolean { return typeof v === 'string' && (typeof this.pattern === 'string' ? v.includes(this.pattern) : this.pattern.test(v)); }
+}
+expect.objectContaining = (o: object) => new ObjectContaining(o);
+expect.stringMatching = (p: string | RegExp) => new StringMatching(p);
+
+// ---- vi: the mock helpers the ported tests use (fn / spyOn / fake Date).
+type MockFn = ((...args: unknown[]) => unknown) & {
+  mock: { calls: unknown[][]; results: { type: 'return' | 'throw'; value: unknown }[] };
+  mockImplementation(f: (...args: any[]) => unknown): MockFn;
+  mockReturnValue(v: unknown): MockFn;
+  mockResolvedValue(v: unknown): MockFn;
+  mockRejectedValue(v: unknown): MockFn;
+  mockRestore(): void;
+};
+function callsOf(f: unknown): unknown[][] {
+  const calls = (f as MockFn | undefined)?.mock?.calls;
+  assert.ok(Array.isArray(calls), 'expected a vi.fn() / vi.spyOn() mock');
+  return calls;
+}
+function makeMock(impl?: (...args: any[]) => unknown, restore?: () => void): MockFn {
+  let current = impl;
+  const f = function (this: unknown, ...args: unknown[]) {
+    f.mock.calls.push(args);
+    try {
+      const value = current ? current.apply(this, args) : undefined;
+      f.mock.results.push({ type: 'return', value });
+      return value;
+    } catch (e) {
+      f.mock.results.push({ type: 'throw', value: e });
+      throw e;
+    }
+  } as MockFn;
+  f.mock = { calls: [], results: [] };
+  f.mockImplementation = (g) => { current = g; return f; };
+  f.mockReturnValue = (v) => { current = () => v; return f; };
+  f.mockResolvedValue = (v) => { current = () => Promise.resolve(v); return f; };
+  f.mockRejectedValue = (v) => { current = () => Promise.reject(v); return f; };
+  f.mockRestore = () => restore?.();
+  return f;
+}
+const spies: MockFn[] = [];
+export const vi = {
+  fn: (impl?: (...args: any[]) => unknown) => makeMock(impl),
+  spyOn<T extends object>(obj: T, key: keyof T & string): MockFn {
+    const original = (obj as any)[key];
+    const spy = makeMock((...args: unknown[]) => original.apply(obj, args), () => { (obj as any)[key] = original; });
+    (obj as any)[key] = spy;
+    spies.push(spy);
+    return spy;
+  },
+  restoreAllMocks: () => { while (spies.length) spies.pop()!.mockRestore(); },
+  useFakeTimers: () => { nodeMock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] } as any); },
+  setSystemTime: (t: Date | number) => { nodeMock.timers.setTime(+t); },
+  advanceTimersByTime: (ms: number) => { nodeMock.timers.tick(ms); },
+  useRealTimers: () => { nodeMock.timers.reset(); },
+};
