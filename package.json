@@ -28,7 +28,7 @@
     "typecheck": "tsc -p . --noEmit",
     "start": "node dist/cli.js start",
     "test": "node --import tsx --import ./test/fixtures/locale-pin.ts --import ./test/fixtures/isolate.ts --test test/*.test.ts",
-    "prepare": "node scripts/prepare.mjs"
+    "prepare": "tsc -p ."
   },
   "engines": {
     "node": ">=20"
