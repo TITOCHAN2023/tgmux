@@ -20,7 +20,7 @@ export function virtualTarget(bot?: string): Target {
   return { chatId: VIRTUAL_CHAT, threadId, ...(bot ? { bot } : {}) };
 }
 
-const SEND_METHODS = new Set(['send', 'sendFile', 'sendPhoto']);
+const SEND_METHODS = new Set(['send', 'sendFile', 'sendPhoto', 'sendMediaGroup']);
 
 function plain(html: string): string {
   return html.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
@@ -47,7 +47,7 @@ export function virtualSink<T extends Transport>(inner: T, sessionFor: (t: Targe
         if (!SEND_METHODS.has(name) || !t || typeof t !== 'object') return r;
         return Promise.resolve(r).then((id) => {
           try {
-            const content = name === 'send' ? plain(String(args[1] ?? '')) : name === 'sendFile' ? String(args[1] ?? '') : String((args[2] as { caption?: string } | undefined)?.caption ?? '');
+            const content = name === 'send' ? plain(String(args[1] ?? '')) : name === 'sendFile' ? String(args[1] ?? '') : name === 'sendMediaGroup' ? (args[1] as string[]).join('\n') : String((args[2] as { caption?: string } | undefined)?.caption ?? '');
             events.emit('outbound.send', {
               bot: t.bot,
               chatId: t.chatId,

@@ -13,9 +13,10 @@ import * as dashboard from './dashboard.js';
 import * as i18n from './i18n.js';
 import * as integrations from './integrations.js';
 import * as prompts from './prompts.js';
+import * as turn from './turn.js'; // ---- chatcore
 import * as workflow from './workflow.js';
 
-export const AREAS = { adapters, automation, chat, cli, core, dashboard, i18n, integrations, prompts, workflow };
+export const AREAS = { adapters, automation, chat, cli, core, dashboard, i18n, integrations, prompts, turn, workflow };
 
 export const zhTW = {
   ...adapters.zhTW,
@@ -27,6 +28,7 @@ export const zhTW = {
   ...i18n.zhTW,
   ...integrations.zhTW,
   ...prompts.zhTW,
+  ...turn.zhTW,
   ...workflow.zhTW,
 };
 
@@ -42,5 +44,6 @@ export const en: Record<MessageKey, string> = {
   ...i18n.en,
   ...integrations.en,
   ...prompts.en,
+  ...turn.en,
   ...workflow.en,
 };

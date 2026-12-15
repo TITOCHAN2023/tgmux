@@ -124,6 +124,7 @@ test('transport chain: every wrapper forwards every method of the Transport inte
     send: [t, 'hi', {}],
     edit: [t, 1, 'hi', {}],
     sendFile: [t, '/dev/null', 'cap'],
+    sendMediaGroup: [t, ['/dev/null', '/dev/null'], { caption: 'c' }],
     typing: [t],
     react: [t, 1, '👀'],
     createTopic: [5, 'topic', 'main'],

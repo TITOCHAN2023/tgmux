@@ -24,6 +24,14 @@ export interface SendOpts {
   rich?: boolean;
 }
 
+/** ---- chatcore: where a file goes (reply link) and how its caption is parsed. */
+export interface FileOpts {
+  /** Reply to this message (the answer the file belongs to). */
+  replyTo?: number;
+  /** The caption is Telegram HTML (else plain text). */
+  html?: boolean;
+}
+
 /** Bot API 10.3 draft options: a native stop button (Update stopped_message_generation). */
 export interface DraftOpts {
   canStop?: boolean;
@@ -35,7 +43,9 @@ export interface DraftOpts {
 export interface Transport {
   send(t: Target, html: string, opts?: SendOpts): Promise<number>;
   edit(t: Target, messageId: number, html: string, opts?: SendOpts): Promise<void>;
-  sendFile(t: Target, file: string, caption?: string): Promise<void>;
+  sendFile(t: Target, file: string, caption?: string, opts?: FileOpts): Promise<void>;
+  /** ---- chatcore: 2–10 images as one album (sendMediaGroup); the HTML caption goes on the first. Throws where unsupported. */
+  sendMediaGroup?(t: Target, files: string[], opts?: FileOpts & { caption?: string }): Promise<void>;
   typing(t: Target): Promise<void>;
   react(t: Target, messageId: number, emoji: string): Promise<void>;
   /** Create a forum topic (forum supergroup, or private chat with topics) and return its thread id. Throws where topics are unsupported. */

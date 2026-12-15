@@ -20,6 +20,7 @@ import type { IpcRequest } from './ipc.js';
 import { log, warn } from './log.js';
 import { escapeHtml, mdToHtml } from './render.js';
 import { ReplyStream, type ReplySnapshot } from './reply.js';
+import { classifyFailure } from './error-classify.js'; // ---- chatcore
 import { capturePane, DisplayHub, type DisplayMode } from './display.js';
 import { AcpRunner } from './runners/acp.js';
 import { CodexAppRunner, CodexTmuxRunner } from './runners/codex.js';
@@ -82,6 +83,11 @@ interface Live {
   draining?: boolean;
   /** Resolved when the current turn ends (commands that must not type into a CLI still winding down). */
   settleWaiters?: (() => void)[];
+  // ---- chatcore
+  /** Messages that joined the running turn (👀): marked ✅ when the turn that absorbed them ends. */
+  joined?: { target: Target; id: number }[];
+  /** Who stopped the running turn (shown on the interrupted card). */
+  stoppedBy?: string;
   /** Model the CLI reported (transcript / protocol usage), shown on the card over the configured one. */
   observedModel?: string;
 }
@@ -99,8 +105,8 @@ interface PendingAsk {
   /** Option ids and labels, indexed by the button number. */
   options?: string[];
   labels?: string[];
-  /** IPC-backed request (Claude PermissionRequest hook): resolved with the chosen option id, or undefined when withdrawn. */
-  resolve?: (optionId: string | undefined) => void;
+  /** IPC-backed request (Claude PermissionRequest hook): resolved with the chosen option id, or undefined when withdrawn; `said` = denied by a text reply. */
+  resolve?: (optionId: string | undefined, said?: string) => void;
   /** Time it was opened (the Notification fallback skips prompts a PermissionRequest already covers). */
   openedAt?: number;
 }
@@ -118,6 +124,8 @@ export interface InboundMessage {
   /** sendmode: sender and chat for the <sender> / <chat> envelope. */
   from?: SenderInfo;
   chat?: ChatInfo;
+  /** ---- chatcore: spoken to directly (private chat, @bot, reply to the bot): a no-reply turn keeps its card. */
+  direct?: boolean;
   /**
    * Automation (schedules / hand-offs): post this notice first; suppress the streamed reply when silent; throw on failure.
    * `agent` / `model` apply only when this message creates the session.
@@ -308,6 +316,7 @@ export class Manager {
     try {
       while (live.afterFinal?.length && !this.afterFinalPending(live)) {
         const it = live.afterFinal.shift()!;
+        if (it.m.messageId && !it.m.auto) void this.reactDone(it.m.target, it.m.messageId); // ---- chatcore: 👀 → ✅
         await this.handleMessage(it.m).then(it.resolve, it.reject);
       }
     } finally {
@@ -381,7 +390,7 @@ export class Manager {
     const extra = /^\/[\w:-]+(\s|$)/.test(m.text.trim()) ? undefined : this.chat?.turnContext?.(rec);
     const context = [missed, extra].filter(Boolean).join('\n') || undefined;
     if (extra && !this.sendMode.send) prompt = `${extra}\n\n${prompt}`;
-    const sendInfo = { text: m.text, sender: m.from ?? (m.fromId ? { id: m.fromId } : undefined), chat: m.chat, attachments: m.attachments, context, messageId: m.messageId, automated: !!m.auto, silent: !!m.auto?.silent };
+    const sendInfo = { text: m.text, sender: m.from ?? (m.fromId ? { id: m.fromId } : undefined), chat: m.chat, attachments: m.attachments, context, messageId: m.messageId, automated: !!m.auto, silent: !!m.auto?.silent, direct: !!m.direct };
     const joining = live.busy && !(this.sendMode.send && live.reply && !live.reply.running && !m.auto?.silent);
     this.sendMode.beginTurn(live, sendInfo, joining);
     if (m.auto?.silent && !live.busy) {
@@ -390,9 +399,13 @@ export class Manager {
       this.creds.beginTurn(rec.id);
     } else if (joining) {
       // Claude queues it; the answer lands in the running reply or a new one.
-      if (m.messageId) await this.tx.react(m.target, m.messageId, '👀').catch(() => {});
+      if (m.messageId) {
+        await this.tx.react(m.target, m.messageId, '👀').catch(() => {});
+        if (!m.auto) (live.joined ??= []).push({ target: m.target, id: m.messageId }); // ---- chatcore: ✅ at turn end
+      }
     } else {
-      live.reply = this.newReply(live, m.messageId);
+      // ---- chatcore: a cold start opens the card as 「啟動中」 until the CLI is up
+      live.reply = this.newReply(live, m.messageId, undefined, { starting: !live.runner?.alive() });
       live.busy = true;
       this.creds.beginTurn(rec.id);
       await live.reply.begin();
@@ -403,6 +416,7 @@ export class Manager {
 
     try {
       const runner = await this.ensureRunner(live);
+      live.reply?.started(); // ---- chatcore
       // A new turn: remember where it starts, so a daemon restart can pick the reply up again.
       if (opened && live.reply === opened && !rec.turn) {
         runner.turnStarted?.();
@@ -443,11 +457,11 @@ export class Manager {
     return this.store.activeFor(keyOf(target))?.agent ?? this.prefAgent(keyOf(target));
   }
 
-  async command(target: Target, cmd: string, arg: string): Promise<string | undefined> {
-    return withTargetLocale(target, () => this.commandIn(target, cmd, arg));
+  async command(target: Target, cmd: string, arg: string, from?: { id: number; name?: string }): Promise<string | undefined> {
+    return withTargetLocale(target, () => this.commandIn(target, cmd, arg, from));
   }
 
-  private async commandIn(target: Target, cmd: string, arg: string): Promise<string | undefined> {
+  private async commandIn(target: Target, cmd: string, arg: string, from?: { id: number; name?: string }): Promise<string | undefined> {
     const key = keyOf(target);
     const rec = this.store.activeFor(key);
     const live = rec ? this.live.get(rec.id) : undefined;
@@ -462,7 +476,7 @@ export class Manager {
       }
       case 'stop': {
         if (!live?.busy) return t('core.manager.stop.none');
-        await this.interrupt(live);
+        await this.interrupt(live, from ? t('turn.stop.byCommand', { name: from.name || String(from.id) }) : undefined);
         return undefined;
       }
       case 'status':
@@ -504,7 +518,10 @@ export class Manager {
       case 'close': {
         if (!rec) return t('core.manager.noSessionHere');
         await this.closeSession(rec);
-        return rec.title ? t('core.manager.close.doneTitled', { id: rec.id.slice(0, 8), title: escapeHtml(rec.title) }) : t('core.manager.close.done', { id: rec.id.slice(0, 8) });
+        // ---- chatcore: botmux session-closed card: ▶️ resume button and the CLI's own resume command
+        const card = this.closedCard(rec);
+        await this.tx.send(target, card.html, { buttons: card.buttons });
+        return '';
       }
       case 'screenshot': // display
       case 'shot':
@@ -520,14 +537,14 @@ export class Manager {
   }
 
   /** Inline-button callback. Returns the toast text. */
-  async onButton(data: string, userId?: number): Promise<string> {
+  async onButton(data: string, userId?: number, userName?: string): Promise<string> {
     // Buttons carry a session id or ask token, not a chat: run in that session's chat locale.
     const [k0, id0] = data.split(':');
     const tgt = k0 === 'aq' ? this.asks.get(id0)?.target : id0 ? this.store.get(id0)?.target : undefined;
-    return withTargetLocale(tgt, () => this.onButtonIn(data, userId));
+    return withTargetLocale(tgt, () => this.onButtonIn(data, userId, userName));
   }
 
-  private async onButtonIn(data: string, userId?: number): Promise<string> {
+  private async onButtonIn(data: string, userId?: number, userName?: string): Promise<string> {
     const [kind, id, key] = data.split(':');
     if (kind === 'aq') return this.onAskButton(id, key);
     if (kind === 'rs') return this.resumeButton(id);
@@ -535,7 +552,7 @@ export class Manager {
     if (kind === 'stop') {
       const live = this.live.get(id);
       if (!live?.busy) return t('core.manager.btn.alreadyDone');
-      await this.interrupt(live);
+      await this.interrupt(live, userName || userId ? t('turn.stop.byButton', { name: userName || String(userId) }) : undefined);
       this.display.poke(live.rec);
       return t('core.manager.btn.stopping');
     }
@@ -579,7 +596,9 @@ export class Manager {
     if (kind === 'tk') {
       const keys = key === 'esc' ? ['Escape'] : key === 'enter' ? ['Enter'] : [key];
       await live.runner.sendKeys?.(...keys);
-      await this.closeAsk(id, key === 'esc' ? t('core.manager.ask.escPressed') : t('core.manager.ask.picked', { key }));
+      // ---- chatcore: the result names the option picked, not its key
+      const label = ask.labels?.[ask.options?.indexOf(key) ?? -1] ?? key;
+      await this.closeAsk(id, key === 'esc' ? t('core.manager.ask.escPressed') : t('core.manager.ask.picked', { key: label }));
       this.display.poke(live.rec);
       // Rejecting a tool in the TUI ends the turn without a Stop hook.
       if (key === 'esc' && live.busy) await this.endTurn(live, 'interrupted');
@@ -593,13 +612,13 @@ export class Manager {
     title: string,
     body: string,
     buttons: { text: string; data: (tok: string) => string }[],
-    perm?: { requestId?: string; options: string[]; labels: string[]; resolve?: (optionId: string | undefined) => void },
+    perm?: { requestId?: string; options: string[]; labels: string[]; resolve?: (optionId: string | undefined, said?: string) => void },
   ) {
     const tok = crypto.randomBytes(5).toString('hex');
     const ask: PendingAsk = { sessionId: live.rec.id, target: live.rec.target, title, openedAt: Date.now(), ...perm };
     this.asks.set(tok, ask);
     // ---- events (src/events.ts)
-    events.emit('session.requires_attention', { ...whereOf(live.rec, botOf(live.rec.target)), reason: perm ? 'permission_request' : 'prompt', message: title.replace(/<[^>]+>/g, '') });
+    events.emit('session.requires_attention', { ...whereOf(live.rec, botOf(live.rec.target)), reason: perm?.resolve || perm?.requestId ? 'permission_request' : 'prompt', message: title.replace(/<[^>]+>/g, '') });
     live.reply?.waiting(true);
     const btns = buttons.map((b) => ({ text: b.text, data: b.data(tok) }));
     try {
@@ -698,9 +717,11 @@ export class Manager {
     const detail = describeToolInput(req.input);
     return new Promise((resolve) => {
       let timer: NodeJS.Timeout | undefined;
-      const done = (opt: string | undefined, timedOut = false) => {
+      const done = (opt: string | undefined, timedOut = false, said?: string) => {
         clearTimeout(timer);
         if (timedOut) resolve({ decision: 'deny', reason: `Nobody answered this permission request in Telegram within ${Math.round(timeoutMs / 60_000)} minutes, so tgmux denied it. Ask the user in your reply if you still need it.` });
+        // ---- chatcore: denied by a text reply: the user's words are the reason (botmux)
+        else if (said !== undefined) resolve({ decision: 'deny', reason: `The user denied this in Telegram and said: ${said}` });
         else resolve({ decision: (options as string[]).includes(opt ?? '') ? (opt as PermDecision) : null });
       };
       void this.openAsk(
@@ -708,7 +729,7 @@ export class Manager {
         t('core.manager.perm.titleTool', { agent: escapeHtml(rec.agent), tool: escapeHtml(tool) }),
         detail ? `<pre>${escapeHtml(detail)}</pre>` : '',
         options.map((o, i) => ({ text: labels[o], data: (t: string) => `pp:${t}:${i}` })),
-        { options, labels: options.map((o) => labels[o]), resolve: (opt) => done(opt) },
+        { options, labels: options.map((o) => labels[o]), resolve: (opt: string | undefined, said?: string) => done(opt, false, said) },
       ).then((tok) => {
         timer = setTimeout(() => {
           const a = this.asks.get(tok);
@@ -796,6 +817,7 @@ export class Manager {
     const text = m.text.trim();
     if (!text) return false;
     const key = keyOf(m.target);
+    if (!m.auto && (await this.denyByText(m, text))) return true; // ---- chatcore
     for (const q of this.questions.values()) {
       if (keyOf(q.target) !== key) continue;
       const cur = q.questions[q.idx];
@@ -805,6 +827,83 @@ export class Manager {
       return true;
     }
     return false;
+  }
+
+  /**
+   * ---- chatcore (botmux: a text reply while a permission card is open = deny, the text is the reason):
+   * the text never reaches the CLI while its dialog is up. A hook-backed request is denied with the
+   * text as the reason; a structured one (ACP / app-server) is denied and the text follows as the
+   * next message; a dialog read off the screen gets Esc, and the text runs as the next turn.
+   */
+  private async denyByText(m: InboundMessage, text: string): Promise<boolean> {
+    const key = keyOf(m.target);
+    const hit = [...this.asks.entries()].find(([, a]) => keyOf(a.target) === key);
+    if (!hit) return false;
+    const [tok, ask] = hit;
+    const live = this.live.get(ask.sessionId);
+    if (m.messageId) void this.tx.react(m.target, m.messageId, '✍').catch(() => {});
+    const result = t('turn.perm.deniedWith', { reason: snippet(text, 300) });
+    if (ask.resolve) {
+      // PermissionRequest hook: deny, with the user's words as the reason Claude sees.
+      const resolve = ask.resolve;
+      ask.resolve = undefined;
+      resolve('deny', text);
+      await this.closeAsk(tok, result);
+      return true;
+    }
+    if (ask.requestId && live?.runner?.answerPermission) {
+      const i = (ask.options ?? []).findIndex((o, n) => /deny|reject|cancel|decline|abort|no\b/i.test(`${o} ${ask.labels?.[n] ?? ''}`));
+      const opt = ask.options?.[i >= 0 ? i : (ask.options?.length ?? 1) - 1];
+      if (opt !== undefined) live.runner.answerPermission(ask.requestId, opt);
+      await this.closeAsk(tok, result);
+      return false; // the text continues as a message (the dialog is gone)
+    }
+    // Dialog read off the TUI screen: Esc rejects it (and ends Claude's turn); the text is the next turn.
+    if (live?.runner) {
+      await live.runner.sendKeys?.('Escape');
+      await new Promise((r) => setTimeout(r, 300)); // let the dialog close before the text is typed
+      await this.closeAsk(tok, result);
+      if (live.busy) await this.endTurn(live, 'interrupted', t('turn.perm.deniedNote'));
+      return false;
+    }
+    await this.closeAsk(tok, t('core.manager.ask.expiredExited'));
+    return false;
+  }
+
+  /** ---- chatcore: 👀 → ✅ on a message whose turn consumed it (👌 where Telegram refuses ✅ as a reaction). */
+  private doneEmoji = '✅';
+  private async reactDone(target: Target, id: number): Promise<void> {
+    try {
+      await this.tx.react(target, id, this.doneEmoji);
+    } catch (e: any) {
+      if (this.doneEmoji === '👌' || !/REACTION_INVALID|reaction/i.test(String(e?.description ?? e?.message ?? e))) return;
+      this.doneEmoji = '👌';
+      await this.tx.react(target, id, this.doneEmoji).catch(() => {});
+    }
+  }
+
+  /** ---- chatcore: may a reply attach this local file (Markdown image)? Same rule as `tgmux send --files`. */
+  private mayPostFile(rec: SessionRec, file: string): boolean {
+    try {
+      if (!fs.statSync(file).isFile() || fs.statSync(file).size > MAX_UPLOAD) return false;
+      this.checkSendFiles(rec, [file]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** ---- chatcore: botmux buildSessionClosedCard: title, what ended, ▶️ resume, the CLI's resume command, the directory. */
+  private closedCard(rec: SessionRec): { html: string; buttons: Button[][] } {
+    const cmd = resumeCommand(this.cfg.agents[rec.agent], rec.cliSessionId);
+    const lines = [
+      t('turn.closed.title'),
+      `<b>${escapeHtml(rec.title || snippet(rec.lastPrompt, 40) || rec.agent)}</b> · <code>${rec.id.slice(0, 8)}</code>`,
+      t('turn.closed.terminated', { agent: escapeHtml(rec.agent) }) + (cmd ? t('turn.closed.resumeOrRun') : t('turn.closed.resumeOnly')),
+      ...(cmd ? [`<pre>${escapeHtml(cmd)}</pre>`] : rec.cliSessionId ? [] : [t('turn.closed.noCliSession')]),
+      t('turn.closed.dir', { cwd: escapeHtml(rec.cwd) }),
+    ];
+    return { html: lines.join('\n'), buttons: [[{ text: t('turn.closed.btnResume'), data: `rs:${rec.id}` }]] };
   }
 
   private async nextQuestion(q: Questionnaire, answer: string[]): Promise<void> {
@@ -1565,7 +1664,7 @@ export class Manager {
   async interruptById(id: string): Promise<boolean> {
     const live = this.live.get(id);
     if (!live?.busy || live.rec.status !== 'active') return false;
-    await this.interrupt(live);
+    await this.interrupt(live, t('turn.stop.dashboard'));
     return true;
   }
 
@@ -1915,7 +2014,7 @@ export class Manager {
     for (const live of this.live.values()) {
       if (live.busy && live.reply?.nativeDraftId === draftId && live.rec.target.chatId === target.chatId) {
         log(`draft stop: interrupting ${live.rec.id.slice(0, 8)}`);
-        await this.interrupt(live);
+        await this.interrupt(live, t('turn.stop.native'));
         this.display.poke(live.rec);
         return;
       }
@@ -2042,7 +2141,7 @@ export class Manager {
     this.store.close(rec);
   }
 
-  private newReply(live: Live, replyTo?: number, resume?: ReplySnapshot, o: { quiet?: boolean } = {}): ReplyStream {
+  private newReply(live: Live, replyTo?: number, resume?: ReplySnapshot, o: { quiet?: boolean; starting?: boolean } = {}): ReplyStream {
     live.turnUsage = undefined;
     live.turnCtx = undefined;
     live.replyTo = replyTo;
@@ -2072,6 +2171,10 @@ export class Manager {
       onState: (snap) => {
         if (live.reply === reply && live.rec.turn) this.saveTurn(live, undefined, snap);
       },
+      // ---- chatcore
+      starting: o.starting,
+      timeZone: process.env.TGMUX_TIMEZONE || this.cfg.timezone,
+      allowFile: (f: string) => this.mayPostFile(rec, f),
     });
     if (tmuxed && !o.quiet) this.display.turnStart(rec);
     this.showRuntime(live, reply);
@@ -2094,6 +2197,11 @@ export class Manager {
     void this.expireAsks(live.rec.id);
     const reply = live.reply;
     live.reply = undefined;
+    // ---- chatcore: joined messages were absorbed (👀 → ✅); who stopped an interrupted turn; failure classification
+    for (const j of live.joined?.splice(0) ?? []) void this.reactDone(j.target, j.id);
+    if (state === 'interrupted' && !note && live.stoppedBy) note = live.stoppedBy;
+    live.stoppedBy = undefined;
+    const failure = state === 'error' ? classifyFailure(note) : undefined;
     if (reply) {
       live.lastReply = reply;
       live.lastReplyAt = Date.now();
@@ -2119,7 +2227,7 @@ export class Manager {
     // The final screenshot first, then the final reply, so the answer is the last message.
     const shotShown = this.display.isLive(live.rec);
     await this.display.turnEnd(live.rec).catch((e) => warn('final screenshot', e?.message));
-    if (reply?.running) await reply.finish(state, note ?? observeNote, { repost: shotShown && !reply.native() });
+    if (reply?.running) await reply.finish(state, note ?? observeNote, { repost: shotShown && !reply.native(), failure });
     try {
       this.chat?.onTurnEnd?.(live.rec, state, note);
     } catch (e: any) {
@@ -2150,8 +2258,9 @@ export class Manager {
     return undefined;
   }
 
-  private async interrupt(live: Live): Promise<void> {
+  private async interrupt(live: Live, by?: string): Promise<void> {
     live.interrupting = true;
+    if (by) live.stoppedBy = by; // ---- chatcore: shown on the interrupted card
     this.expireQuestions(live.rec.id);
     const selfEnds = await live.runner?.interrupt();
     if (!selfEnds) await this.endTurn(live, 'interrupted');
@@ -2378,11 +2487,18 @@ export class Manager {
             ? options.map((m) => ({ text: `${m[1]}. ${m[2].slice(0, 28)}`, data: (t: string) => `tk:${t}:${m[1]}` }))
             : [{ text: selected ? t('core.manager.prompt.enterOption', { option: selected.slice(0, 40) }) : t('core.manager.prompt.enter'), data: (t: string) => `tk:${t}:enter` }];
           buttons.push({ text: t('core.manager.perm.esc'), data: (tok: string) => `tk:${tok}:esc` });
+          // ---- chatcore: the dialog's own first line ("Bash command") is the title, not the
+          // notification text; the option labels are kept for the result.
+          const first = lines.findIndex((l) => /^\s*(?:❯\s*)?\d\.\s/.test(l));
+          let head = first;
+          while (head > 0 && !/^\s*[●⏺✻✳·*]\s/.test(lines[head - 1]) && first - head < 8) head--;
+          const heading = first > 0 ? lines.slice(head, first).map((l) => l.trim()).find(Boolean) : undefined;
           await this.openAsk(
             live,
-            t('core.manager.prompt.title', { agent: escapeHtml(live.rec.agent), message: escapeHtml(message) }),
+            t('core.manager.prompt.title', { agent: escapeHtml(live.rec.agent), message: escapeHtml(heading || message) }),
             `${t('core.manager.prompt.hint')}\n<pre>${escapeHtml(lines.slice(-14).join('\n').slice(-2500))}</pre>`,
             buttons,
+            options.length ? { options: options.map((m) => m[1]), labels: options.map((m) => m[2]) } : undefined,
           );
         })().catch((e) => warn('prompt forward', e?.message));
       },
@@ -2584,6 +2700,15 @@ export class Manager {
 }
 
 export class UserError extends Error {}
+
+/** ---- chatcore: the CLI's own command to resume a session in a terminal (botmux cliResumeCommand), when it has one. */
+export function resumeCommand(spec: AgentSpec | undefined, cliSessionId: string | undefined): string | undefined {
+  if (!spec || !cliSessionId) return undefined;
+  const bin = path.basename(spec.command?.[0] || '');
+  if (isClaudeDriver(spec.driver)) return `${bin || 'claude'} --resume ${cliSessionId}`;
+  if (spec.driver === 'codex-tmux' || spec.driver === 'codex-app') return `${bin || 'codex'} resume ${cliSessionId}`;
+  return undefined;
+}
 
 interface Questionnaire {
   tok: string;
