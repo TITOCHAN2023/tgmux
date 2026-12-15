@@ -144,6 +144,13 @@ async function main(argv: string[]): Promise<number> {
   initLocaleFromConfig();
   const [cmd, ...rest] = argv;
   switch (cmd) {
+    case '--version':
+    case '-v':
+    case 'version': {
+      const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+      process.stdout.write(`tgmux ${pkg.version}\n`);
+      return 0;
+    }
     case 'init':
       return init();
     case 'start':
