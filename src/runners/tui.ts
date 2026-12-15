@@ -5,6 +5,7 @@ import { paths } from '../config.js';
 import { tmuxEnvFlags } from '../env.js';
 import { log, warn } from '../log.js';
 import { tmux, tmuxHasSession, TMUX_SOCKET } from './tmux.js';
+import { startupDialogKeys } from './startup-dialog.js';
 import { opencodeDbBridge } from './opencode-db.js';
 import { sandboxArgv } from './sandbox.js';
 import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions, type UsageDelta } from './types.js';
@@ -228,7 +229,8 @@ export class TuiRunner implements Runner {
       const screen = await this.screen().catch(() => '');
       if (this.p.trustPattern?.test(screen)) {
         log(`tmux: accepting startup prompt in ${this.o.sessionName}`);
-        await tmux(['send-keys', '-t', this.target, 'Enter']).catch(() => {});
+        // Move the selection onto the affirmative option first: newer Claude builds default to "No, exit".
+        for (const key of startupDialogKeys(screen)) await tmux(['send-keys', '-t', this.target, key]).catch(() => {});
         await sleep(1500);
         continue;
       }

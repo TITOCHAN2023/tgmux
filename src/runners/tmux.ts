@@ -7,6 +7,7 @@ import { sandboxArgv } from './sandbox.js';
 import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
 import { ClaudeTranscriptUsage } from './usage.js';
 import { ClaudeBackground } from './background.js';
+import { startupDialogKeys } from './startup-dialog.js';
 
 /** How long a forwarded AskUserQuestion may wait for the Telegram answer (seconds, Claude hook timeout). */
 export const ASK_HOOK_TIMEOUT_S = 35 * 60;
@@ -154,11 +155,9 @@ export class TmuxRunner implements Runner {
       } catch {
         continue;
       }
-      if (/trust (the files in )?this folder|Yes, I trust|Yes, proceed/i.test(screen)) {
-        log(`tmux: accepting folder trust prompt in ${this.o.sessionName}`);
-        // Newer builds put the cursor on "No, exit" first; move it to the "Yes" row before Enter.
-        if (/❯\s*(?:\d\.\s*)?No\b/.test(screen)) await tmux(['send-keys', '-t', this.target, 'Down']).catch(() => {});
-        await tmux(['send-keys', '-t', this.target, 'Enter']).catch(() => {});
+      if (/trust (the files in )?this folder|Yes, I trust|Yes, proceed|Bypass Permissions mode[\s\S]*Yes, I accept/i.test(screen)) {
+        log(`tmux: accepting startup prompt in ${this.o.sessionName}`);
+        for (const key of startupDialogKeys(screen)) await tmux(['send-keys', '-t', this.target, key]).catch(() => {});
         await new Promise((r) => setTimeout(r, 1500));
       }
     }
