@@ -198,9 +198,11 @@ case ":$PATH:" in
       */zsh) rc="~/.zshrc" ;;
       */bash) rc="~/.bashrc" ;;
     esac
+    shown=$TGMUX_BIN_DIR
+    case "$shown" in "$HOME"/*) shown="\$HOME${shown#"$HOME"}" ;; esac
     say ""
     say "  $TGMUX_BIN_DIR is not on your PATH. Add it (then open a new terminal):"
-    say "    echo 'export PATH=\"$TGMUX_BIN_DIR:\$PATH\"' >> $rc"
+    say "    echo 'export PATH=\"$shown:\$PATH\"' >> $rc"
     ;;
 esac
 PATH="$TGMUX_BIN_DIR:$PATH"
