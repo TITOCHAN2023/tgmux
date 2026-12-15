@@ -1527,6 +1527,8 @@ export class Manager {
     // Footer: the open reply, or the one that just ended (usage may land right after turnEnd).
     let reply: ReplyStream | undefined;
     if (live.reply?.running) reply = live.reply;
+    // ---- adapters: send mode finishes the card at the final; the turn's usage (model) lands when the CLI goes idle after it
+    else if (live.reply && live.busy) reply = live.reply;
     else if (live.lastReply && live.lastReplyAt && Date.now() - live.lastReplyAt < 30_000) reply = live.lastReply;
     if (!reply) return;
     live.turnUsage = addTotals(live.turnUsage, deltaOf(u));
@@ -2705,8 +2707,8 @@ export class UserError extends Error {}
 export function resumeCommand(spec: AgentSpec | undefined, cliSessionId: string | undefined): string | undefined {
   if (!spec || !cliSessionId) return undefined;
   const bin = path.basename(spec.command?.[0] || '');
-  if (isClaudeDriver(spec.driver)) return `${bin || 'claude'} --resume ${cliSessionId}`;
-  if (spec.driver === 'codex-tmux' || spec.driver === 'codex-app') return `${bin || 'codex'} resume ${cliSessionId}`;
+  if (isClaudeDriver(driverKind(spec))) return `${bin || 'claude'} --resume ${cliSessionId}`;
+  if (driverKind(spec) === 'codex-tmux' || spec.driver === 'codex-app') return `${bin || 'codex'} resume ${cliSessionId}`;
   return undefined;
 }
 

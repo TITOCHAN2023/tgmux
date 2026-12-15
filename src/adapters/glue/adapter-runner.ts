@@ -70,6 +70,8 @@ const READY_SIGNAL_TIMEOUT_MS = Number(process.env.TGMUX_TEST_READY_SIGNAL_TIMEO
 /** botmux worker IDLE_PROBE_INTERVAL_MS (busy-marker re-probe). */
 const IDLE_PROBE_INTERVAL_MS = 1000;
 const STARTUP_POLL_MS = 300;
+/** botmux worker SUBMIT_DEFERRED_RECHECK_MS. */
+const SUBMIT_DEFERRED_RECHECK_MS = Number(process.env.TGMUX_TEST_SUBMIT_DEFERRED_RECHECK_MS) || 20_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** tgmux-side screen knowledge per CLI: dialogs to forward as `prompt`, background-work footer. */
@@ -303,19 +305,27 @@ export class AdapterRunner implements Runner {
     }
     if (res.submitted) return;
     if (res.failureReason) {
-      this.ev.prompt?.(t('adapters.submitFailed', { cli: this.cliName, reason: res.failureReason }));
+      this.finishTurn({ ok: false, error: t('adapters.submitFailed', { cli: this.cliName, reason: res.failureReason }) });
       return;
     }
+    // botmux (queued-activation-receipts): an unconfirmed submit is rechecked every
+    // SUBMIT_DEFERRED_RECHECK_MS while its turn is current. It is never replayed and the
+    // user is not interrupted; the turn's own idle/turn-end settles it.
     const recheck = res.recheck;
-    // botmux: a submit not yet confirmed in the transcript is rechecked before the user is told.
-    setTimeout(async () => {
+    if (!recheck) return;
+    const turnAt = this.submittedAt;
+    const poll = async (): Promise<void> => {
+      if (this.dead || this.turn !== 'open' || this.submittedAt !== turnAt) return;
       let ok: unknown = false;
       try {
-        ok = recheck ? await recheck() : false;
+        ok = await recheck();
       } catch {}
-      const submitted = typeof ok === 'object' && ok ? (ok as { submitted: boolean }).submitted : ok === true;
-      if (!submitted && !this.dead) this.ev.prompt?.(t('adapters.submitUnconfirmed', { cli: this.cliName }));
-    }, 5000).unref?.();
+      if (typeof ok === 'object' && ok ? (ok as { submitted: boolean }).submitted : ok === true) return;
+      if (this.dead || this.turn !== 'open' || this.submittedAt !== turnAt) return;
+      log(`adapter: ${this.o.sessionName} submit not yet confirmed in the transcript`);
+      setTimeout(() => void poll(), SUBMIT_DEFERRED_RECHECK_MS).unref?.();
+    };
+    setTimeout(() => void poll(), SUBMIT_DEFERRED_RECHECK_MS).unref?.();
   }
 
   private openTurn(): void {
@@ -375,6 +385,7 @@ export class AdapterRunner implements Runner {
     const sl = this.statusline();
     if (sl) usage = { ...(usage ?? {}), ...sl };
     if (usage) this.ev.usage?.(usage);
+    log(`adapter: ${this.o.sessionName} turn end after ${Math.round((Date.now() - this.submittedAt) / 1000)}s${info.ok ? '' : ` (${info.error})`}${usage?.model ? ` model ${usage.model}` : ''}`);
     this.ev.turnEnd(info);
   }
 

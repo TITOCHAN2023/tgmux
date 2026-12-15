@@ -467,14 +467,23 @@ export class E2E {
     this.sock = path.join(this.home, 'd.sock');
     this.tmuxSocket = `tgmux-qa-${name}-${process.pid}`;
     this.fakeLog = path.join(this.home, 'fake.log');
+    this.writeLauncher();
   }
 
-  /** The tgmux command the fake agent runs (the TypeScript sources; no build needed). */
-  private writeFake(): string {
+  /** The tgmux command hooks and the fake agent run (the TypeScript sources; no build needed).
+   *  Written up front: a daemon started with spawn() alone (a hub standby) installs hooks too. */
+  private writeLauncher(): string {
     const dir = path.join(this.home, 'agent');
     fs.mkdirSync(dir, { recursive: true });
     const tg = path.join(dir, 'tgmux');
     fs.writeFileSync(tg, `#!/bin/sh\nexec "${process.execPath}" --import "${TSX}" "${path.join(ROOT, 'src', 'cli.ts')}" "$@"\n`, { mode: 0o755 });
+    return tg;
+  }
+
+  /** The fake claude, wired to this daemon's tgmux launcher and log. */
+  private writeFake(): string {
+    const dir = path.join(this.home, 'agent');
+    const tg = this.writeLauncher();
     const script = path.join(dir, 'claude');
     fs.copyFileSync(path.join(ROOT, 'test', 'fixtures', 'fake-claude.sh'), script);
     fs.chmodSync(script, 0o755);

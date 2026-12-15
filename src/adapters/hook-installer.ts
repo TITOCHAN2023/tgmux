@@ -1,4 +1,5 @@
 // Ported from botmux (MIT), src/adapters/hook-installer.ts. See THIRD_PARTY_NOTICES.md.
+// tgmux: log messages in English (tgmux logs are English); hook ownership by the `tgmux` launcher name.
 /**
  * hook-installer.ts
  *
@@ -77,7 +78,7 @@ function writeIfChanged(filePath: string, content: string, mode?: number): boole
     atomicWriteFileSync(filePath, content, mode !== undefined ? { mode } : {});
     return true;
   } catch (err: any) {
-    throw new Error(`写入 ${filePath} 失败：${err.message}`);
+    throw new Error(`writing ${filePath} failed: ${err.message}`);
   }
 }
 
@@ -546,9 +547,9 @@ function installClaudeSettings(
   }
   invalidatePromptHookPreflightCache(configPath);
   if (changed) {
-    logger.info(`[hook] 已写入 Claude hook → ${configPath}`);
+    logger.info(`[hook] wrote Claude hooks → ${configPath}`);
   } else {
-    logger.info(`[hook] Claude hook 已是最新，跳过写入 → ${configPath}`);
+    logger.info(`[hook] Claude hooks up to date → ${configPath}`);
   }
 }
 
@@ -792,9 +793,9 @@ function installOpenCodePlugin(configPath: string, parts: { cmd: string; args: s
   const content = buildOpenCodePlugin(parts);
   const changed = writeIfChanged(configPath, content);
   if (changed) {
-    logger.info(`[hook] 已写入 OpenCode 插件 → ${configPath}`);
+    logger.info(`[hook] wrote OpenCode plugin → ${configPath}`);
   } else {
-    logger.info(`[hook] OpenCode 插件已是最新，跳过写入 → ${configPath}`);
+    logger.info(`[hook] OpenCode plugin up to date → ${configPath}`);
   }
 }
 
@@ -956,9 +957,9 @@ function installOpenCode2Plugin(configPath: string, parts: { cmd: string; args: 
   const content = buildOpenCode2Plugin(parts);
   const changed = writeIfChanged(configPath, content);
   if (changed) {
-    logger.info(`[hook] 已写入 OpenCode 2.0 插件 → ${configPath}`);
+    logger.info(`[hook] wrote OpenCode 2.0 plugin → ${configPath}`);
   } else {
-    logger.info(`[hook] OpenCode 2.0 插件已是最新，跳过写入 → ${configPath}`);
+    logger.info(`[hook] OpenCode 2.0 plugin up to date → ${configPath}`);
   }
 }
 
@@ -973,7 +974,7 @@ function installOpenCode2Plugin(configPath: string, parts: { cmd: string; args: 
 
 function installGrokHooks(configPath: string, sessionStartCommand: string | undefined): void {
   if (!sessionStartCommand) {
-    logger.info(`[hook] grok-hooks 未提供 sessionStartCommand，跳过 → ${configPath}`);
+    logger.info(`[hook] grok-hooks without sessionStartCommand, skipped → ${configPath}`);
     return;
   }
   const doc = {
@@ -995,9 +996,9 @@ function installGrokHooks(configPath: string, sessionStartCommand: string | unde
   const content = JSON.stringify(doc, null, 2) + '\n';
   const changed = writeIfChanged(configPath, content);
   if (changed) {
-    logger.info(`[hook] 已写入 Grok SessionStart ready hook → ${configPath}`);
+    logger.info(`[hook] wrote Grok SessionStart ready hook → ${configPath}`);
   } else {
-    logger.info(`[hook] Grok ready hook 已是最新，跳过写入 → ${configPath}`);
+    logger.info(`[hook] Grok ready hook up to date → ${configPath}`);
   }
 }
 
@@ -1056,7 +1057,7 @@ function installZcodeHooks(configPath: string, parts: { cmd: string; args: strin
   if (existsSync(configPath)) {
     const parsed = readJsonFile<Record<string, any>>(configPath);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      logger.warn(`[hook] ${configPath} 不是合法 JSON 对象，拒绝写入以免覆盖用户配置；请先修复该文件`);
+      logger.warn(`[hook] ${configPath} is not a JSON object; not writing it (it would overwrite user settings). Fix the file first`);
       return;
     }
     existing = parsed;
@@ -1095,7 +1096,7 @@ function installZcodeHooks(configPath: string, parts: { cmd: string; args: strin
   // their decision and also covers their own unrelated hooks. Ours are
   // registered anyway, so enabling later starts working with no second install.
   if (hooks.enabled === false) {
-    logger.warn(`[hook] ${configPath} 的 hooks.enabled 显式为 false，保留该设置；ZCode 生命周期 hook 已注册但不会触发`);
+    logger.warn(`[hook] ${configPath} sets hooks.enabled to false; kept. ZCode lifecycle hooks are registered but will not run`);
   } else {
     hooks.enabled = true;
   }
@@ -1103,9 +1104,9 @@ function installZcodeHooks(configPath: string, parts: { cmd: string; args: strin
   const content = JSON.stringify({ ...existing, hooks }, null, 2) + '\n';
   const changed = writeIfChanged(configPath, content);
   if (changed) {
-    logger.info(`[hook] 已写入 ZCode 生命周期 hook（${ZCODE_HOOK_EVENTS.join('/')}）→ ${configPath}`);
+    logger.info(`[hook] wrote ZCode lifecycle hooks (${ZCODE_HOOK_EVENTS.join('/')}) → ${configPath}`);
   } else {
-    logger.info(`[hook] ZCode 生命周期 hook 已是最新，跳过写入 → ${configPath}`);
+    logger.info(`[hook] ZCode lifecycle hooks up to date → ${configPath}`);
   }
 }
 
@@ -1161,7 +1162,7 @@ function installAntigravityHooks(configPath: string, parts: { cmd: string; args:
   if (process.platform === 'win32') {
     // agy runs hook commands through cmd.exe there; the guard above is POSIX
     // sh, and a broken command would fail every ask_question.
-    logger.info(`[hook] Windows 上不安装 Antigravity ask hook（命令是 POSIX sh）→ ${configPath}`);
+    logger.info(`[hook] no Antigravity ask hook on Windows (the command is POSIX sh) → ${configPath}`);
     return;
   }
   if (!ensureAsk && !existsSync(configPath)
@@ -1180,7 +1181,7 @@ function writeAntigravityHooks(configPath: string, parts: { cmd: string; args: s
     let parsed: unknown;
     try { parsed = JSON.parse(readFileSync(configPath, 'utf-8').replace(/^\uFEFF/, '')); } catch { parsed = undefined; }
     if (!isRecord(parsed)) {
-      logger.warn(`[hook] ${configPath} 不是合法 JSON 对象，拒绝写入以免覆盖用户配置；Antigravity 提问不会转飞书卡片`);
+      logger.warn(`[hook] ${configPath} is not a JSON object; not writing it (it would overwrite user settings). Antigravity questions will not reach the chat`);
       return;
     }
     existing = parsed;
@@ -1215,9 +1216,9 @@ function writeAntigravityHooks(configPath: string, parts: { cmd: string; args: s
   const content = JSON.stringify({ ...existing, [ANTIGRAVITY_HOOK_NAME]: spec }, null, 2) + '\n';
   const changed = writeIfChanged(configPath, content);
   if (changed) {
-    logger.info(`[hook] 已同步 Antigravity hooks → ${configPath}`);
+    logger.info(`[hook] synced Antigravity hooks → ${configPath}`);
   } else {
-    logger.info(`[hook] Antigravity hooks 已是最新，跳过写入 → ${configPath}`);
+    logger.info(`[hook] Antigravity hooks up to date → ${configPath}`);
   }
 }
 
@@ -1285,7 +1286,7 @@ export function installHook(
       default: {
         // TypeScript exhaustiveness（编译时保障，运行时防御）
         const _exhaustive: never = hookInstall.format;
-        logger.warn(`[hook] 未知 format：${_exhaustive}，跳过 ${cliId}`);
+        logger.warn(`[hook] unknown format: ${_exhaustive}, skipped ${cliId}`);
       }
     }
   } catch (err: any) {

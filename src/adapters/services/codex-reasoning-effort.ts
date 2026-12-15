@@ -309,19 +309,7 @@ export type CodexLaunchReasoningEffort =
   | { effort?: CodexReasoningEffort; dropped?: undefined }
   | { effort?: undefined; dropped: CodexReasoningEffortDrop };
 
-/** User-facing explanation shared by the worker's direct-launch gate and the
- * Codex App runner's signed fresh-fallback marker. The saved setting is
- * deliberately untouched in both paths. */
-export function codexReasoningEffortDroppedNotice(
-  model: string | undefined,
-  dropped: CodexReasoningEffortDrop,
-): string {
-  const name = model?.trim() || '(CLI default)';
-  if (dropped.unconfirmed) return `本次启动暂未使用思考强度 ${dropped.effort}：启动器尚未确认 ${name} 支持该档位，已按 CLI 默认强度启动；设置未改动。`;
-  return `本次启动未使用思考强度 ${dropped.effort}：${dropped.catalog
-    ? `codex 模型目录显示 ${name} 不支持该档位`
-    : `拿不到可用于 ${name} 的 codex 模型目录，按内置档位表该档位不受支持`}，已按 CLI 默认强度启动；设置未改动。`;
-}
+// tgmux: codexReasoningEffortDroppedNotice (a user-facing notice) moves to the i18n catalogs with the Codex adapter.
 
 /**
  * Launch-time gate for a Codex reasoning level, run by the worker with the

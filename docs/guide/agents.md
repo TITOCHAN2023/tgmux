@@ -44,8 +44,30 @@ Entries in `agents` are merged over the built-ins:
 | `claude-stream` | Headless `claude -p` with stream-json |
 | `codex-app` | Headless Codex app-server over stdio |
 | `acp` | Headless Agent Client Protocol over stdio |
+| `adapter` | A botmux CLI adapter in tmux (`cli`: the adapter id, e.g. `claude-code`). See [botmux CLI adapters](#botmux-cli-adapters-driver-adapter) |
 
 Other per-agent fields: `description`, `models` and `efforts` (lists for the `/model` and `/effort` pickers), `sandbox` (below). Options such as `env` and `wrapper` are described in [docs/integrations-api.md](../integrations-api.md#recovery-resources-agents).
+
+## botmux CLI adapters (driver `adapter`)
+
+`"driver": "adapter"` runs the CLI with code ported from [botmux](https://github.com/deepcoldy/botmux) (MIT, see `THIRD_PARTY_NOTICES.md`): launch flags, startup handling (folder-trust auto-accept, the SessionStart ready signal, startup-blocker notices for sign-in / update / terms / API key / default permission mode, which are never answered for you), how prompts are pasted and confirmed in the CLI's transcript, turn-end detection (botmux's idle detector, OSC 7501 program status, busy-footer hold) and the interrupt key. Replies still come from `tgmux send`; observe mode keeps the older runner.
+
+```json
+{ "agents": { "claude": { "driver": "adapter", "cli": "claude-code", "command": ["claude"], "env": { "ANTHROPIC_BASE_URL": "https://example.invalid" } } } }
+```
+
+Ported so far: `claude-code`. `env` is botmux's per-bot `env`: tgmux/botmux variables, Claude session markers, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and similar are dropped.
+
+**What it writes** (the same as botmux):
+
+| Where | What |
+|---|---|
+| `~/.claude/settings.json` (`hooks`) | `PreToolUse` (matcher `AskUserQuestion`) and `PermissionRequest` → `<tgmux>/bin/tgmux hook claude-code`; `SessionStart` → `tgmux session-ready`; `UserPromptSubmit` → `tgmux user-prompt-hook`; `PreCompact` → `tgmux __claude-compaction-v1`; `StopFailure` → `tgmux __claude-stop-failure-v1`. Written when a session starts, idempotent. Entries are recognized by the `tgmux` launcher name, so botmux's own entries (`cli.js` / `botmux`) on the same machine are left alone, and every hook does nothing outside a tgmux session. |
+| Claude's process `--settings` (not on disk) | `statusLine` → `tgmux statusline` (refresh 60 s); with `permissionMode: "bypassPermissions"` also `skipDangerousModePermissionPrompt` and `permissions.defaultMode`. A statusline of your own (project or user settings) still runs: `tgmux statusline` forwards to it. |
+| `$TGMUX_HOME/run/<session>.claude-settings.json` (0600) | The same `--settings` as a file when `env` is set, so the values never show up in `ps`. |
+| `$TGMUX_HOME/statusline/<session>/latest.json` | The last statusline frame (context window, 5 h / 7 d quota), read for the usage footer. |
+
+Without `bypassPermissions`, tgmux passes `--permission-mode <permissionMode>` and lets its own commands (`tgmux send`, `history`, `skill`, `bots`) run without a prompt.
 
 ## Screen-scraped TUIs
 

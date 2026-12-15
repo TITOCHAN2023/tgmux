@@ -9,7 +9,6 @@ export const zhTW = {
   'adapters.blocked.permission_mode': '⚠️ {cli} 卡在預設權限模式確認：它在問是否把 auto mode 設為預設權限模式（選「Yes」會改動本機 {cli} 的預設設定；選「No」維持現狀）。這則訊息還沒開始處理，tgmux 不會替你選。請 tmux attach 做出選擇，之後會接著處理。',
   'adapters.blocked.folderUnknown': '目前資料夾',
   // ---- input submission (botmux worker.submit_unconfirmed)
-  'adapters.submitUnconfirmed': '⚠️ 無法確認 {cli} 已收到這則訊息。它可能仍在執行或已經執行過；請用 /screen 查看輸入框與執行狀態，確認沒有執行後再重送。',
   'adapters.submitFailed': '⚠️ {cli} 無法送出這則訊息：{reason}',
   'adapters.unknownCli': '未知的 CLI 適配器：{cli}',
 };
@@ -22,7 +21,6 @@ export const en: Record<keyof typeof zhTW, string> = {
   'adapters.blocked.api_key': '⚠️ {cli} is stuck on an API key confirmation: it found an API key in its environment and is waiting for someone to choose whether to sign in with it ("Yes" switches to that key, "No" keeps the current sign-in). This message has not been processed yet, and tgmux will not choose for you. Make the choice with tmux attach to continue.',
   'adapters.blocked.permission_mode': '⚠️ {cli} is stuck on a default permission mode question: it asks whether to make auto mode the default permission mode ("Yes" changes the default setting of {cli} on this machine; "No" keeps things as they are). This message has not been processed yet, and tgmux will not choose for you. Make the choice with tmux attach to continue.',
   'adapters.blocked.folderUnknown': 'the current folder',
-  'adapters.submitUnconfirmed': '⚠️ Could not confirm that {cli} received this message. It may still be running or may already have run; check its composer and run state with /screen, and resend only after confirming it did not run.',
   'adapters.submitFailed': '⚠️ {cli} could not submit this message: {reason}',
   'adapters.unknownCli': 'unknown CLI adapter: {cli}',
 };
