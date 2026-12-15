@@ -5,7 +5,7 @@ import { findQoderBuiltinModel, resolveQoderModelId } from './qoder-model-catalo
 export const CODEX_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 /** Common verified effort levels honored by both Antigravity terminal and ACP. */
 export const ANTIGRAVITY_REASONING_EFFORTS: readonly CodexReasoningEffort[] = ['low', 'medium', 'high'];
-/** Doubao's model-independent CLI flag accepts these BotMux levels; the
+/** One CLI's model-independent CLI flag accepts these BotMux levels; the
  * selected provider decides how to honour them. `ultra` is rejected by the CLI. */
 export const DOUBAO_REASONING_EFFORTS: readonly CodexReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 /** Pi's `--thinking` parses off|minimal|low|medium|high|xhigh|max regardless of
@@ -21,7 +21,7 @@ export const TRAEX_COMMON_REASONING_EFFORTS = CODEX_REASONING_EFFORTS.slice(0, 3
  * reasoning vocabulary without borrowing any one provider's model catalog. */
 export const REMOTE_RUNNER_REASONING_EFFORTS = CODEX_REASONING_EFFORTS;
 /** Claude Code's `--effort` flag parses exactly low|medium|high|xhigh|max —
- *  `ultra` is codex/traex-only and Claude answers it with an unknown-value
+ *  `ultra` is Codex-family-only and Claude answers it with an unknown-value
  *  warning. Spelled out rather than sliced off CODEX_REASONING_EFFORTS: the two
  *  lists agree today by coincidence, and a level inserted mid-list upstream
  *  would silently drop `max` here and admit a level Claude rejects.
@@ -81,11 +81,11 @@ const SIX_LEVEL_MODELS = new Set([
   'gpt-5.6-sol', 'gpt-5.6-terra',
 ]);
 const FIVE_LEVEL_MODELS = new Set(['gpt-6-luna', 'gpt-5.6-luna']);
-// Seed Ultra is a verified Codex orchestration mode. It does not imply that the
-// fixed Seed High inference supports a separate Max reasoning budget, so these
+// Ultra is a verified Codex orchestration mode for these models. It does not imply that the
+// fixed High inference supports a separate Max reasoning budget, so these
 // rows add `ultra` without adding `max`.
 const SEED_ULTRA_MODELS = new Set(['seed-evolving', 'seed-2.1-pro', 'seed-2.1-turbo']);
-/** The common four plus `ultra`; Seed's `max` inference tier is unverified. */
+/** The common four plus `ultra`; the `max` inference tier is unverified. */
 const SEED_ULTRA_EFFORTS: readonly CodexReasoningEffort[] = [...CODEX_COMMON_REASONING_EFFORTS, 'ultra'];
 // Grok's model catalog advertises xhigh for both 4.7 variants too.
 const GROK_XHIGH_MODELS = new Set(['grok-4.6', 'grok-4.7', 'grok-4.7-build-fast']);
@@ -131,7 +131,7 @@ export function codexAppResumeRestoresReasoningEffort(input: {
   return input.cliId === 'codex-app' && input.resume && !!input.cliSessionId;
 }
 
-/** Backend variants are a TraeX launch capability, either local or delegated
+/** Backend variants are a Codex-fork launch capability, either local or delegated
  * through the provider-neutral Remote Runner start/resume contract. */
 export function isBackendVariantCliId(cliId: string | undefined): boolean {
   return cliId === 'traex' || cliId === 'remote-runner';

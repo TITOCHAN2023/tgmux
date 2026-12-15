@@ -34,7 +34,7 @@ const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /**
  * Names botmux owns to route the session, locate the daemon, and carry bot
  * creds — a per-bot `env` must never set these, or user config could hijack
- * session identity, clobber the CLI data root (Seed/Relay), or shadow a
+ * session identity, clobber the CLI data root (Claude-family forks), or shadow a
  * botmux-managed flag. Mirrors the worker's injected/redacted keys
  * (BOTMUX_INJECTED_ENV_KEYS + REDACTED_CHILD_ENV_KEYS); kept as a local literal
  * so this stays a dependency-free leaf module. `LARK_APP_` covers both bare
@@ -87,7 +87,7 @@ const RESERVED_ENV_KEYS = new Set<string>([
   // the process-level GROK_HOME. A per-bot inject would only reach the child
   // CLI and split-brain path resolution (see grok-paths header).
   'GROK_HOME',
-  // DSH profile/session home is a process-level path: adapters must pre-create
+  // harness profile/session home is a process-level path: adapters must pre-create
   // and sandbox-bind the same directory the child will use. Per-bot injection
   // happens too late for authPaths/readonlyRoots and would split-brain the
   // runner/TUI profile state, so keep it process-level like GROK_HOME.

@@ -169,7 +169,7 @@ export type CredentialSourcePlan =
 
 /**
  * CLIs proven to take their login from the copied file(s). Allow-list on
- * purpose: other Claude-family forks (seed / relay authenticate via ByteCloud
+ * purpose: other Claude-family forks (some authenticate via an internal
  * SSO, not `.credentials.json`) would otherwise slide into the copy branch
  * just because they expose a CLAUDE_CONFIG_DIR, and silently keep running on
  * the shared login. Add a CLI here only after verifying it on a real host.

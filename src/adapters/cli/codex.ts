@@ -615,7 +615,7 @@ export function createCodexAdapter(pathOverride?: string, configDir?: string): C
     // that menu as the composer and lets botmux's queued first message select
     // the update. Keep accepting the composer marker anywhere in a TUI redraw,
     // but reject numbered menu choices. This remains necessary for wrappers
-    // such as Aiden that cannot forward the startup-update config override.
+    // such as wrapper launchers that cannot forward the startup-update config override.
     readyPattern: /[›»](?!\s*\d+\.)|\d+% left/,
     // 0.153.x paints a skeleton composer before thread initialization. The
     // `›` and two seconds of silence do not prove it can submit yet; history

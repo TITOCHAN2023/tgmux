@@ -38,7 +38,6 @@ export const ALLOW: Allow[] = [
   { file: 'src/workflow/commands.ts', pattern: /「\(\[\^」\]\*\)」/, reason: '/workflow argument parser accepts 「」-quoted values (input parsing)' },
   { file: 'src/adapters/cli/claude-code.ts', pattern: /用户引用了消息\|User quoted a message/, reason: 'ported botmux parser: strips botmux envelope markers (zh or en) from Claude input (input parsing)' },
   { file: 'src/adapters/utils/claude-prompt-suggestion.ts', pattern: /（\[\^（）\]\*）/, reason: 'ported botmux parser: full-width parentheses in prompt suggestions (input parsing)' },
-  { file: 'src/adapters/hook-installer.ts', pattern: /^`⏎?\/\/ (本机 loopback|botmux-ask opencode)|^`\n\/\/ (本机 loopback|botmux-ask opencode)/, reason: 'ported botmux OpenCode plugin source: comments inside the generated plugin file, never shown in chat' },
   { file: 'src/adapters/services/codex-transcript.ts', pattern: /^'＠'$/, reason: 'ported botmux parser: full-width at sign in Codex mention text (input parsing)' },
   { file: 'src/adapters/utils/session-rename-text.ts', pattern: /^'(＠|、)'$/, reason: 'ported botmux parser: full-width punctuation normalized in session titles (input parsing)' },
 ];

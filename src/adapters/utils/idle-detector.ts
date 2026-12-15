@@ -60,7 +60,7 @@ const PROGRAM_STATUS_ZERO_WIDTH = /[\u200b-\u200d\ufeff]/g;
  *  such as Ink / Antigravity dots ⣾⣽⣻⢿⡿⣟⣯⣷), and OpenCode progress bar chars (■⬝). */
 const SPINNER_RE = /[·✢✳✶✻✽\u2800-\u28ff■⬝]/;
 
-/** Keep in sync with the rule-joined composer arm in the TraeX adapter. */
+/** Keep in sync with the rule-joined composer arm in the Codex-fork adapter. */
 const RULE_JOINED_CLEAR_CHAR = /[─━]/;
 
 /** Default quiescence timeout (ms) — idle if PTY silent + no recent spinner */
@@ -599,7 +599,7 @@ export class IdleDetector {
       // Before the first write the screen gates own readiness: Codex reports
       // idle on its provisional composer (#3289), both CLIs report working
       // while MCP servers boot although input is accepted, and a resumed
-      // TraeX reports idle in the very burst that draws its session-lock page.
+      // Codex-fork reports idle in the very burst that draws its session-lock page.
       if (!this.inputCycleStarted) return;
       if (this.awaitingCycleBusy) {
         if (!busyReport) return;
@@ -861,7 +861,7 @@ export class IdleDetector {
   }
 
   /** External idle source — lets transcript-driven detectors (Claude jsonl
-   *  Stop, Codex rollout assistant_final, CoCo events.jsonl finish_reason
+   *  Stop, Codex rollout assistant_final, Codex-fork events.jsonl finish_reason
    *  stop) push idle without waiting for screen-pattern + quiescence to
    *  agree. Idempotent within a turn (gated by isIdle); reset() re-arms it
    *  for the next turn — same lifecycle as the internal markIdle path. */
@@ -1142,7 +1142,7 @@ export class IdleDetector {
 
   /** True when the current ready evidence matched ONLY the weak rule-joined
    *  arm. The worker requires a rendered-viewport composer check before
-   *  admitting a first prompt on weak traex evidence. */
+   *  admitting a first prompt on weak Codex-fork evidence. */
   isReadyEvidenceWeak(): boolean {
     return this.readyEvidenceWeak;
   }
@@ -1349,7 +1349,7 @@ export class IdleDetector {
     this.predecessorHold = undefined;
     this.clearProgramStatusFallback();
     // reset() only rehydrates busy roots. Preserve terminal reports as native
-    // readiness evidence: TraeX first-input admission still consumes them.
+    // readiness evidence: Codex-fork first-input admission still consumes them.
     if (opts.clearLastRootReport
       && (this.lastRootReport?.state === 'working' || this.lastRootReport?.state === 'blocked')) {
       this.lastRootReport = undefined;

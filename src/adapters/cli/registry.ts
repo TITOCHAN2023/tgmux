@@ -9,6 +9,9 @@ import { cliSupportsConfigDir } from '../core/cli-config-dir.js';
 export { cliSupportsConfigDir };
 import { createClaudeCodeAdapter } from './claude-code.js';
 import { createCodexAdapter, codexBridgeSpec } from './codex.js';
+import { createOpenCodeAdapter } from './opencode.js';
+import { createOpenCode2Adapter } from './opencode2.js';
+import { createAntigravityAdapter, antigravityBridgeSpec } from './antigravity.js';
 
 /**
  * The first CLI executable (or nested runner dependency) before shell
@@ -50,14 +53,14 @@ const RAW_CLI_EXECUTABLES: Readonly<Record<CliId, string | undefined>> = {
   // API-backed; no local executable is required.
   riff: undefined,
   reasonix: 'reasonix',
-  // The adapter itself launches a bundled Node runner; `dsh` (the CLI) is
+  // The adapter itself launches a bundled Node runner; the harness CLI is
   // its real second-stage dependency.
   dsh: 'dsh',
-  // PTY-driven TUI variant of dsh. Selected via the bot's dshRuntime='tui'
+  // PTY-driven TUI variant of the harness CLI. Selected via the bot's dshRuntime='tui'
   // toggle, not directly from the CLI dropdown (absent from CLI_ID_CHOICES).
   'dsh-tui': 'dsh-tui',
   // The worker never spawns this (MojoBackend shells out per turn), but the
-  // binary DOES have to exist locally — unlike riff/mira, which are pure HTTP.
+  // binary DOES have to exist locally — unlike riff and other HTTP-only CLIs, which are pure HTTP.
   // Declaring it lets `botmux setup` fail fast on a missing install instead of
   // letting the first IM message die with ENOENT.
   mojo: 'mojo',
@@ -82,7 +85,7 @@ const RAW_CLI_EXECUTABLES: Readonly<Record<CliId, string | undefined>> = {
  * than re-typed by hand.
  *
  * A hand-maintained duplicate of this list in dashboard.ts silently went stale
- * twice (it was missing both `reasonix` and `mojo`), because a plain
+ * twice (it was missing both `reasonix` and another CLI), because a plain
  * `CliId[]` literal is only checked for *bad* members — never for missing ones.
  * Deriving it means adding a CLI to RAW_CLI_EXECUTABLES (which tsc forces) is
  * enough, and no consumer can drift again.
@@ -104,7 +107,7 @@ export function rawCliExecutable(id: CliId, pathOverride?: string): string | und
  * not repeated here. Keyed by the full CliId union: a new CLI does not compile
  * until its aliases are decided (an empty list is fine).
  *
- * A name may belong to several CLIs (`trae` is both TRAE CLI generations);
+ * A name may belong to several CLIs (one alias can be shared by two generations of a Codex fork);
  * `/cli` then lists the candidates instead of picking one. An exact cliId always
  * wins, which is how `codex` — also codex-app's program — stays Codex.
  */
@@ -383,13 +386,13 @@ export async function createCliAdapter(id: CliId, pathOverride?: string, opts?: 
 }
 
 // tgmux: only the adapters ported so far (see the switch below).
-export { createClaudeCodeAdapter, createCodexAdapter };
+export { createClaudeCodeAdapter, createCodexAdapter, createOpenCodeAdapter, createOpenCode2Adapter, createAntigravityAdapter };
 
 /** The CLI id a session actually runs with.
  *
- * A bot keeps `cliId='dsh'` and selects the PTY-driven TUI through its
+ * A bot keeps a harness `cliId` and selects the PTY-driven TUI through its
  * `dshRuntime` toggle, so the worker (and every display/copy surface that asks
- * "will a resume restore history?") must map that pair to the `dsh-tui`
+ * "will a resume restore history?") must map that pair to the TUI variant
  * adapter. Keeping the mapping here — rather than re-deriving it per caller —
  * is what stops the worker from resuming through one adapter while the closed
  * card / resume receipt describe another. */
@@ -405,6 +408,10 @@ export function createCliAdapterSync(id: CliId, pathOverride?: string, opts?: Cl
   switch (id.toLowerCase() as CliId) {
     case 'claude-code': return createClaudeCodeAdapter(pathOverride, opts?.configDir || undefined);
     case 'codex': return createCodexAdapter(pathOverride, opts?.configDir || undefined);
+    case 'opencode': return createOpenCodeAdapter(pathOverride);
+    case 'opencode2': return createOpenCode2Adapter(pathOverride);
+    // tgmux: the terminal transport only (botmux's ACP transport runs its own runner; tgmux has the acp driver).
+    case 'antigravity': return createAntigravityAdapter(pathOverride);
     default:
       // A session persisted on a removed CLI (e.g. switched with `/cli gemini`)
       // fails with the migration notice, not a bare "unknown adapter".
@@ -439,12 +446,13 @@ export function cliAdapterHasReliableTurnTerminal(
  * each adapter exposes as `CliAdapter.bridgeSpec`
  * (`test/structured-bridge-spec.test.ts` pins the two together).
  *
- * hermes / mtr deliberately have none: their transcript is a SQLite store with
+ * hermes and some other CLIs deliberately have none: their transcript is a SQLite store with
  * dedicated attach and ingest paths in the worker.
  */
 export function bridgeSpecFor(cliId: string | undefined): StructuredBridgeSpec | undefined {
   switch (cliId) {
     case 'codex': return codexBridgeSpec;
+    case 'antigravity': return antigravityBridgeSpec;
     default: return undefined;
   }
 }

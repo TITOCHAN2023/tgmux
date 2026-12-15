@@ -69,7 +69,7 @@ function realpathCwd(cwd: string): string {
 
 /** The default Claude Code data root (`CLAUDE_CONFIG_DIR` equivalent): where
  *  `projects/`, `sessions/`, `tasks/`, `keybindings.json` and `settings.json`
- *  live. Claude-family forks (e.g. Seed CLI) relocate this — every helper below
+ *  live. Claude-family forks (e.g. another Claude-based CLI) relocate this — every helper below
  *  takes an optional `dataDir` so the same machinery drives both. Defaulting to
  *  `~/.claude` keeps all existing call sites byte-for-byte unchanged. */
 export const DEFAULT_CLAUDE_DATA_DIR = join(homedir(), '.claude');
@@ -415,7 +415,7 @@ const CLAUDE_PLUGIN_DIR = join(homedir(), '.botmux', 'claude-plugin');
 /** Effort levels Claude Code's `--effort` flag accepts (claude 2.1.259), taken
  *  from the same catalog the config gate and the dashboard selector read, so the
  *  accepted set cannot drift between them. The shared `reasoningEffort` type is a
- *  superset — `ultra` is a codex/traex level Claude rejects. */
+ *  superset — `ultra` is a Codex-family level Claude rejects. */
 const CLAUDE_EFFORT_LEVELS = new Set<string>(CLAUDE_REASONING_EFFORTS);
 
 function currentFileSize(path: string): number {
@@ -770,7 +770,7 @@ export function findOpenClaudeSessionIds(pid: number, dataDir: string = DEFAULT_
   // Substring (not absolute prefix) so a symlinked dataDir parent — e.g. a
   // symlinked home — still matches the kernel-realpath'd fd target. Derived
   // from dataDir's basename: `~/.claude` → `/.claude/projects/` (unchanged);
-  // Seed's `.../.claude-runtime` → `/.claude-runtime/projects/`.
+  // a fork's `.../.claude-runtime` → `/.claude-runtime/projects/`.
   const projectsInfix = `/${basename(dataDir)}/projects/`;
   const out = new Set<string>();
   for (const name of entries) {
@@ -1052,16 +1052,14 @@ export function resolveShadowedStatusLine(opts: { workingDir: string; userSettin
 /** A member of the Claude-family CLIs: Claude Code itself and forks that share
  *  its on-disk session layout (per-project JSONL transcripts, `sessions/<pid>.json`
  *  pid-state, `tasks/` fd locks, keybindings.json, settings.json hooks) but
- *  relocate the data root and/or rename the binary. Seed CLI
- *  is one such fork — it reuses
- *  this entire adapter, only swapping `dataDir`/`stateJsonPath`/binary. */
+ *  relocate the data root and/or rename the binary. One such fork reuses this entire adapter, only swapping `dataDir`/`stateJsonPath`/binary. */
 export interface ClaudeFamilyVariant {
-  /** CliId for this variant (`claude-code`, `seed`, …). */
+  /** CliId for this variant (`claude-code`, …). */
   readonly id: CliId;
   /** Binary name printed in the user-facing `buildResumeCommand` handoff. */
   readonly resumeBin: string;
   /** Data root: `projects/`, `sessions/`, `tasks/`, `keybindings.json`,
-   *  `settings.json`. `~/.claude` for Claude Code; Seed's `.claude-runtime`. */
+   *  `settings.json`. `~/.claude` for Claude Code; a fork's own runtime dir. */
   readonly dataDir: string;
   /** Path to the `.claude.json` state / folder-trust file. Lives at
    *  `~/.claude.json` (home) for Claude Code, but *inside* the data root for
@@ -1094,7 +1092,7 @@ export interface ClaudeFamilyVariant {
   readonly supportsEffortFlag?: boolean;
   /** Env the user must prefix to `resumeBin` to resume by hand. Only set when the
    *  data root is a non-default profile a bare binary would not resolve on its own
-   *  (relay/seed pin their own default, so they need none). */
+   *  (some variants pin their own default, so they need none). */
   readonly resumeEnv?: Readonly<Record<string, string>>;
 }
 
@@ -1104,7 +1102,7 @@ export interface ClaudeFamilyVariant {
  * transcripts all come from that dir and the global `~/.claude/settings.json`
  * (whose `env` and `model` outrank process env) is never read.
  *
- * Built through the same Claude-family variant seam relay/seed use, so every
+ * Built through the same Claude-family variant seam other forks use, so every
  * path botmux derives from the data root — hook install target, transcripts,
  * pid state, `.claude.json` folder trust, MCP gateway entry — follows the
  * profile instead of silently pointing at `~/.claude`.
@@ -1218,7 +1216,7 @@ export function createClaudeFamilyAdapter(variant: ClaudeFamilyVariant, rawBin: 
   // resolvedBin is resolved lazily on first read (memoised) so merely
   // constructing the adapter — e.g. `botmux setup` reading modelChoices — never
   // shells out via resolveCommand. The binary path is a spawn-time concern.
-  // (Seed passes an already-absolute bin here, so this getter is a no-op for it.)
+  // (some forks pass an already-absolute bin here, so this getter is a no-op for it.)
   let cachedBin: string | undefined;
   return {
     id: variant.id,
@@ -1357,12 +1355,13 @@ export function createClaudeFamilyAdapter(variant: ClaudeFamilyVariant, rawBin: 
       //
       // SessionStart 就绪 hook（→ `botmux session-ready`）**不**再注入这里，改走全局
       // settings.json（见下方 hookInstall.sessionStartCommand）。原因有二：
-      //   1. wrapperCli=`aiden x claude` 会剥掉本 --settings（aiden 硬拒），进程级那份它拿
-      //      不到；全局是它唯一能读到就绪 hook 的渠道。
+      //   1. A wrapperCli launcher may strip this --settings (some reject it outright),
+      //      so the process-level copy never reaches it; the global file is the only
+      //      channel through which it can read the ready hook.
       //   2. 避免重复执行同一 botmux hook。项目级的其它 SessionStart hook 仍会按
       //      Claude 语义并行执行；worker 把本 hook 当 selector 边界，并等待 hook 后
       //      新 prompt 证据，所以慢项目 hook 不会让首条消息提前落地。
-      // 全局即足够：Claude（含 cjadk / aiden 等启动器跑的真 claude）默认读 ~/.claude/settings.json，
+      // Global is enough: Claude (including the real claude run by wrapper launchers) reads ~/.claude/settings.json by default,
       // 与 askUserQuestion hook 同源同渠道，比进程级更稳（还覆盖 adopt / 剥 --settings 的场景）。
       const inlineSettings: Record<string, unknown> = {};
       if (!disableCliBypass) {
@@ -1384,7 +1383,7 @@ export function createClaudeFamilyAdapter(variant: ClaudeFamilyVariant, rawBin: 
       // 事件合并的数组），写全局会覆盖用户自己的 statusline。进程级这份优先级最高，会
       // **遮蔽**用户在项目 / 用户 settings 里的 statusLine——worker 用
       // resolveShadowedStatusLine 找回它并经 BOTMUX_STATUSLINE_CHAIN 交给 `botmux
-      // statusline` 转发，用户终端里的状态栏不受影响。wrapperCli=aiden 会剥掉本
+      // statusline` 转发，用户终端里的状态栏不受影响。a wrapperCli launcher may strip this
       // --settings ⇒ 无数据 ⇒ 卡片省略配额段（fail-open），不做全局兜底。
       // refreshInterval=60：实测冷启动 0.24–0.34s，每分钟一次可承受，且能在无消息时
       // 跟上 5h/7d 窗口滚动；快照 10 min 陈旧自动失效（STATUSLINE_STALE_MS）。
@@ -1836,7 +1835,7 @@ export function createClaudeFamilyAdapter(variant: ClaudeFamilyVariant, rawBin: 
     // 且刻意不带冷启动语义）。这里只保留 `/goal`：它是「开启一段目标工作」的命令，需要
     // 空 topic 冷启动能力（isInitialSessionPassthrough 只认 adapter 层的这个字段）。
     defaultPassthroughCommands: ['claude-code', 'seed', 'relay'].includes(variant.id) ? ['/goal'] : undefined,
-    // Seed shares most of this adapter but has not been verified to expose the
+    // Other variants share most of this adapter but has not been verified to expose the
     // same native session-rename command. Keep the capability exact to Claude.
     buildSessionRenameCommand: variant.id === 'claude-code'
       ? (title) => `/rename ${title}`
@@ -1846,7 +1845,7 @@ export function createClaudeFamilyAdapter(variant: ClaudeFamilyVariant, rawBin: 
     sessionAutoRenameCommand: variant.id === 'claude-code' ? '/rename' : undefined,
     systemHints: [],
     altScreen: false,
-    // Claude Code (及 seed 同源 fork) 的 TUI 自管重绘整段 transcript，xterm/tmux
+    // Claude Code (and Claude-family forks) 的 TUI 自管重绘整段 transcript，xterm/tmux
     // 两边都无 scrollback；只读 Web 终端要把滚轮转成 SGR wheel 发回 CLI 才能翻页。
     // 只读滚动走 worker 侧严格校验 + 限流的 `type:'scroll'` 通路（见 web-terminal-scroll.ts），
     // 与 write 权限完全隔离，安全上与 opencode 一致。
@@ -1855,33 +1854,33 @@ export function createClaudeFamilyAdapter(variant: ClaudeFamilyVariant, rawBin: 
     // installed into the global ~/.claude/skills — so they never leak into the
     // user's standalone `claude`. pluginDir is consumed by ensurePluginSkills.
     pluginDir: CLAUDE_PLUGIN_DIR,
-    // 候选 model 由 variant 决定（Claude 给 Anthropic alias；Seed 走网关交给 setup 跳过）。
+    // 候选 model 由 variant 决定(Claude gets Anthropic aliases; gateway-backed forks leave it to setup to skip)。
     // setup 选 Other 可自由填，比如要回退或试 canary 模型。
     modelChoices: variant.modelChoices,
     ...(variant.detectModels ? { detectModels: variant.detectModels } : {}),
     // askUserQuestion hook 写各 variant 的 settings.json（matcher='AskUserQuestion' 的
     // PreToolUse），把事件转发到 `botmux hook <id>`。Claude 用全局 ~/.claude/settings.json
     // 是为了 adopt 模式（接管的 claude 会话拿不到进程级 --settings，只读全局那条）；hook
-    // 客户端缺 BOTMUX_* env 时直接 passthrough 放行，不破坏非 botmux 的会话。Seed 写自己
-    // 的 .claude-runtime/settings.json，只作用于走该 CLAUDE_CONFIG_DIR 的 seed 会话。
+    // 客户端缺 BOTMUX_* env 时直接 passthrough 放行，不破坏非 botmux 的会话。Forks that relocate the
+    // data root write their own settings.json, affecting only sessions using that CLAUDE_CONFIG_DIR.
     hookInstall: {
       configPath: join(variant.dataDir, 'settings.json'),
       format: 'claude-settings',
-      // SessionStart 就绪 hook 也写全局：进程级 --settings 那份会被 wrapperCli=`aiden x
-      // claude` 剥掉（aiden 硬拒 --settings），全局这条是它唯一能拿到就绪信号的渠道，
+      // SessionStart 就绪 hook 也写全局：进程级 --settings 那份会被 wrapperCli
+      // 启动器剥掉（有的直接拒绝 --settings），全局这条是它唯一能拿到就绪信号的渠道，
       // 避免首条 prompt 空等 45s；原生 Claude 也只从这一个来源读取 ready hook。
       sessionStartCommand: sessionReadyHookCommand(),
       preCompactCommand: variant.id === 'claude-code' ? claudeCompactionHookCommand() : undefined,
       // UserPromptSubmit per-turn 上下文 hook（#794，默认开启）：同样写 settings.json。
       // 本地非零注入且通过 preflight 时 daemon 写 sidecar 经 hook 注入；其余情况
       // hook 触发但读不到 sidecar，空输出 no-op（同时上报 prompt_submitted）。
-      // 仅 claude-code 安装 UserPromptSubmit hook；seed/relay 等共享 adapter 的
+      // 仅 claude-code 安装 UserPromptSubmit hook；其它共享本 adapter 的
       // variant 不装（supportsInvisiblePromptHook 也只对 claude-code 为 true，
       // 装了也是每轮空跑一个子进程）。
       userPromptSubmitCommand: variant.id === 'claude-code' ? userPromptHookCommand() : undefined,
       // StopFailure 兜底（API 错误结束的回合不跑 Stop hook，transcript 跟丢时没人收口）：
       // 同样写全局 settings.json。只给 claude-code：该事件在 Claude Code 2.1.x 实测存在，
-      // seed/relay 等共享 adapter 的 variant 未验证。
+      // other variants sharing this adapter are unverified。
       stopFailureCommand: variant.id === 'claude-code' ? claudeStopFailureHookCommand() : undefined,
     },
     // Claude Code 把 UserPromptSubmit 的 additionalContext 注入为不可见的

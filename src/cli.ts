@@ -837,6 +837,9 @@ async function hook(event: string | undefined): Promise<number> {
   if (event === 'ask-claude' || event === 'ask-agy' || event === 'ask-opencode') return runAskHook(event.slice(4) as 'claude' | 'agy' | 'opencode');
   if (event === 'perm-claude') return runPermHook();
   if (event === 'claude-code') return (await import('./adapters/glue/hook-clients.js')).runClaudeCodeHook();
+  // botmux hook names written by the ported adapters (OpenCode plugins, Antigravity hooks.json).
+  if (event === 'opencode' || event === 'opencode2') return runAskHook('opencode');
+  if (event === 'antigravity') return runAskHook('agy');
   try {
     const auth = sessionAuthFromEnv(paths.run);
     if (!auth || !event) return 0;

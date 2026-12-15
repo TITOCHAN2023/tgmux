@@ -5,8 +5,8 @@ import { QODER_STATIC_FALLBACK_MARKER } from '../services/qoder-model-catalog.js
 /**
  * 共享的 `xxx debug models` JSON 目录解析。
  *
- * traex / codex / coco（codex 家族，coco 与 traex 共用同一 traecli 二进制）
- * 的 `debug models` 子命令输出同构 JSON：
+ * Codex and Codex-fork CLIs (the Codex family)
+ * share a `debug models` subcommand with isomorphic JSON output:
  * `{"models":[{"slug":"...","visibility":"list",...]}`。
  * 各适配器的 detectModels 复用本解析，过滤逻辑保持一致。
  */
@@ -155,7 +155,7 @@ export function parseDebugModelsJson(stdout: string): string[] {
 /**
  * 各适配器 `detectModels` 共用的两种实现。
  *
- * 之前 coco / traex（`<bin> debug models`）与 opencode（`<bin> models`）各抄一份「lazy promisify +
+ * 之前 Codex-fork CLIs（`<bin> debug models`）与 opencode（`<bin> models`）各抄一份「lazy promisify +
  * execFile + 8s 超时 + 16MB 缓冲 + fail-soft」，codex / codex-app 各抄一份「能力目录 → slug 列表」。
  */
 

@@ -44,7 +44,7 @@ export function readLatestNativeGoal(path: string, sessionId?: string): NativeGo
 export function readNativeGoalForRollout(path: string, sessionId: string): NativeGoalState | null | undefined {
   const sessionsRoot = dirname(dirname(dirname(dirname(path))));
   if (basename(sessionsRoot) !== 'sessions') return undefined;
-  // shortcut: Codex/TRAE goal-store schema v1; retain event snapshots if a future schema is unavailable.
+  // shortcut: Codex / Codex-fork goal-store schema v1; retain event snapshots if a future schema is unavailable.
   const db = openDatabaseSyncNow(join(dirname(sessionsRoot), 'goals_1.sqlite'), { readOnly: true });
   if (!db) return undefined;
   try {

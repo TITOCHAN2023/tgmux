@@ -34,7 +34,8 @@ import { ProgramStatusFramingStream } from '../utils/program-status-parser.js';
 import { busyProbeRegion } from '../utils/busy-probe.js';
 import { detectCliStartupBlocker, startupBlockerKey } from '../core/cli-startup-blocker.js';
 import { StructuredBridge } from './structured-bridge.js';
-import { findCliLeafPid } from './cli-pid.js';
+import { findCliLeafPid, probeCliVersion } from './cli-pid.js';
+import { applyAdapterSpawnEnv, programStatusEnabledForLaunch } from '../core/program-status-gate.js';
 import { codexReasoningEffortDroppedNotice, isCodexReasoningEffort, resolveCodexLaunchReasoningEffort } from '../services/codex-reasoning-effort.js';
 import { loadCodexServiceTierCatalog } from '../services/codex-service-tier-catalog.js';
 import { sanitizePerBotEnv } from '../core/per-bot-env.js';
@@ -74,6 +75,8 @@ const READY_SIGNAL_TIMEOUT_MS = Number(process.env.TGMUX_TEST_READY_SIGNAL_TIMEO
 /** botmux worker IDLE_PROBE_INTERVAL_MS (busy-marker re-probe). */
 const IDLE_PROBE_INTERVAL_MS = 1000;
 const STARTUP_POLL_MS = 300;
+/** Adapters whose launch flags or input path read `cliVersion` (botmux buildArgs). */
+const VERSIONED_CLIS = new Set(['antigravity', 'opencode', 'opencode2']);
 const TRANSCRIPT_TERMINAL_GRACE_MS = 30_000;
 /** botmux worker SUBMIT_DEFERRED_RECHECK_MS. */
 const SUBMIT_DEFERRED_RECHECK_MS = Number(process.env.TGMUX_TEST_SUBMIT_DEFERRED_RECHECK_MS) || 20_000;
@@ -115,6 +118,8 @@ export class AdapterRunner implements Runner {
   private bridge?: StructuredBridge;
   private idleSince = 0;
   private cliPidResolved = false;
+  /** botmux programStatusEnabledForLaunch: OSC 7501 reports are trusted on this launch. */
+  private programStatus = true;
   private readonly cliName: string;
 
   constructor(private o: AdapterRunnerOptions, private ev: RunnerEvents) {
@@ -192,6 +197,10 @@ export class AdapterRunner implements Runner {
     const disableCliBypass = this.o.permissionMode !== 'bypassPermissions';
     const agentEnv = sanitizePerBotEnv(this.o.agentEnv ?? {});
     const settingsFilePath = path.join(paths.run, `${this.o.sessionName}.claude-settings.json`);
+    // botmux probes `<cli> --version` once: bracketed paste, OSC 7501 and flag support depend on it.
+    // Only adapters whose behaviour depends on it (a version-gated OSC 7501, version-gated flags).
+    const cliVersion = a.programStatusMinVersion || VERSIONED_CLIS.has(a.id) ? await probeCliVersion(a.resolvedBin) : undefined;
+    this.programStatus = programStatusEnabledForLaunch(a, { cliVersion, env: { ...this.o.env, ...agentEnv } as Record<string, string> });
     const model = typeof this.o.agentOptions?.model === 'string' ? this.o.agentOptions.model : undefined;
     const effort = await this.launchEffort(model);
     const args = withTgmuxSystemPrompt(this.o.systemPrompt, () =>
@@ -206,6 +215,7 @@ export class AdapterRunner implements Runner {
         settingsEnv: Object.keys(agentEnv).length ? agentEnv : undefined,
         settingsFilePath,
         model,
+        cliVersion,
         reasoningEffort: effort,
         // botmux defaults: Codex hook-trust bypass ON (with the approval bypass), low-quota model nudge hidden.
         bypassHookTrust: true,
@@ -229,7 +239,10 @@ export class AdapterRunner implements Runner {
     }
     this.pinTranscript(sessionId);
     this.needsPreamble = !a.injectsSessionContext && !resume;
-    const inject: Record<string, string> = { ...agentEnv, ...(a.spawnEnv ?? {}) };
+    // botmux applyAdapterSpawnEnv: Antigravity's OSC 7501 variables only when the protocol is on for this launch.
+    const childEnv: NodeJS.ProcessEnv = {};
+    applyAdapterSpawnEnv(childEnv, a, { programStatusEnabled: this.programStatus, botEnv: agentEnv });
+    const inject: Record<string, string> = { ...agentEnv, ...(childEnv as Record<string, string>) };
     if (a.id === 'claude-code') {
       // botmux: the process-scoped statusLine shadows the user's; `tgmux statusline` forwards to it.
       const shadowed = resolveShadowedStatusLine({ workingDir: this.o.cwd, userSettingsPath: `${DEFAULT_CLAUDE_DATA_DIR}/settings.json` });
@@ -300,6 +313,7 @@ export class AdapterRunner implements Runner {
         // botmux: answer the program-status probe with the OSC 7501 handshake.
         this.backend.write('\x1b]7501;?\x1b\\');
       } else if (part.type === 'status') {
+        if (!this.programStatus) continue;
         const ev = this.adapter.normalizeProgramStatusEvent ? this.adapter.normalizeProgramStatusEvent(part.event as any) : part.event;
         if (ev) this.detector.observeProgramStatus(ev as any);
       } else {

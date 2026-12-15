@@ -3,11 +3,18 @@
  * node:assert, so those tests stay as written in botmux (test/adapters-*.test.ts).
  */
 import assert from 'node:assert/strict';
-import { afterEach as nodeAfterEach, beforeEach as nodeBeforeEach, describe as nodeDescribe, it as nodeIt } from 'node:test';
+import { after as nodeAfter, afterEach as nodeAfterEach, before as nodeBefore, beforeEach as nodeBeforeEach, describe as nodeDescribe, it as nodeIt } from 'node:test';
 
-export const describe = nodeDescribe;
+export const describe = Object.assign((name: string, fn: () => void) => nodeDescribe(name, fn), {
+  skip: nodeDescribe.skip,
+  only: nodeDescribe.only,
+  skipIf: (cond: unknown) => (name: string, fn: () => void) => (cond ? nodeDescribe.skip(name, fn) : nodeDescribe(name, fn)),
+  runIf: (cond: unknown) => (name: string, fn: () => void) => (cond ? nodeDescribe(name, fn) : nodeDescribe.skip(name, fn)),
+});
 export const beforeEach = nodeBeforeEach;
 export const afterEach = nodeAfterEach;
+export const beforeAll = nodeBefore;
+export const afterAll = nodeAfter;
 
 type TestFn = (...args: any[]) => unknown;
 
@@ -19,12 +26,32 @@ function each(rows: readonly unknown[]) {
       let k = 0;
       let title = name.replace(/%[sdijo#%]/g, (m) => (m === '%%' ? '%' : m === '%#' ? String(i) : String(typeof args[k] === 'object' ? JSON.stringify(args[k++]) : args[k++])));
       if (row && typeof row === 'object' && !Array.isArray(row)) title = title.replace(/\$([A-Za-z_]\w*)/g, (_, key) => String((row as any)[key]));
-      nodeIt(title, () => fn(...args) as any);
+      nodeIt(title, sqliteAware(() => fn(...args)) as any);
     });
   };
 }
 
-export const it = Object.assign((name: string, fn?: TestFn) => nodeIt(name, fn as any), { each, skip: nodeIt.skip, only: nodeIt.only, todo: nodeIt.todo });
+/** Cases that need `node:sqlite` (Node 22+) are skipped on older Node instead of failing. */
+function sqliteAware(fn?: TestFn) {
+  if (!fn) return fn;
+  return async (t: any) => {
+    try {
+      await fn();
+    } catch (e: any) {
+      if (e?.code === 'ERR_UNKNOWN_BUILTIN_MODULE' && /sqlite/.test(String(e?.message))) return t.skip('node:sqlite needs Node 22+');
+      throw e;
+    }
+  };
+}
+
+export const it = Object.assign((name: string, fn?: TestFn) => nodeIt(name, sqliteAware(fn) as any), {
+  each,
+  skip: nodeIt.skip,
+  only: nodeIt.only,
+  todo: nodeIt.todo,
+  skipIf: (cond: unknown) => (name: string, fn?: TestFn) => (cond ? nodeIt.skip(name) : nodeIt(name, sqliteAware(fn) as any)),
+  runIf: (cond: unknown) => (name: string, fn?: TestFn) => (cond ? nodeIt(name, sqliteAware(fn) as any) : nodeIt.skip(name)),
+});
 export const test = it;
 
 function dropUndefined(v: unknown): unknown {
@@ -37,7 +64,45 @@ function dropUndefined(v: unknown): unknown {
   return v;
 }
 
+/** vitest `expect.any(Ctor)`: an asymmetric matcher inside toEqual / toMatchObject. */
+class AnyOf {
+  constructor(readonly ctor: any) {}
+  test(v: unknown): boolean {
+    const c = this.ctor;
+    if (c === String) return typeof v === 'string' || v instanceof String;
+    if (c === Number) return typeof v === 'number' || v instanceof Number;
+    if (c === Boolean) return typeof v === 'boolean';
+    if (c === Function) return typeof v === 'function';
+    if (c === Object) return v !== null && typeof v === 'object';
+    return v instanceof c;
+  }
+}
+
+function hasAny(v: unknown): boolean {
+  if (v instanceof AnyOf) return true;
+  if (Array.isArray(v)) return v.some(hasAny);
+  if (v && typeof v === 'object') return Object.values(v).some(hasAny);
+  return false;
+}
+
+function anyEqual(a: unknown, e: unknown): boolean {
+  if (e instanceof AnyOf) return e.test(a);
+  if (Array.isArray(e)) return Array.isArray(a) && a.length === e.length && e.every((x, i) => anyEqual(a[i], x));
+  if (e && typeof e === 'object') {
+    if (!a || typeof a !== 'object') return false;
+    const ka = Object.keys(a).filter((k) => (a as any)[k] !== undefined);
+    const ke = Object.keys(e).filter((k) => (e as any)[k] !== undefined);
+    return ka.length === ke.length && ke.every((k) => anyEqual((a as any)[k], (e as any)[k]));
+  }
+  return looseEqualPlain(a, e);
+}
+
 function looseEqual(a: unknown, b: unknown): boolean {
+  if (hasAny(b)) return anyEqual(a, b);
+  return looseEqualPlain(a, b);
+}
+
+function looseEqualPlain(a: unknown, b: unknown): boolean {
   try {
     assert.deepStrictEqual(dropUndefined(a), dropUndefined(b));
     return true;
@@ -48,6 +113,7 @@ function looseEqual(a: unknown, b: unknown): boolean {
 
 /** vitest toMatchObject: every key of `expected` matches recursively (arrays element-wise). */
 function matchesObject(a: unknown, e: unknown): boolean {
+  if (e instanceof AnyOf) return e.test(a);
   if (Array.isArray(e)) return Array.isArray(a) && a.length === e.length && e.every((x, i) => matchesObject(a[i], x));
   if (e && typeof e === 'object' && !(e instanceof RegExp)) {
     if (!a || typeof a !== 'object') return false;
@@ -79,10 +145,30 @@ function matchers(actual: unknown, negate: boolean) {
     toMatch: (re: RegExp | string) => check(typeof actual === 'string' && (typeof re === 'string' ? actual.includes(re) : re.test(actual)), `expected ${JSON.stringify(actual)} to match ${String(re)}`),
     toContain: (x: unknown) => check((typeof actual === 'string' || Array.isArray(actual)) && (actual as any).includes(x), `expected ${JSON.stringify(actual)} to contain ${JSON.stringify(x)}`),
     toMatchObject: (b: unknown) => check(matchesObject(actual, b), `expected ${JSON.stringify(actual)} to match object ${JSON.stringify(b)}`),
+    toBeGreaterThan: (n: number) => check((actual as number) > n, `expected ${String(actual)} > ${n}`),
+    toBeGreaterThanOrEqual: (n: number) => check((actual as number) >= n, `expected ${String(actual)} >= ${n}`),
+    toBeLessThan: (n: number) => check((actual as number) < n, `expected ${String(actual)} < ${n}`),
+    toContainEqual: (x: unknown) => check(Array.isArray(actual) && actual.some((a) => looseEqual(a, x)), `expected ${JSON.stringify(actual)} to contain ${JSON.stringify(x)}`),
+    toThrow: (m?: string | RegExp) => {
+      let threw = false;
+      let msg = '';
+      try {
+        (actual as () => unknown)();
+      } catch (e: any) {
+        threw = true;
+        msg = String(e?.message ?? e);
+      }
+      const ok = threw && (m === undefined || (typeof m === 'string' ? msg.includes(m) : m.test(msg)));
+      check(ok, `expected function to throw${m ? ` ${String(m)}` : ''}`);
+    },
     toHaveLength: (n: number) => check((actual as any)?.length === n, `expected length ${n}, got ${(actual as any)?.length}`),
   };
 }
 
 export function expect(actual: unknown) {
-  return { ...matchers(actual, false), not: matchers(actual, true) };
+  // vitest `expect(promise).resolves.<matcher>(…)`: the matcher runs on the settled value.
+  const resolves = new Proxy({}, { get: (_t, key: string) => async (...args: unknown[]) => (matchers(await (actual as Promise<unknown>), false) as any)[key](...args) });
+  return { ...matchers(actual, false), not: matchers(actual, true), resolves };
 }
+
+expect.any = (ctor: unknown) => new AnyOf(ctor);

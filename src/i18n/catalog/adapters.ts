@@ -16,6 +16,8 @@ export const zhTW = {
   'adapters.effortDropped.catalog': '這次啟動沒有使用思考強度 {effort}：codex 模型目錄顯示 {model} 不支援這個檔位，已用 CLI 預設強度啟動；設定沒有變動。',
   'adapters.effortDropped.static': '這次啟動沒有使用思考強度 {effort}：拿不到 {model} 可用的 codex 模型目錄，依內建檔位表這個檔位不受支援，已用 CLI 預設強度啟動；設定沒有變動。',
   'adapters.effortDropped.defaultModel': '（CLI 預設）',
+  // ---- Antigravity transcript (botmux ANTIGRAVITY_TRUNCATED_REPLY_NOTICE)
+  'adapters.agyTruncatedReply': '⚠️ 這則回覆的中間部分被 Antigravity 的會話紀錄截掉了（見上方 <truncated … bytes> 處），tgmux 沒能讀到完整內容，請在終端機裡查看全文。',
 };
 
 export const en: Record<keyof typeof zhTW, string> = {
@@ -32,4 +34,5 @@ export const en: Record<keyof typeof zhTW, string> = {
   'adapters.effortDropped.catalog': 'This launch does not use reasoning effort {effort}: the codex model catalog says {model} does not support that level, so the CLI started with its default effort. Your setting is unchanged.',
   'adapters.effortDropped.static': 'This launch does not use reasoning effort {effort}: no codex model catalog was available for {model} and the built-in table does not list that level, so the CLI started with its default effort. Your setting is unchanged.',
   'adapters.effortDropped.defaultModel': '(CLI default)',
+  'adapters.agyTruncatedReply': '⚠️ The middle of this reply was cut from Antigravity\'s session log (see <truncated … bytes> above), so tgmux could not read all of it. Check the full text in the terminal.',
 };
