@@ -17,7 +17,7 @@ const SOCK = `tgmux-r2-${process.pid}`;
 process.env.TGMUX_TMUX_SOCKET = SOCK;
 fs.mkdirSync(path.join(home, 'run'), { recursive: true });
 
-const { CodexSendRunner, CLAUDE_BACKGROUND, CODEX_READY, CODEX_BUSY, CODEX_PROMPT, sendModeRunner } = await import('../src/sendmode/runners.ts');
+const { CLAUDE_BACKGROUND } = await import('../src/sendmode/runners.ts');
 const { TuiRunner } = await import('../src/runners/tui.ts');
 const { CodexAppRunner } = await import('../src/runners/codex.ts');
 const { ClaudeBackground } = await import('../src/runners/background.ts');
@@ -26,7 +26,6 @@ const { statusHeader } = await import('../src/status.ts');
 const { agentsWithoutUsage, agentProxied } = await import('../src/proxy/config.ts');
 const { paths } = await import('../src/config.ts');
 
-const FIX = path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures');
 const hasTmux = (() => {
   try {
     execFileSync('tmux', ['-V'], { stdio: 'ignore' });
@@ -71,132 +70,7 @@ function recorder() {
   return { log, ev };
 }
 
-function codexOpts(state: string, name: string): any {
-  return {
-    command: [process.execPath, path.join(FIX, 'fake-codex-tmux.mjs'), state],
-    cwd: home,
-    permissionMode: 'default',
-    extraArgs: [],
-    agentOptions: {},
-    systemPrompt: 'routing',
-    env: { PATH: process.env.PATH },
-    sessionName: name,
-  };
-}
-
-test('codex screen patterns: composer vs numbered menu, busy line, approval dialog', () => {
-  assert.ok(CODEX_READY.test('› Ask Codex to do anything'));
-  assert.ok(!CODEX_READY.test('› 1. Update now'));
-  assert.ok(CODEX_BUSY.test('• Working (3s • esc to interrupt)'));
-  assert.ok(CODEX_PROMPT.test('Would you like to run the following command?'));
-  assert.ok(CODEX_PROMPT.test('› 1. Yes, proceed'));
-  assert.ok(!CODEX_PROMPT.test('› Ask Codex to do anything'));
-  const spec: any = { driver: 'codex-tmux', command: ['codex'] };
-  assert.ok(sendModeRunner(spec, codexOpts(home, 'x'), recorder().ev) instanceof CodexSendRunner);
-});
-
-test('codex-tmux send mode: first prompt of a fresh thread over the protocol, then the TUI opens; later input typed into it, turn ends on the screen only after the app-server turn; usage; collab agent in the background', { skip: !hasTmux, timeout: 90_000 }, async () => {
-  const state = fs.mkdtempSync(path.join(home, 'cx-'));
-  fs.writeFileSync(path.join(state, 'turn-ms'), '1000');
-  const { log, ev } = recorder();
-  const r = new CodexSendRunner(codexOpts(state, 'tgmux-r2cx1'), ev);
-  await r.start();
-  assert.ok(log.includes('init:th1'));
-  assert.equal((r as any).screen, undefined, 'no TUI before the thread has a rollout');
-  r.turnStarted();
-  await r.send('first prompt');
-  await until(() => log.some((l) => l.startsWith('turnEnd')));
-  assert.equal(fs.readFileSync(path.join(state, 'protocol-turns'), 'utf8').trim(), 'first prompt');
-  await until(() => !!(r as any).screen);
-  await (r as any).screenReady;
-  log.length = 0;
-  fs.writeFileSync(path.join(state, 'turn-ms'), '4000');
-  fs.writeFileSync(path.join(state, 'helper-hold'), ''); // the helper outlives the turn until we say so
-  const t0 = Date.now();
-  r.turnStarted();
-  await r.send('hello codex');
-  await until(() => fs.existsSync(path.join(state, 'inbox')));
-  assert.equal(fs.readFileSync(path.join(state, 'inbox'), 'utf8').trim(), 'hello codex', 'typed into the TUI, not turn/start');
-  await until(() => log.some((l) => l.startsWith('turnEnd')));
-  // The screen went idle after ~1 s, but the app-server turn ran 4 s: the screen waited for it.
-  assert.ok(Date.now() - t0 >= 4000, `ended too early (${Date.now() - t0} ms)`);
-  const end = log.findIndex((l) => l.startsWith('turnEnd'));
-  assert.equal(log[end], 'turnEnd:true');
-  assert.ok(log.slice(0, end).some((l) => l.startsWith('usage:')), 'usage flushed before the turn end');
-  assert.ok(log.some((l) => l.startsWith('tool:collab: spawnAgent helper')), 'collab spawn is a subtask tool');
-  assert.ok(!log.some((l) => l.startsWith('text:')), 'protocol text is not the reply in send mode');
-  assert.ok(log.slice(end).includes('bg:1'), 'helper agent still running after the main turn');
-  fs.writeFileSync(path.join(state, 'helper-done'), '');
-  await until(() => log.includes('bg:0'));
-  assert.ok(log.includes('result:c2:true'), 'spawn finishes when its agent does');
-  await r.stop();
-});
-
-test('codex-tmux send mode across a daemon restart: re-attach to the pane, keep the open turn, end it on the screen', { skip: !hasTmux, timeout: 60_000 }, async () => {
-  const state = fs.mkdtempSync(path.join(home, 'cx-'));
-  fs.writeFileSync(path.join(state, 'turn-ms'), '1500');
-  fs.writeFileSync(path.join(state, 'busy-s'), '4');
-  fs.writeFileSync(path.join(state, 'rollout'), 'th1\n'); // an existing thread: resumable
-  const a = recorder();
-  const r1 = new CodexSendRunner({ ...codexOpts(state, 'tgmux-r2cx2'), resumeId: 'th1' }, a.ev);
-  await r1.start();
-  r1.turnStarted();
-  await r1.send('long job');
-  await until(() => fs.existsSync(path.join(state, 'inbox')));
-  // The daemon goes away: timers stop, tmux keeps running.
-  (r1 as any).screen.cleanup();
-  (r1 as any).proto.closed = true;
-  (r1 as any).proto.rpc?.close?.();
-  const b = recorder();
-  const r2 = new CodexSendRunner({ ...codexOpts(state, 'tgmux-r2cx2'), resumeId: 'th1' }, b.ev);
-  await r2.start();
-  r2.turnStarted();
-  await until(() => b.log.some((l) => l.startsWith('turnEnd')));
-  assert.ok(b.log.includes('turnEnd:true'));
-  assert.ok(!a.log.some((l) => l.startsWith('turnEnd')), 'the old runner never ended it');
-  await r2.stop();
-});
-
-test('codex-tmux send mode: daemon restart during the first turn of a fresh thread (no rollout yet) rejoins the loaded thread; a dead app-server ends the turn with a /retry hint', { skip: !hasTmux, timeout: 90_000 }, async () => {
-  const state = fs.mkdtempSync(path.join(home, 'cx-'));
-  fs.writeFileSync(path.join(state, 'turn-ms'), '3000');
-  const a = recorder();
-  const r1 = new CodexSendRunner(codexOpts(state, 'tgmux-r2cx3'), a.ev);
-  await r1.start();
-  const t0 = Date.now();
-  r1.turnStarted();
-  await r1.send('first prompt');
-  await until(() => fs.existsSync(path.join(state, 'protocol-turns')));
-  // The daemon goes away mid-turn: the app-server (tmux) keeps the thread loaded, without a rollout.
-  (r1 as any).proto.closed = true;
-  (r1 as any).proto.rpc?.close?.();
-  const b = recorder();
-  const r2 = new CodexSendRunner({ ...codexOpts(state, 'tgmux-r2cx3'), resumeId: 'th1', resumeTurnAt: t0 }, b.ev);
-  (r2 as any).proto.detachedPollMs = 200;
-  await r2.start();
-  assert.deepEqual(b.log.filter((l) => l.startsWith('init:')), ['init:th1'], 'same thread, not a new one');
-  assert.equal(r2.proto.protocolBusy, true, 'the first turn is still open');
-  await until(() => b.log.some((l) => l.startsWith('turnEnd')));
-  assert.ok(b.log.includes('turnEnd:true'), b.log.join(' | '));
-  assert.ok(!a.log.some((l) => l.startsWith('turnEnd')), 'the old runner never ended it');
-  const server = fs.readFileSync(path.join(state, 'server.log'), 'utf8');
-  assert.equal(server.match(/<- thread\/start/g)?.length, 1, 'no second thread was started');
-  // Once the turn left a rollout: subscribed with a normal resume and the TUI window opened.
-  await until(() => !!(r2 as any).screen);
-  await r2.stop();
-
-  // Same restart, but the app-server is gone too: a new thread, and the open turn ends with a notice.
-  const c = recorder();
-  const state2 = fs.mkdtempSync(path.join(home, 'cx-'));
-  const r3 = new CodexSendRunner({ ...codexOpts(state2, 'tgmux-r2cx4'), resumeId: 'th-gone', resumeTurnAt: Date.now() - 2000 }, c.ev);
-  await r3.start();
-  await until(() => c.log.some((l) => l.startsWith('turnEnd')));
-  assert.ok(c.log.includes('turnEnd:false'));
-  const err = c.log.find((l) => l.startsWith('turnError:'))!;
-  assert.match(err, /\/retry/);
-  assert.match(err, /第一輪/);
-  await r3.stop();
-});
+// The codex-tmux send-mode runner was replaced by the codex adapter (test/adapters-*.test.ts).
 
 test('codex (observe) restart replay: items of the turn in flight are replayed; an in-progress turn stays open, a finished one ends', async () => {
   for (const [status, open] of [['inProgress', true], ['completed', false]] as const) {

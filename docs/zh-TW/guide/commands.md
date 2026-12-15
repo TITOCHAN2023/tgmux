@@ -33,7 +33,7 @@
 
 | 指令 | 作用 |
 |---|---|
-| `/cot on\|off` | 整個聊天室顯示或隱藏工具時間軸和思考片段（狀態列保留） |
+| `/cot on\|off` | 整個聊天室顯示或隱藏工具時間軸和思考片段（狀態列保留）。和 botmux 一樣只限管理者 |
 | `/screenshot`（`/shot`） | 傳送終端截圖（tmux agent） |
 | `/display screenshot\|hidden` | 回合執行中的即時截圖（每個會話各自設定，預設開啟） |
 | `/keys` | 終端按鍵板：Esc ↑ ↓ Enter Tab ^C |

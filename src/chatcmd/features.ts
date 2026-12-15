@@ -1156,7 +1156,7 @@ export class ChatFeatures {
           const out = await this.command({ ...target, bot: c.bot }, m[1].toLowerCase(), m[2], { userId: c.userId, operator: c.operator, chatType: c.chatId > 0 ? 'private' : 'supergroup', messageId: 0, mentions: [] });
           if (out) await this.d.tx.send(target, out);
         } else if (m) {
-          const out = await this.d.manager.command(target, m[1].toLowerCase(), m[2]).catch((e) => escapeHtml(e?.message || String(e)));
+          const out = await this.d.manager.command(target, m[1].toLowerCase(), m[2], c.userId ? { id: c.userId } : undefined).catch((e) => escapeHtml(e?.message || String(e)));
           if (out) await this.d.tx.send(target, out);
           else if (out === undefined) void this.d.manager.onMessage({ target, text: line, fromId: c.userId }).catch(() => {});
         } else void this.d.manager.onMessage({ target, text: line, fromId: c.userId }).catch(() => {});

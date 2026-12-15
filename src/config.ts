@@ -27,6 +27,36 @@ export function driverKind(spec: { driver?: string; cli?: string } | undefined):
   return 'tui';
 }
 
+/** TUI profiles whose CLI has a botmux adapter (src/adapters/glue/available.ts). */
+const PROFILE_ADAPTER_CLI: Record<string, string> = {
+  agy: 'antigravity',
+  opencode: 'opencode',
+  cursor: 'cursor',
+  kimi: 'kimi',
+  copilot: 'copilot',
+  grok: 'grok',
+  pi: 'pi',
+  codebuddy: 'codebuddy',
+  kiro: 'kiro-cli',
+};
+
+/**
+ * The botmux adapter that runs this agent in send mode: `cli` for an `adapter` agent; for the
+ * tmux drivers it replaced (claude-tmux, codex-tmux, tui profiles above), the matching adapter, so
+ * a config that names one of those drivers keeps it (observe mode still runs that driver) while
+ * send mode uses the adapter. `options.adapter: false` keeps such a tmux driver's own runner (for
+ * a wrapper that only imitates the CLI's screen).
+ */
+export function adapterCliFor(spec: { driver?: string; cli?: string; options?: Record<string, unknown> } | undefined): string | undefined {
+  if (!spec?.driver) return undefined;
+  if (spec.driver !== 'adapter' && spec.options?.adapter === false) return undefined;
+  if (spec.driver === 'adapter') return spec.cli;
+  if (spec.driver === 'claude-tmux') return 'claude-code';
+  if (spec.driver === 'codex-tmux') return 'codex';
+  if (spec.driver === 'tui' && typeof spec.options?.profile === 'string') return PROFILE_ADAPTER_CLI[spec.options.profile];
+  return undefined;
+}
+
 export interface AgentSpec {
   driver: Driver;
   /** driver "adapter": the botmux CLI adapter id (`claude-code`, …). */
@@ -79,13 +109,14 @@ function builtin(key: MessageKey, spec: Omit<AgentSpec, 'description'>): AgentSp
 
 export const BUILTIN_AGENTS: Record<string, AgentSpec> = {
   // tmux: the real TUI runs in tmux; `/attach` gives the command to watch or type into it.
-  claude: builtin('core.config.agent.claude', { driver: 'claude-tmux', command: ['claude'] }),
-  codex: builtin('core.config.agent.codex', { driver: 'codex-tmux', command: ['codex'] }),
-  agy: builtin('core.config.agent.agy', { driver: 'tui', command: ['agy'], options: { profile: 'agy' } }),
-  opencode: builtin('core.config.agent.opencode', { driver: 'tui', command: ['opencode'], options: { profile: 'opencode' } }),
-  cursor: builtin('core.config.agent.cursor', { driver: 'tui', command: ['cursor-agent'], options: { profile: 'cursor' } }),
-  kimi: builtin('core.config.agent.kimi', { driver: 'tui', command: ['kimi'], options: { profile: 'kimi' } }),
-  copilot: builtin('core.config.agent.copilot', { driver: 'tui', command: ['copilot'], options: { profile: 'copilot' } }),
+  // CLIs with a botmux adapter use driver "adapter" (`options.profile` is what observe mode runs).
+  claude: builtin('core.config.agent.claude', { driver: 'adapter', cli: 'claude-code', command: ['claude'] }),
+  codex: builtin('core.config.agent.codex', { driver: 'adapter', cli: 'codex', command: ['codex'] }),
+  agy: builtin('core.config.agent.agy', { driver: 'adapter', cli: 'antigravity', command: ['agy'], options: { profile: 'agy' } }),
+  opencode: builtin('core.config.agent.opencode', { driver: 'adapter', cli: 'opencode', command: ['opencode'], options: { profile: 'opencode' } }),
+  cursor: builtin('core.config.agent.cursor', { driver: 'adapter', cli: 'cursor', command: ['cursor-agent'], options: { profile: 'cursor' } }),
+  kimi: builtin('core.config.agent.kimi', { driver: 'adapter', cli: 'kimi', command: ['kimi'], options: { profile: 'kimi' } }),
+  copilot: builtin('core.config.agent.copilot', { driver: 'adapter', cli: 'copilot', command: ['copilot'], options: { profile: 'copilot' } }),
   gemini: builtin('core.config.agent.gemini', { driver: 'tui', command: ['gemini'], options: { profile: 'gemini' } }),
   // headless: structured protocols, no terminal.
   'claude-headless': builtin('core.config.agent.claude-headless', { driver: 'claude-stream', command: ['claude'] }),
@@ -356,6 +387,23 @@ export function ensureHome(): void {
   }
 }
 
+/**
+ * Config migration for agent entries without a `driver`: an entry named after a built-in agent
+ * is layered on it (so `{ "claude": { "command": [...] } }` keeps the built-in driver, now
+ * "adapter"), and an entry with a `cli` becomes an adapter agent. Entries that name a driver keep it.
+ */
+export function migrateAgents(agents: Record<string, Partial<AgentSpec>> | undefined): Record<string, AgentSpec> {
+  const out: Record<string, AgentSpec> = {};
+  for (const [id, a] of Object.entries(agents ?? {})) {
+    if (!a || typeof a !== 'object') continue;
+    if (a.driver) out[id] = a as AgentSpec;
+    else if (BUILTIN_AGENTS[id]) out[id] = { ...BUILTIN_AGENTS[id], ...a, driver: BUILTIN_AGENTS[id].driver } as AgentSpec;
+    else if (a.cli) out[id] = { ...a, driver: 'adapter' } as AgentSpec;
+    else out[id] = a as AgentSpec;
+  }
+  return out;
+}
+
 export function loadConfig(): Config {
   let raw: Partial<Config> & { defaultMode?: Mode; claudeBin?: string } = {};
   if (fs.existsSync(paths.config)) {
@@ -371,7 +419,7 @@ export function loadConfig(): Config {
     if (Array.isArray(b.admins)) b.admins = b.admins.map(Number).filter(Number.isFinite);
     if (Array.isArray(b.allowedUsers)) b.allowedUsers = b.allowedUsers.map(Number).filter(Number.isFinite);
   }
-  cfg.agents = { ...BUILTIN_AGENTS, ...(raw.agents || {}) };
+  cfg.agents = { ...BUILTIN_AGENTS, ...migrateAgents(raw.agents) };
   // v0.1 compatibility
   if (raw.claudeBin) {
     cfg.agents.claude = { ...cfg.agents.claude, command: [raw.claudeBin] };

@@ -2,14 +2,14 @@
  * replyMode "send": the read-only CoT side channel (botmux worker.ts "Thinking (CoT) side-channel").
  *
  * Replies still come only from `tgmux send`. This module tails what the CLI writes anyway (Claude's
- * transcript JSONL, agy's transcript, OpenCode's database; Codex comes over its protocol) purely for
+ * transcript JSONL and OpenCode's database; Codex and Antigravity come through their adapter bridges) purely for
  * display: thinking text and tool steps go into the status card / native draft, the observed model
  * and token usage into the header and footer. It never writes CLI config or hooks, never turns
  * transcript text into a reply (narration `text` entries are dropped), and is best-effort: when the
  * transcript cannot be found nothing changes.
  *
  * Parsing is botmux's own code (src/botmux/, ported verbatim where practical): extractCotEntries
- * (Claude), the Antigravity CoT reader, the Codex App CoT collector, the JSONL cursor. This file only
+ * (Claude), the Codex App CoT collector, the JSONL cursor. This file only
  * adapts botmux `CotEntry` values to tgmux runner events and adds the per-turn cap.
  */
 import fs from 'node:fs';
@@ -18,11 +18,8 @@ import path from 'node:path';
 import type { CotEntry } from '../botmux/types.js';
 import { extractCotEntries, servingModelFromAssistantEvent, type TranscriptEvent } from '../botmux/claude-transcript.js';
 import { scanJsonlFromOffset } from '../botmux/jsonl-cursor.js';
-import { startAntigravityCot, stopAntigravityCot } from '../botmux/antigravity-cot.js';
-import { resolveAntigravityTranscriptPath } from '../botmux/antigravity-transcript.js';
-import { ClaudeTranscriptUsage, AgyUsage } from '../runners/usage.js';
+import { ClaudeTranscriptUsage } from '../runners/usage.js';
 import { summarizeTool, type RunnerEvents, type UsageDelta } from '../runners/types.js';
-import { agyTranscript } from '../runners/tui.js';
 import { opencodeDbBridge, type OpencodeCotBridge } from '../runners/opencode-db.js';
 import { warn } from '../log.js';
 
@@ -261,61 +258,6 @@ export function claudeCot(ctx: CotContext, ev: CotEvents, opts: { cap?: number }
       return u;
     },
     stop: () => tail.stop(),
-  };
-}
-
-/**
- * Antigravity: botmux's antigravity-cot reader (full log first, compact fallback, tool result pairing)
- * once the conversation id is known (resume, or discovered by the first prompt's marker), plus the
- * transcript's own token counts and model for the footer.
- */
-export function agyCot(ctx: CotContext, ev: CotEvents, opts: { cap?: number; brainDir?: string } = {}): CotChannel {
-  const feed = new CotFeed(ev, opts.cap);
-  const usage = new AgyUsage();
-  let id = ctx.sessionId;
-  let started = false;
-  let tail: JsonlTail | undefined;
-  const resumed = !!id;
-  const attach = (): void => {
-    if (started) return;
-    if (!id) {
-      try {
-        id = agyTranscript.discover(ctx.cwd, ctx.startedAt, ctx.marker)?.sessionId;
-      } catch {
-        id = undefined;
-      }
-    }
-    if (!id) return;
-    started = startAntigravityCot(id, (entries) => feed.push(entries), { mode: resumed ? 'baseline-existing' : 'fresh', ...(opts.brainDir ? { brainDir: opts.brainDir } : {}) });
-    const cid = id;
-    tail = new JsonlTail(
-      () => resolveAntigravityTranscriptPath(cid, opts.brainDir ? { brainDir: opts.brainDir } : {}) ?? undefined,
-      (line) => {
-        if (line.trim()) usage.onEntry(JSON.parse(line));
-      },
-      resumed,
-    );
-  };
-  attach();
-  const timer = setInterval(attach, 1500);
-  timer.unref?.();
-  return {
-    turnStart: () => {
-      attach();
-      tail?.read(true);
-      usage.flush();
-      feed.reset();
-    },
-    drain: () => {
-      attach();
-      tail?.read();
-    },
-    flushUsage: () => usage.flush(),
-    stop: () => {
-      clearInterval(timer);
-      tail?.stop();
-      if (started && id) stopAntigravityCot(id);
-    },
   };
 }
 

@@ -211,7 +211,7 @@ test('daemon: plugin command + service, plugin skill, model proxy usage, decisio
       admins: [7],
       defaultCwd: work,
       defaultAgent: 'fake',
-      agents: { fake: { driver: 'tui', command: ['/bin/bash', agentFile], options: { profile: 'kimi', modelProxy: { protocols: ['anthropic'] } } } },
+      agents: { fake: { driver: 'tui', command: ['/bin/bash', agentFile], options: { profile: 'kimi', adapter: false, modelProxy: { protocols: ['anthropic'] } } } },
       screenshot: { defaultMode: 'hidden' },
       dashboard: { enabled: false },
       history: { enabled: false },

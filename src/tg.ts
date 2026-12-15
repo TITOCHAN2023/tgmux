@@ -640,7 +640,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
             let out: string | undefined;
             if (ch.has(name)) out = await ch.command(target, name, m[2].trim(), c);
             else if (hooks.commands?.[name]) out = await hooks.commands[name](target, m[2].trim(), msg.from!.id, commandMeta(msg, line));
-            else out = await manager.command(target, name, m[2].trim()).catch((e) => escapeHtml(e?.message || String(e)));
+            else out = await manager.command(target, name, m[2].trim(), { id: msg.from!.id }).catch((e) => escapeHtml(e?.message || String(e)));
             if (out) await tx.send(target, out).catch(() => {});
             if (out === undefined) {
               const refused = ch.passthrough(target, name, verdict);
@@ -882,7 +882,6 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     { command: 'restart', description: t('chat.tg.menu.restart') },
     { command: 'fork', description: t('chat.tg.menu.fork') },
     { command: 'forklist', description: t('chat.tg.menu.forklist') },
-    { command: 'cot', description: t('chat.tg.menu.cot') },
     { command: 'usage', description: t('chat.tg.menu.usage') },
     { command: 'screenshot', description: t('chat.tg.menu.screenshot') },
     { command: 'display', description: t('chat.tg.menu.display') },
@@ -981,8 +980,12 @@ export class CommandMenus {
   adminCommands(loc: Locale = getDefaultLocale()): MenuCommand[] {
     const base = this.list(loc);
     const i = base.findIndex((c) => c.command === 'help');
-    const extra = { command: 'admin', description: t('chat.tg.menu.admin', undefined, loc) };
-    return i < 0 ? [...base, extra] : [...base.slice(0, i), extra, ...base.slice(i)];
+    // `/cot` is admin-only (as botmux), so only admins see it in the menu.
+    const extra = [
+      { command: 'cot', description: t('chat.tg.menu.cot', undefined, loc) },
+      { command: 'admin', description: t('chat.tg.menu.admin', undefined, loc) },
+    ];
+    return i < 0 ? [...base, ...extra] : [...base.slice(0, i), ...extra, ...base.slice(i)];
   }
 
   /** Fingerprint of the lists last sent (setBase). */

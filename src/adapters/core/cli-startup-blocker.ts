@@ -76,6 +76,8 @@ const RULES: readonly StartupBlockerRule[] = [
     rule: 'claude-folder-trust',
     kind: 'folder_trust',
     all: [/Quick safety check: Is this a project you created or one you trust\?/, dialogLine('Yes, I trust this folder')],
+    // tgmux: Claude Code 2.1.347 heads the dialog with "Accessing workspace:" and the folder.
+    folderAfter: /^\s*Accessing workspace:\s*$/,
   },
   {
     // Antigravity agy 1.4.6 (binary strings).

@@ -156,3 +156,19 @@ test('structured bridge (codex rollout): session id, CoT, usage, task_complete e
   assert.equal(u?.outputTokens, 7);
   assert.equal(u?.contextWindow, 1000);
 });
+
+test('adapter runner: a turn announced before the CLI is ready is opened by send(), not by turnStarted()', async () => {
+  const { AdapterRunner } = await import('../src/adapters/glue/adapter-runner.ts');
+  const ev: any = new Proxy({}, { get: () => () => {} });
+  const r: any = new AdapterRunner(
+    { command: ['claude'], cwd: os.tmpdir(), permissionMode: 'default', extraArgs: [], agentOptions: {}, systemPrompt: '', env: {}, sessionName: 'tgmux-glue-ts', cli: 'claude-code' } as any,
+    ev,
+  );
+  r.turnStarted();
+  assert.equal(r.turn, 'idle', 'the idle detector must not end a turn the CLI never received');
+  r.ready = true;
+  r.turnStarted();
+  assert.equal(r.turn, 'open', 'a reattached (ready) CLI keeps the restart-resume path');
+  r.dead = true;
+  clearTimeout(r.busyProbe);
+});

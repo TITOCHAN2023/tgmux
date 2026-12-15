@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadConfig, loadToken, paths, type Config } from './config.js';
+import { driverKind, loadConfig, loadToken, paths, type Config } from './config.js';
 import { activePairing, pairingFile } from './pairing.js';
 import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, versionOf } from './probe.js';
 import { agyHookInstalled, agyHooksPath } from './runners/agy-hooks.js';
@@ -171,7 +171,7 @@ export async function runDoctor(opts: { offline?: boolean } = {}): Promise<numbe
     print({ status: 'fail', title: 'config.json', detail: e?.message || String(e), hint: t('cli.doctor.configFixHint', { file: paths.config }) });
   }
 
-  const tmuxNeeded = !!cfg && /tmux|tui/.test(cfg.agents[cfg.defaultAgent]?.driver || '');
+  const tmuxNeeded = !!cfg && /tmux|tui/.test(driverKind(cfg.agents[cfg.defaultAgent]) || '');
   print(checkTmux(tmuxNeeded));
 
   if (cfg) {

@@ -33,7 +33,7 @@ Send these in a private chat with the bot, or in a group / topic where the bot i
 
 | Command | Effect |
 |---|---|
-| `/cot on\|off` | Show or hide the tool timeline and thinking snippets for the whole chat (the status line stays) |
+| `/cot on\|off` | Show or hide the tool timeline and thinking snippets for the whole chat (the status line stays). Admins only, as in botmux |
 | `/screenshot` (`/shot`) | Send a terminal screenshot (tmux agents) |
 | `/display screenshot\|hidden` | Live screenshot while a turn runs (per session, on by default) |
 | `/keys` | Terminal key pad: Esc ↑ ↓ Enter Tab ^C |

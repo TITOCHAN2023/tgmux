@@ -1,6 +1,6 @@
 import { AdapterRunner } from './adapters/glue/adapter-runner.js';
 import { hasCliAdapter } from './adapters/glue/available.js';
-import { driverKind } from './config.js';
+import { adapterCliFor, driverKind } from './config.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -528,7 +528,7 @@ export class Manager {
       case 'display':
         return this.displayCommand(target, cmd, arg);
       default:
-        return this.sessionCommand(target, cmd, arg);
+        return this.sessionCommand(target, cmd, arg, from);
     }
   }
 
@@ -1011,7 +1011,7 @@ export class Manager {
     }
   }
 
-  private async sessionCommand(target: Target, cmd: string, arg: string): Promise<string | undefined> {
+  private async sessionCommand(target: Target, cmd: string, arg: string, from?: { id: number; name?: string }): Promise<string | undefined> {
     const key = keyOf(target);
     const rec = this.store.activeFor(key);
     switch (cmd) {
@@ -1043,6 +1043,8 @@ export class Manager {
       case 'forklist':
         return this.forkList(target);
       case 'cot':
+        // Admin-only, as botmux (`/cot` is operator-only there). Callers without a sender are local.
+        if (from && !isAdmin(this.cfg, from.id, botOf(target))) return t('core.manager.cot.adminOnly');
         return this.cotCommand(target, arg);
       case 'usage':
         return this.usageReport(target);
@@ -2795,13 +2797,13 @@ function isTmuxAgent(spec: AgentSpec | undefined): boolean {
 export type RunnerLaunchOptions = ReturnType<Manager['runnerOptsPublic']>;
 
 function makeRunner(spec: AgentSpec, opts: RunnerLaunchOptions, ev: RunnerEvents): Runner {
-  // ---- adapters: botmux CLI adapters (src/adapters/). Observe mode still reads the transcript with the old runners.
-  if (spec.driver === 'adapter') {
-    if (!spec.cli || !hasCliAdapter(spec.cli)) throw new UserError(t('adapters.unknownCli', { cli: String(spec.cli) }));
-    if (opts.replyMode === 'send') return new AdapterRunner({ ...opts, cli: spec.cli, agentEnv: spec.env }, ev);
-    const legacy: AgentSpec = { ...spec, driver: driverKind(spec)! };
-    return makeRunner(legacy, opts, ev);
-  }
+  // ---- adapters: botmux CLI adapters (src/adapters/) run every ported CLI in send mode, including
+  // agents that still name the tmux driver the adapter replaced. Observe mode reads the transcript
+  // with the tmux runners.
+  if (spec.driver === 'adapter' && (!spec.cli || !hasCliAdapter(spec.cli))) throw new UserError(t('adapters.unknownCli', { cli: String(spec.cli) }));
+  const cli = adapterCliFor(spec);
+  if (opts.replyMode === 'send' && cli && hasCliAdapter(cli)) return new AdapterRunner({ ...opts, cli, agentEnv: spec.env }, ev);
+  if (spec.driver === 'adapter') return makeRunner({ ...spec, driver: driverKind(spec)! }, opts, ev);
   // ---- sendmode: tmux agents without hooks / transcript / database readers
   if (opts.replyMode === 'send') {
     const r = sendModeRunner(spec, opts, ev);
