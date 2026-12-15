@@ -162,7 +162,7 @@ test('reply stream rich mode in private chats streams via sendRichMessageDraft',
   await r.begin();
   await settle();
   // No thinking text yet: the native "Thinking…" block with a placeholder.
-  assert.match(drafts.at(-1)!, /<tg-thinking>思考中…<\/tg-thinking>/);
+  assert.match(drafts.at(-1)!, /<tg-thinking>思考中… \d+s<\/tg-thinking>/);
   r.think('Let me <check> the files');
   await settle();
   assert.match(drafts.at(-1)!, /<tg-thinking>Let me &lt;check&gt; the files<\/tg-thinking>/);
@@ -174,7 +174,7 @@ test('reply stream rich mode in private chats streams via sendRichMessageDraft',
   r.text('partial $5');
   await settle();
   assert.match(drafts.at(-1)!, /partial \\\$5$/);
-  assert.doesNotMatch(drafts.at(-1)!, /tg-thinking/, 'no thinking block while writing');
+  assert.match(drafts.at(-1)!, /<tg-thinking>Let me &lt;check&gt; the files<\/tg-thinking>/, 'the thinking stays above the streamed answer (botmux keeps its CoT)');
   assert.equal(tx.msgs.size, 0, 'nothing persisted while streaming');
   await r.finish('done');
   assert.equal(tx.msgs.size, 1);

@@ -109,7 +109,58 @@ export function opencodeTurn(messages: { id: string; data: string }[], parts: { 
   return { items, usage, done };
 }
 
-export function opencodeDbBridge(db = opencodeDbPath()): TuiDbBridge {
+/** A CoT node of the running turn, with a stable key (part id) for de-duplication across polls. */
+export type OpencodeCotEntry =
+  | { kind: 'thinking'; text: string; key: string }
+  | { kind: 'tool_call'; id: string; name: string; args: string; subject?: string; key: string }
+  | { kind: 'tool_result'; id: string; result: string; key: string };
+
+/**
+ * Pure part: the turn's reasoning parts (once finished) and tool parts (call when seen, result once
+ * completed / failed) as botmux-shaped CoT entries. Text parts are never included. Exported for tests.
+ */
+export function opencodeCotEntries(messages: { id: string; data: string }[], parts: { id?: string; message_id: string; data: string }[]): OpencodeCotEntry[] {
+  const assistant = new Set<string>();
+  for (const m of messages) {
+    try {
+      if (JSON.parse(m.data).role === 'assistant') assistant.add(m.id);
+    } catch {}
+  }
+  const out: OpencodeCotEntry[] = [];
+  parts.forEach((p, i) => {
+    if (!assistant.has(p.message_id)) return;
+    let d: any;
+    try {
+      d = JSON.parse(p.data);
+    } catch {
+      return;
+    }
+    const key = String(p.id ?? d.id ?? `${p.message_id}:${i}`);
+    if (d.type === 'reasoning' && typeof d.text === 'string' && d.text.trim() && d.time?.end) out.push({ kind: 'thinking', text: d.text, key });
+    else if (d.type === 'tool') {
+      const id = String(d.callID ?? key);
+      const input = d.state?.input;
+      let args = '';
+      try {
+        args = input === undefined ? '' : JSON.stringify(input).slice(0, 600);
+      } catch {}
+      const sum = summarizeTool(String(d.tool ?? 'tool'), input).replace(/^🔧 [^:]*:? ?/, '');
+      out.push({ kind: 'tool_call', id, name: String(d.tool ?? 'tool'), args, ...(sum ? { subject: sum } : {}), key });
+      const st = d.state?.status;
+      if (st === 'completed' || st === 'error') out.push({ kind: 'tool_result', id, result: st === 'error' ? '✗' : '✓', key });
+    }
+  });
+  return out;
+}
+
+export interface OpencodeCotBridge {
+  available(): boolean;
+  discover(since: number, marker: string): string | undefined;
+  /** CoT entries and usage of the turn that started at `since` (ms). */
+  cot(sessionId: string, since: number): { entries: OpencodeCotEntry[]; usage?: UsageDelta };
+}
+
+export function opencodeDbBridge(db = opencodeDbPath()): TuiDbBridge & OpencodeCotBridge {
   return {
     available: () => sqliteEngine() !== null && fs.existsSync(db),
     discover(since, marker) {
@@ -127,6 +178,12 @@ export function opencodeDbBridge(db = opencodeDbPath()): TuiDbBridge {
       if (!messages.length) return { items: [], done: false };
       const parts = sqliteQuery(db, 'select message_id, data from part where session_id = ? and time_created >= ? order by time_created, id', [sessionId, since]);
       return opencodeTurn(messages, parts);
+    },
+    cot(sessionId, since) {
+      const messages = sqliteQuery(db, 'select id, data from message where session_id = ? and time_created >= ? order by time_created, id', [sessionId, since]);
+      if (!messages.length) return { entries: [] };
+      const parts = sqliteQuery(db, 'select id, message_id, data from part where session_id = ? and time_created >= ? order by time_created, id', [sessionId, since]);
+      return { entries: opencodeCotEntries(messages, parts), usage: opencodeTurn(messages, parts).usage };
     },
   };
 }

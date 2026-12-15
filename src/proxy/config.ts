@@ -112,13 +112,16 @@ export function agentProxied(cfg: { modelProxy?: ModelProxyConfig; agents: Recor
 }
 
 /**
- * Agents with no usage source: in replyMode "send" the tmux TUIs (Claude tmux, agy, OpenCode, other
- * TUIs) read nothing of the CLI's own files, so usage comes only from the model proxy. Codex tmux
- * (app-server protocol) and the headless drivers report it themselves.
+ * Agents with no usage source: in replyMode "send" the generic tmux TUIs read nothing of the CLI's
+ * own files, so usage comes only from the model proxy. Claude tmux, agy and OpenCode report it
+ * through the read-only CoT side channel (src/sendmode/cot.ts) unless that is off (`cotEnabled:
+ * false`); Codex tmux (app-server protocol) and the headless drivers report it themselves.
  */
-export function agentsWithoutUsage(cfg: { replyMode?: string; modelProxy?: ModelProxyConfig; agents: Record<string, { driver?: string; options?: Record<string, unknown> }> }): string[] {
+export function agentsWithoutUsage(cfg: { replyMode?: string; cotEnabled?: boolean; modelProxy?: ModelProxyConfig; agents: Record<string, { driver?: string; options?: Record<string, unknown> }> }): string[] {
   if (cfg.replyMode === 'observe') return [];
+  const sideChannel = (s: { driver?: string; options?: Record<string, unknown> }) =>
+    cfg.cotEnabled !== false && (s.driver === 'claude-tmux' || (s.driver === 'tui' && ['agy', 'opencode'].includes(String(s.options?.profile ?? ''))));
   return Object.entries(cfg.agents)
-    .filter(([name, s]) => (s.driver === 'claude-tmux' || s.driver === 'tui') && !agentProxied(cfg, name))
+    .filter(([name, s]) => (s.driver === 'claude-tmux' || s.driver === 'tui') && !sideChannel(s) && !agentProxied(cfg, name))
     .map(([name]) => name);
 }

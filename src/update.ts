@@ -2,7 +2,7 @@
  * `tgmux update` (alias `upgrade`): bring the installed copy up to date and restart the daemon.
  *
  * A git checkout (install.sh puts one in ~/.tgmux/app) is pulled, reinstalled with `npm ci` and
- * rebuilt (optional packages are pruned again unless they were installed). A global npm install from GitHub is reinstalled with `npm install -g github:…`.
+ * rebuilt (PNG screenshots stay; the MTProto package only when installed or asked for). A global npm install from GitHub is reinstalled with `npm install -g github:…`.
  * Running turns are waited for (like `tgmux restart`) before anything changes on disk.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -13,16 +13,27 @@ import { t } from './i18n/index.js';
 
 export const REPO_SLUG = 'TITOCHAN2023/tgmux';
 
-/** Commands that update the copy at `root`. Keeps optional packages (canvas, MTProto) when they are installed. */
-export function updatePlan(root: string, exists: (p: string) => boolean = fs.existsSync): string[][] {
+export interface UpdateOpts {
+  /** --with-mtproto / --with-optional: keep the MTProto package (`telegram`) even if it was not installed. */
+  mtproto?: boolean;
+  /** --no-screenshots: drop @napi-rs/canvas (screenshots as text). */
+  noScreenshots?: boolean;
+}
+
+/**
+ * Commands that update the copy at `root`. PNG screenshots (@napi-rs/canvas) stay by default; the
+ * MTProto package stays when it is installed or asked for, else it is removed after the build.
+ */
+export function updatePlan(root: string, exists: (p: string) => boolean = fs.existsSync, o: UpdateOpts = {}): string[][] {
   if (!exists(path.join(root, '.git'))) return [['npm', 'install', '-g', `github:${REPO_SLUG}`]];
-  const optional = ['@napi-rs/canvas', 'telegram', 'teleproto'].some((p) => exists(path.join(root, 'node_modules', p)));
-  // The TypeScript 7 compiler is an optional (native) package: build with everything, then prune.
+  const mtproto = o.mtproto || ['telegram', 'teleproto'].some((p) => exists(path.join(root, 'node_modules', p)));
+  const drop = [...(mtproto ? [] : ['telegram']), ...(o.noScreenshots ? ['@napi-rs/canvas'] : [])];
+  // The TypeScript 7 compiler is an optional (native) package: build with everything, then drop what is not wanted.
   return [
     ['git', '-C', root, 'pull', '--ff-only'],
     ['npm', '--prefix', root, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
     ['npm', '--prefix', root, 'run', 'build'],
-    ...(optional ? [] : [['npm', '--prefix', root, 'prune', '--omit=optional', '--no-audit', '--no-fund']]),
+    ...(drop.length ? [['npm', '--prefix', root, 'uninstall', '--no-save', '--no-audit', '--no-fund', ...drop]] : []),
   ];
 }
 
@@ -45,7 +56,7 @@ export async function updateCmd(args: string[], root: string): Promise<number> {
       return 1;
     }
   }
-  const plan = updatePlan(root);
+  const plan = updatePlan(root, fs.existsSync, { mtproto: has('--with-mtproto') || has('--with-optional'), noScreenshots: has('--no-screenshots') });
   const running = !!daemonPid();
   if (has('--dry-run')) {
     for (const c of plan) console.log(c.join(' '));

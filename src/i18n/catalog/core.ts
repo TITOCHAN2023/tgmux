@@ -63,10 +63,14 @@ export const zhTW = {
   "core.manager.rename.queued": "；CLI 正在執行，這個回合結束後會同步到 CLI 的會話名稱",
   "core.manager.rename.syncFailed": "（同步 CLI 會話名稱失敗，只改了 tgmux 的名稱）",
   "core.manager.rename.done": "已將會話 <code>{id}</code> 改名為「{title}」{note}。",
-  "core.manager.cot.on": "已開啟：回覆會顯示工具呼叫過程（🔧 行）。",
-  "core.manager.cot.off": "已關閉：回覆只顯示文字，不顯示工具呼叫過程。",
-  "core.manager.cot.statusOn": "工具呼叫過程目前顯示中（整個聊天適用）。\n用法：/cot on | /cot off",
-  "core.manager.cot.statusOff": "工具呼叫過程目前已隱藏（整個聊天適用）。\n用法：/cot on | /cot off",
+  "core.manager.cot.on": "已開啟：狀態卡會顯示思考過程與工具呼叫（只是顯示，回覆仍只來自 tgmux send）。",
+  "core.manager.cot.onBotOff": "本聊天已不再關閉思考過程，但這個 bot 設了 cotEnabled: false，所以仍不顯示（/cot show 可以臨時看一次）。",
+  "core.manager.cot.show": "這一輪（或下一輪）臨時顯示思考過程與工具呼叫。",
+  "core.manager.cot.off": "已關閉：狀態卡不顯示思考過程與工具呼叫（/cot show 可以臨時看一次）。",
+  "core.manager.cot.statusOn": "思考過程與工具呼叫目前顯示中（整個聊天適用）。\n用法：/cot on | /cot off | /cot show（臨時看一次）",
+  "core.manager.cot.statusOff": "思考過程與工具呼叫目前已隱藏（{why}）。\n用法：/cot on | /cot off | /cot show（臨時看一次）",
+  "core.manager.cot.whyChat": "本聊天 /cot off",
+  "core.manager.cot.whyBot": "bot 設定 cotEnabled: false",
   "core.manager.sessions.none": "這個聊天還沒有任何會話。",
   "core.manager.sessions.active": "<b>進行中</b>",
   "core.manager.sessions.closed": "<b>最近關閉</b>",
@@ -220,7 +224,7 @@ export const zhTW = {
 /restart 重新啟動 CLI（保留上下文）
 /fork &lt;任務&gt; 分叉出新會話（繼承上下文，盡量開新話題；來源忙碌時排隊）
 /forklist 列出這個會話的分叉
-/cot on|off 顯示／隱藏工具呼叫過程
+/cot on|off|show 顯示／隱藏思考過程與工具呼叫（show：臨時看一次）
 /usage 查看 token 用量
 /budget 今日預算（管理者：/budget override 解除今天的限制）
 /admin 管理者指令（使用者、配對碼、所有會話）
@@ -318,6 +322,7 @@ export const zhTW = {
   'core.reply.noTextHtml': '<i>（沒有文字輸出）</i>',
   'core.reply.noTextMd': '*（沒有文字輸出）*',
   'core.reply.thinking': '思考中…',
+  'core.reply.thinkingFor': '思考中… {elapsed}',
   // ---- src/status.ts
   'core.status.phase.starting': '🟡 啟動中…',
   'core.status.phase.limited': '🔴 限額已達',
@@ -517,10 +522,14 @@ export const en: Record<keyof typeof zhTW, string> = {
   "core.manager.rename.queued": "; the CLI is busy, the name is synced to the CLI after this turn",
   "core.manager.rename.syncFailed": " (syncing the CLI's session name failed; only the tgmux name changed)",
   "core.manager.rename.done": "Renamed session <code>{id}</code> to \"{title}\"{note}.",
-  "core.manager.cot.on": "On: replies show tool calls (🔧 lines).",
-  "core.manager.cot.off": "Off: replies show text only, without tool calls.",
-  "core.manager.cot.statusOn": "Tool calls are currently shown (whole chat).\nUsage: /cot on | /cot off",
-  "core.manager.cot.statusOff": "Tool calls are currently hidden (whole chat).\nUsage: /cot on | /cot off",
+  "core.manager.cot.on": "On: the status card shows thinking and tool calls (display only; replies still come only from tgmux send).",
+  "core.manager.cot.onBotOff": "This chat no longer turns thinking off, but this bot has cotEnabled: false, so it stays hidden (/cot show shows it once).",
+  "core.manager.cot.show": "Thinking and tool calls are shown for this turn (or the next one).",
+  "core.manager.cot.off": "Off: the status card hides thinking and tool calls (/cot show shows them once).",
+  "core.manager.cot.statusOn": "Thinking and tool calls are currently shown (whole chat).\nUsage: /cot on | /cot off | /cot show (once)",
+  "core.manager.cot.statusOff": "Thinking and tool calls are currently hidden ({why}).\nUsage: /cot on | /cot off | /cot show (once)",
+  "core.manager.cot.whyChat": "/cot off in this chat",
+  "core.manager.cot.whyBot": "bot option cotEnabled: false",
   "core.manager.sessions.none": "This chat has no sessions yet.",
   "core.manager.sessions.active": "<b>Active</b>",
   "core.manager.sessions.closed": "<b>Recently closed</b>",
@@ -674,7 +683,7 @@ export const en: Record<keyof typeof zhTW, string> = {
 /restart restart the CLI (keeps the context)
 /fork &lt;task&gt; fork a new session (inherits the context, in a new topic when possible; queued while the source is busy)
 /forklist list this session's forks
-/cot on|off show / hide tool calls
+/cot on|off|show show / hide thinking and tool calls (show: once)
 /usage show token usage
 /budget today's budget (admins: /budget override lifts today's limit)
 /admin admin commands (users, pairing codes, all sessions)
@@ -772,6 +781,7 @@ Send text, images or files and they go to the CLI.`,
   'core.reply.noTextHtml': '<i>(no text output)</i>',
   'core.reply.noTextMd': '*(no text output)*',
   'core.reply.thinking': 'Thinking…',
+  'core.reply.thinkingFor': 'Thinking… {elapsed}',
   // ---- src/status.ts
   'core.status.phase.starting': '🟡 Starting…',
   'core.status.phase.limited': '🔴 Limit reached',

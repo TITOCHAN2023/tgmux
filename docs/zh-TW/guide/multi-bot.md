@@ -12,7 +12,7 @@
 ```
 
 - 每個 bot 的 token 都存成加密的機敏資料：第一個 bot 繼續用 `bot-token`，其他的用 `bot-token-<name>`（可用 `tokenSecret` 改名）；用 `tgmux secret set bot-token-codex` 寫入，或設定環境變數 `TGMUX_BOT_TOKEN_CODEX`。
-- 每個 bot 可以有自己的 `allowedUsers` 和 `admins`（沒設就用全域的；見[指令 → 管理者指令](commands.md#管理者指令admin)）。
+- 每個 bot 可以有自己的 `allowedUsers` 和 `admins`（bot 自己的清單沒設或是空的時就用全域的，和 botmux 一樣；所以跟任一個這樣的 bot 配對，就能使用所有這類 bot；見[指令 → 管理者指令](commands.md#管理者指令admin)）。
 - 會話、偏好設定（`/cd`、`/agent`）和訊息紀錄都依 bot 分開：在同一個話題裡，兩個 bot 各有自己的會話。會話鍵是 `<bot>/<chatId>:<threadId>`；舊的單 bot 版本留下的狀態會在啟動時自動歸給第一個 bot。沒有設定 `bots` 時，bot 的名稱是 `main`，所以從單 bot 改成多 bot 時，請把第一個 bot 命名為 `main`，既有的會話才接得上。
 - `/sessions`、`/resume` 和 `/fork` 只看得到、也只能恢復目前這個 bot 的會話；`/cot` 和 `/usage` 也是依 bot 計算。
 - 沒有 `bots` 欄位時，行為和以前一樣。

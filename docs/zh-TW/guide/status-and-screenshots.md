@@ -37,7 +37,7 @@
 - 沒有終端的（遠端協定）agent（`claude-headless`、`codex-headless`、各種 ACP agent）沒有畫面：`/screenshot`、📸 和 `/display` 只會說明這一點，而不是假裝截圖失敗。
 - 即時截圖（tmux 類會話預設開啟，用 `/display hidden` 關閉，每個會話各自儲存；預設值用 `screenshot.defaultMode` 更改）：回合執行期間，每 10 秒先貼一張新截圖，再刪掉上一張（`screenshot.update: "resend"`，預設），所以最新的畫面永遠在聊天室最下面；如果刪除失敗（超過 48 小時，或群組沒有權限）就退回原地編輯，`screenshot.update: "edit"` 則一律原地編輯。你傳訊息或按按鈕 1 秒後會再更新一次；畫面沒變的話就不更新。在群組裡，每 10 秒最多一張，與狀態列每秒更新共用每分鐘 20 則訊息的額度。回合結束時，最後一張截圖會留在原處（不帶按鈕），然後才送出最終回覆，所以回覆是最後一則訊息。執行中按 📸 會切換這個開關。
 - 傳到同一個聊天室的截圖，上傳間隔至少 3 秒。
-- `@napi-rs/canvas` 是選用依賴，有預先建置好的二進位檔。`install.sh` 會略過選用套件，除非你加上 `--with-optional`（在 checkout 裡直接 `npm install` 則包含它們）。沒有它，或載入失敗時，截圖會是 `<pre>` 文字畫面。設定 `TGMUX_NO_CANVAS=1` 可強制使用文字。
+- `@napi-rs/canvas` 是選用依賴，有預先建置好的二進位檔。`install.sh` 和 `tgmux update` 會保留它（用 `--no-screenshots` 可以不裝）。沒有它，或載入失敗時，截圖會是 `<pre>` 文字畫面；`tgmux doctor` 會警告並印出一行修復指令，也會列出找到的等寬／CJK／emoji 字型（沒有 CJK 字型時警告）。設定 `TGMUX_NO_CANVAS=1` 可強制使用文字。
 - 字型不隨專案附帶。搜尋順序是：`config.json` 的 `screenshot.fonts`、環境變數 `TGMUX_FONT_MONO` / `TGMUX_FONT_CJK` / `TGMUX_FONT_EMOJI`、`~/.tgmux/fonts/`、常見的系統路徑（DejaVu Sans Mono、Noto Sans CJK、Noto Color Emoji、macOS 的 Menlo / PingFang），最後是 `fc-match`。在 Debian / Ubuntu 上可以安裝 `fonts-dejavu-core fonts-noto-cjk fonts-noto-color-emoji`。
 
 ## 串流（`streamMode`）

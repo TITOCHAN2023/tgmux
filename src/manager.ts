@@ -5,6 +5,9 @@ import { audit } from './audit.js';
 // ---- events (src/events.ts)
 import { events, promptSubmit, toolFinished, toolStarted, turnEnded, whereOf } from './events.js';
 import { isAdmin } from './admin.js';
+import { opt } from './access/opts.js';
+import { contextPct, gitBranch, runtimeText, type Runtime } from './runtime-info.js';
+import { contextWindowFor } from './runtime-info.js';
 import type { ChatManagerHooks } from './chatcmd/types.js';
 import { authIpc, type IpcAuthReq, type IpcLevel } from './ipc-auth.js';
 import { DEFAULT_RESTART_WINDOW_MS, DEFAULT_TURN_GRACE_MS, TurnCredentials } from './turn-cred.js';
@@ -82,6 +85,8 @@ interface Live {
   joined?: { target: Target; id: number }[];
   /** Who stopped the running turn (shown on the interrupted card). */
   stoppedBy?: string;
+  /** Model the CLI reported (transcript / protocol usage), shown on the card over the configured one. */
+  observedModel?: string;
 }
 
 /** A delivered turn whose CLI never goes idle is closed after this long, so queued messages still run. */
@@ -227,6 +232,7 @@ export class Manager {
       showUsage: () => this.cfg.showUsageInFooter !== false,
       maxUpload: MAX_UPLOAD,
       finalExtras: (rec) => this.chat?.finalExtras?.(rec), // chat features
+      runtime: (rec) => runtimeText(this.runtimeOf(rec), { ctx: false }),
       onFinal: (rec, id) => this.chat?.onFinal?.(rec, id),
     });
   }
@@ -930,6 +936,78 @@ export class Manager {
     this.historyReader = fn;
   }
 
+  /** Chats with a pending `/cot show` (one turn, botmux `ds.cotForced`). */
+  private cotForced = new Set<string>();
+
+  /**
+   * Thinking / tool steps shown for a chat (botmux cot-message `cotEnabled`): bot option `cotEnabled`
+   * (default on) and not `/cot off` in this chat; `/cot show` overrides both for one turn.
+   */
+  private cotOn(target: Target): boolean {
+    return opt(this.cfg, botOf(target), 'cotEnabled') !== false && this.store.chatSettings(target.chatId, botOf(target)).cot !== false;
+  }
+
+  /** `/cot` (status) | `/cot on` | `/cot off` | `/cot show` (aligned with botmux cot-mode-store). */
+  private cotCommand(target: Target, arg: string): string {
+    const a = arg.trim().toLowerCase();
+    const bot = botOf(target);
+    const botOff = opt(this.cfg, bot, 'cotEnabled') === false;
+    const running = () => {
+      const rec = this.store.activeFor(keyOf(target));
+      const r = rec ? this.live.get(rec.id)?.reply : undefined;
+      return r?.running ? r : undefined;
+    };
+    if (a === 'on' || a === 'off') {
+      // `on` clears the chat's opt-out (botmux removes it from noCotChats); the bot option still applies.
+      this.store.setChatSettings(target.chatId, { cot: a === 'off' ? false : undefined }, bot);
+      running()?.setShowTools(this.cotOn(target));
+      if (a === 'off') return t('core.manager.cot.off');
+      return botOff ? t('core.manager.cot.onBotOff') : t('core.manager.cot.on');
+    }
+    if (a === 'show') {
+      const r = running();
+      if (r) r.setShowTools(true);
+      else this.cotForced.add(keyOf(target));
+      return t('core.manager.cot.show');
+    }
+    if (this.cotOn(target)) return t('core.manager.cot.statusOn');
+    return t('core.manager.cot.statusOff', { why: botOff ? t('core.manager.cot.whyBot') : t('core.manager.cot.whyChat') });
+  }
+
+  /** Model, effort, context and place of a session for the card (observed first, else configured). */
+  private runtimeOf(rec: SessionRec, live = this.live.get(rec.id)): Runtime {
+    const spec = this.cfg.agents[rec.agent];
+    const o = (spec?.options ?? {}) as Record<string, unknown>;
+    const argModel = (() => {
+      if (!isClaudeDriver(spec?.driver)) return undefined;
+      const a = this.cfg.extraArgs ?? [];
+      const i = a.indexOf('--model');
+      return i >= 0 ? a[i + 1] : undefined;
+    })();
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    const model = live?.observedModel ?? rec.model ?? str(o.model) ?? argModel;
+    const effort = rec.effort ?? str(o.reasoningEffort) ?? str(o.effort);
+    const ctx = live?.turnCtx ?? rec.context;
+    return {
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(ctx ? { ctxPct: contextPct(ctx.used, ctx.window, model) } : {}),
+      cwd: rec.cwd,
+      branch: gitBranch(rec.cwd),
+    };
+  }
+
+  /** Push the runtime line into a reply (status header while running, footer when finished). */
+  private showRuntime(live: Live, reply: ReplyStream | undefined): void {
+    if (!reply) return;
+    try {
+      const r = this.runtimeOf(live.rec, live);
+      reply.setRuntime(runtimeText(r), runtimeText(r, { ctx: false }));
+    } catch (e: any) {
+      warn('runtime line', e?.message);
+    }
+  }
+
   private async sessionCommand(target: Target, cmd: string, arg: string): Promise<string | undefined> {
     const key = keyOf(target);
     const rec = this.store.activeFor(key);
@@ -961,15 +1039,8 @@ export class Manager {
         return this.fork(target, arg);
       case 'forklist':
         return this.forkList(target);
-      case 'cot': {
-        const a = arg.trim().toLowerCase();
-        if (a === 'on' || a === 'off') {
-          this.store.setChatSettings(target.chatId, { cot: a === 'on' }, botOf(target));
-          return a === 'on' ? t('core.manager.cot.on') : t('core.manager.cot.off');
-        }
-        const on = this.store.chatSettings(target.chatId, botOf(target)).cot !== false;
-        return on ? t('core.manager.cot.statusOn') : t('core.manager.cot.statusOff');
-      }
+      case 'cot':
+        return this.cotCommand(target, arg);
       case 'usage':
         return this.usageReport(target);
       case 'lang':
@@ -1444,7 +1515,10 @@ export class Manager {
         totals = addTotals(rec.usage, deltaOf(u));
       }
     } else totals = addTotals(rec.usage, deltaOf(u));
-    const ctx = u.contextUsed && u.contextUsed > 0 ? { used: Math.round(u.contextUsed), ...(u.contextWindow && u.contextWindow > 0 ? { window: Math.round(u.contextWindow) } : {}) } : undefined;
+    if (u.model && !u.model.startsWith('<')) live.observedModel = u.model;
+    // A CLI that reports only the tokens in use gets the window of its model (botmux / model table).
+    const win = u.contextWindow && u.contextWindow > 0 ? u.contextWindow : contextWindowFor(u.model ?? live.observedModel ?? rec.model);
+    const ctx = u.contextUsed && u.contextUsed > 0 ? { used: Math.round(u.contextUsed), ...(win ? { window: Math.round(win) } : {}) } : undefined;
     this.store.update(rec, { usage: totals, ...(ctx ? { context: ctx } : {}) });
 
     // Footer: the open reply, or the one that just ended (usage may land right after turnEnd).
@@ -1454,6 +1528,7 @@ export class Manager {
     if (!reply) return;
     live.turnUsage = addTotals(live.turnUsage, deltaOf(u));
     if (ctx) live.turnCtx = ctx;
+    this.showRuntime(live, reply);
     if (this.cfg.showUsageInFooter === false) return;
     const text = footerText(live.turnUsage, live.turnCtx);
     if (text) reply.setUsage(text);
@@ -2084,7 +2159,7 @@ export class Manager {
       retryData: `retry:${rec.id}`,
       restartData: `restart:${rec.id}`,
       replyTo,
-      showTools: this.store.chatSettings(rec.target.chatId, botOf(rec.target)).cot !== false,
+      showTools: this.cotForced.delete(keyOf(rec.target)) || this.cotOn(rec.target),
       // Native streaming (drafts) in private chats unless streamMode is "edit".
       draft: isPrivate && mode !== 'edit',
       rich: mode === 'rich' || (mode === 'auto' && isPrivate),
@@ -2098,6 +2173,7 @@ export class Manager {
       allowFile: (f: string) => this.mayPostFile(rec, f),
     });
     if (tmuxed && !o.quiet) this.display.turnStart(rec);
+    this.showRuntime(live, reply);
     return reply;
   }
 
@@ -2223,6 +2299,8 @@ export class Manager {
     return {
       replyMode: this.sendMode.mode,
       pluginDir,
+      // Thinking side channel (send mode): bot option cotEnabled: false reads nothing at all.
+      cot: opt(this.cfg, botOf(rec.target), 'cotEnabled') !== false,
       command: this.cfg.agents[rec.agent]?.command ?? [],
       agentOptions: { ...(this.cfg.agents[rec.agent]?.options ?? {}), ...(rec.model ? { model: rec.model } : {}), ...(rec.effort ? { reasoningEffort: rec.effort } : {}) },
       cwd: rec.cwd,

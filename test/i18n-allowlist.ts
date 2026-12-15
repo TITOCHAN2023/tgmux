@@ -16,6 +16,7 @@ export const ALLOW: Allow[] = [
   { file: 'src/chatcmd/features.ts', pattern: /^'預設'$/, reason: '/model and /effort accept 預設 as an alias of default / reset (input parsing)' },
   { file: 'src/project/store.ts', pattern: /；;·/, reason: '--remaining splits on full-width or ASCII semicolons (input parsing)' },
   { file: 'src/decide/service.ts', pattern: /\[=:：\]/, reason: 'decide option "A=…" also accepts a full-width colon (input parsing)' },
+  { file: 'src/botmux/codex-app-cot.ts', pattern: /^'。！？!\?'$/, reason: 'ported botmux parser: sentence-end punctuation set for Codex commentary (input parsing)' },
   { file: 'web/dashboard/index.html', pattern: /繁體中文/, reason: 'language switch: the language name in its own script' },
   { file: 'web/dashboard/forms.js', pattern: /\[\\s,，\]\+/, reason: 'id list input accepts a full-width comma' },
   { file: 'web/dashboard/tabs/groups.js', pattern: /\[\\s,，\]\+/, reason: 'user-id input accepts a full-width comma' },

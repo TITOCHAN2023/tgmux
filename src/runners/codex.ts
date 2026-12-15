@@ -365,11 +365,15 @@ abstract class CodexBase implements Runner {
     this.ev.exit(null, 'codex app-server connection closed');
   }
 
+  /** Read-only observer of the main thread's notifications (send mode: botmux CoT collector). */
+  observe?: (method: string, params: any) => void;
+
   private onNotify(method: string, p: any): void {
     if (p?.threadId && this.threadId && p.threadId !== this.threadId) {
       if (this.agents.has(p.threadId)) this.onChild(method, p);
       return;
     }
+    this.observe?.(method, p);
     switch (method) {
       case 'item/agentMessage/delta':
         this.ev.text(p.delta ?? '');

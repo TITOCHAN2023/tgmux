@@ -1,5 +1,7 @@
 /** `tgmux doctor`: environment checks with fix hints. Never prints the bot token. */
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +18,7 @@ import { secrets } from './config.js';
 import { groupChecks } from './group/setup.js';
 import { t } from './i18n/index.js';
 import { agentsWithoutUsage } from './proxy/config.js';
+import { detectFonts, type ShotFonts } from './screenshot.js';
 
 export type Status = 'ok' | 'warn' | 'fail' | 'info';
 export interface Check {
@@ -239,12 +242,50 @@ export async function runDoctor(opts: { offline?: boolean } = {}): Promise<numbe
     if (c) print(c);
   }
 
+  for (const c of screenshotChecks(cfg?.screenshot?.fonts)) print(c);
   for (const c of keepAliveChecks()) print(c);
 
   const fails = checks.filter((c) => c.status === 'fail').length;
   const warns = checks.filter((c) => c.status === 'warn').length;
   console.log(`\n${fails ? (warns ? t('cli.doctor.summaryFailsWarns', { fails, warns }) : t('cli.doctor.summaryFails', { fails })) : warns ? t('cli.doctor.summaryOkWarns', { warns }) : t('cli.doctor.summaryOk')}`);
   return fails ? 1 : 0;
+}
+
+// ---- screenshots (PNG via @napi-rs/canvas, fonts)
+
+/** The installed copy (the directory with package.json and node_modules). */
+function appRoot(): string {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+}
+
+/** Load @napi-rs/canvas the way screenshots do; the error text when it cannot be loaded. */
+function probeCanvas(): string | undefined {
+  try {
+    const m = createRequire(import.meta.url)('@napi-rs/canvas');
+    return m?.createCanvas || m?.default?.createCanvas ? undefined : 'createCanvas missing';
+  } catch (e: any) {
+    return String(e?.code === 'MODULE_NOT_FOUND' ? 'not installed' : e?.message || e).split('\n')[0].slice(0, 200);
+  }
+}
+
+/**
+ * PNG screenshots: @napi-rs/canvas loads (else the one-line fix), and which font files the renderer
+ * will use (Latin mono, CJK, emoji). A missing CJK font draws Chinese / Japanese / Korean as boxes.
+ */
+export function screenshotChecks(explicit: ShotFonts = {}, o: { canvas?: () => string | undefined; fonts?: ShotFonts; root?: string } = {}): Check[] {
+  const title = t('cli.doctor.shotTitle');
+  if (process.env.TGMUX_NO_CANVAS === '1') return [{ status: 'info', title, detail: t('cli.doctor.shotForcedText') }];
+  const err = (o.canvas ?? probeCanvas)();
+  if (err) {
+    const fix = `cd ${o.root ?? appRoot()} && npm install --no-save --no-audit --no-fund @napi-rs/canvas`;
+    return [{ status: 'warn', title, detail: t('cli.doctor.shotNoCanvas', { error: err }), hint: t('cli.doctor.shotNoCanvasHint', { fix }) }];
+  }
+  const f = o.fonts ?? detectFonts(explicit);
+  const none = t('cli.doctor.shotFontNone');
+  const detail = t('cli.doctor.shotFonts', { mono: f.mono ?? none, cjk: f.cjk ?? none, emoji: f.emoji ?? none });
+  if (!f.cjk) return [{ status: 'warn', title, detail, hint: t('cli.doctor.shotNoCjkHint') }];
+  if (!f.mono) return [{ status: 'warn', title, detail, hint: t('cli.doctor.shotNoMonoHint') }];
+  return [{ status: 'ok', title, detail }];
 }
 
 // ---- multi-bot / group context / schedules

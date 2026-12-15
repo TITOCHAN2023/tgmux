@@ -173,7 +173,7 @@ test('setup: --service installs the service, the pairing code comes last and nam
 test('update plan: git checkout pulls, reinstalls and builds; keeps optional deps that are present', async () => {
   const { updatePlan } = await import('../src/update.ts');
   const plan = updatePlan('/r', (p) => p === '/r/.git');
-  assert.deepEqual(plan.map((c) => c.slice(0, 4).join(' ')), ['git -C /r pull', 'npm --prefix /r ci', 'npm --prefix /r run', 'npm --prefix /r prune']);
-  assert.equal(updatePlan('/r', (p) => p === '/r/.git' || p === '/r/node_modules/@napi-rs/canvas').length, 3);
+  assert.deepEqual(plan.map((c) => c.slice(0, 4).join(' ')), ['git -C /r pull', 'npm --prefix /r ci', 'npm --prefix /r run', 'npm --prefix /r uninstall']);
+  assert.equal(updatePlan('/r', (p) => p === '/r/.git' || p === '/r/node_modules/telegram').length, 3);
   assert.deepEqual(updatePlan('/g', () => false), [['npm', 'install', '-g', 'github:TITOCHAN2023/tgmux']]);
 });
