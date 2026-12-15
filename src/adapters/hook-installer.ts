@@ -74,7 +74,7 @@ function writeIfChanged(filePath: string, content: string, mode?: number): boole
     }
     mkdirSync(dirname(filePath), { recursive: true });
     // 原子写：目标是 ~/.claude/settings.json 这类被 CLI 并发读写的热配置，
-    // 裸写半截会让并发读者拿到坏 JSON 再整文件覆写回来（cjadk 事故同类）。
+    // 裸写半截会让并发读者拿到坏 JSON 再整文件覆写回来(a known class of incident)。
     atomicWriteFileSync(filePath, content, mode !== undefined ? { mode } : {});
     return true;
   } catch (err: any) {
@@ -200,8 +200,8 @@ function isBotmuxTraexAskHookEntry(entry: unknown): boolean {
 }
 
 /**
- * TRAE now routes native user-input through its RPC app-server. Remove only
- * legacy botmux `hook traex` entries so they cannot race the RPC bridge and
+ * Codex-fork now routes native user-input through its RPC app-server. Remove only
+ * legacy botmux ask-hook entries so they cannot race the RPC bridge and
  * emit a duplicate Ask card. A hook group may contain multiple commands, so
  * strip only the botmux entry and preserve unrelated user hooks in that group.
  */
@@ -427,7 +427,7 @@ export function hasInstalledPromptHookCached(configPath: string): boolean {
  *
  * 若提供 sessionStartCommand，再把 SessionStart「真就绪」hook 写进 settings.json。
  * 这是 Claude-family 的单一 ready-hook 来源，也覆盖会剥掉进程级 --settings 的
- * wrapperCli=`aiden x claude`。
+ * wrapperCli set to a wrapper launcher.
  */
 function installClaudeSettings(
   configPath: string,
@@ -553,33 +553,33 @@ function installClaudeSettings(
   }
 }
 
-// ─── OpenCode plugin 格式 ─────────────────────────────────────────────────────
+// ─── OpenCode plugin format ───────────────────────────────────────────────────
 
 /**
- * 构造 botmux ask 的 OpenCode 插件内容。
+ * Builds the OpenCode plugin source for tgmux ask.
  *
- * 机制（已在 OpenCode 1.17.x 实机验证）：
- *   - OpenCode 自带原生 `question` 工具（= Claude AskUserQuestion 等价物），模型会原生
- *     调用，无需我们注入。它被调用时，服务端发布 `question.asked` 事件并阻塞，等客户端
- *     把答案提交到 `/question/{id}/reply`（body `{ answers }`）后才解阻塞、返回给模型。
- *   - OpenCode 插件 API 没有 `question.asked` 这种专用钩子；要拦截只能用通用 `event` 钩子
- *     按 `event.type === 'question.asked'` 过滤（plugin 导出必须是「函数」而非对象）。
+ * Mechanism (verified on a real OpenCode 1.17.x):
+ *   - OpenCode ships a native `question` tool (the equivalent of Claude AskUserQuestion); the model
+ *     calls it natively, no injection needed. When called, the server publishes a `question.asked` event
+ *     and blocks until a client submits answers to `/question/{id}/reply` (body `{ answers }`), then returns to the model.
+ *   - The OpenCode plugin API has no dedicated hook for `question.asked`; the only way to intercept is the generic `event` hook
+ *     filtering on `event.type === 'question.asked'` (the plugin export must be a "function", not an object).
  *
- * 事件 payload 形状：
+ * Event payload shape:
  *   { type:'question.asked', properties:{ id:'que_…', sessionID:'ses_…',
  *     questions:[{ question, header, options:[{label,description}], multiple? }] } }
  *
- * 转发策略：把 questions 规范成 `botmux hook opencode` 认识的 payload 喂给它（复用现有
- * 飞书问答链路：daemon /api/asks → 飞书卡片 → 用户作答 → directive），拿到 stdout 里的
- * `{ answers }` 后回传给 OpenCode 解阻塞。
- *   - **回传必须走 OpenCode 注入给插件的 client（`client._client`）**，不能用裸 fetch：
- *     OpenCode 是「单 server 多 worktree 实例」模型，client 自带 `x-opencode-directory`
- *     头把 reply 路由到发起 question 的那个实例，且其传输在 daemon 里实际可达
- *     （裸 fetch 到 `localhost:4096` 在 daemon 里连不上 + 缺 directory 头 → 永远卡 picker）。
- *   - **异步**作答：飞书侧作答可能耗时很久（默认上限 1h），绝不能用 spawnSync 同步阻塞
- *     OpenCode 的单线程事件总线（会冻结整个 TUI）。改用异步 spawn + fire-and-forget。
- *   - stdout 为空（passthrough：daemon 不可达 / 超时 / 非 botmux 会话）→ 不 reply，把问题
- *     留给 OpenCode 原生 picker（botmux web 终端里仍可人工作答）。
+ * Forwarding strategy: normalize questions into a payload that `tgmux hook opencode` understands and feed it in (reusing the
+ * existing Telegram Q&A path: daemon /api/asks → Telegram message → user answers → directive); the `{ answers }` read from stdout
+ * is posted back to OpenCode to unblock.
+ *   - **The reply must go through the client OpenCode injects into the plugin (`client._client`)**, not a bare fetch:
+ *     OpenCode uses a "single server, multiple worktree instances" model; the client carries the `x-opencode-directory`
+ *     header that routes the reply to the instance that raised the question, and its transport is actually reachable inside the daemon
+ *     (a bare fetch to `localhost:4096` cannot connect in the daemon and lacks the directory header → the picker stays stuck forever).
+ *   - **Async** answering: answering on the Telegram side can take very long (default cap 1h); never block OpenCode's single-threaded
+ *     event bus with spawnSync (it would freeze the whole TUI). Use async spawn + fire-and-forget instead.
+ *   - Empty stdout (passthrough: daemon unreachable / timeout / non-tgmux session) → do not reply; leave the question
+ *     to the native OpenCode picker (tgmux web terminal can still answer manually).
  */
 /**
  * Injected into BOTH generated plugin templates (V1 and V2).
@@ -600,13 +600,13 @@ function installClaudeSettings(
  * user-configurable URLs still use the native fetch.
  */
 const LOOPBACK_SAFE_FETCH_SNIPPET = `
-// 本机 loopback 请求绝不能走全局 fetch。这段代码跑在 OpenCode 的 **Bun** 进程里，
-// 而 Bun 的 fetch 会自动使用 $http_proxy，且 no_proxy 只做字面量匹配（不解析 CIDR，
-// 也不把 localhost 当作覆盖 127.0.0.1）。公司内网开发机普遍 export 这种组合，于是
-// 打本机 serve 的请求被交给公司代理：不只是回答 ask 失败，注册文件里的 Basic 口令
-// 也会随请求发给代理。这里不能 import 仓库里的 helper（本文件是**生成**到插件目录的
-// 独立脚本），所以内联一份最小实现；远端可配置 URL 仍走原生 fetch，只有字面量
-// loopback 才切到 node:http（它完全无视代理 env）。
+// Loopback requests to this machine must never use the global fetch. This code runs in OpenCode's **Bun** process,
+// and Bun's fetch automatically uses $http_proxy, while no_proxy only does literal matching (no CIDR parsing,
+// and localhost is not treated as covering 127.0.0.1). Corporate-network dev boxes commonly export exactly this combination, so
+// requests to the local serve get handed to the corporate proxy: not only does answering the ask fail, the Basic password in the registration file
+// is also sent to the proxy with the request. We cannot import repo helpers here (this file is a **generated** standalone
+// script written to the plugin directory), so a minimal implementation is inlined; remote configurable URLs still use the native fetch, and only literal
+// loopback switches to node:http (which ignores the proxy env entirely).
 function isLiteralLoopback(u) {
   try {
     const p = new URL(u);
@@ -654,12 +654,12 @@ async function loopbackSafeFetch(url, init) {
 `;
 
 function buildOpenCodePlugin(parts: { cmd: string; args: string[] }): string {
-  // 用 argv 形式嵌入（不拼 shell 字符串、不 split）：含空格/引号的路径也不会被拆坏。
+  // Embed as argv (no shell string concatenation, no split): paths with spaces/quotes are not broken.
   const cmdLit = JSON.stringify(parts.cmd);
   const argsLit = JSON.stringify(parts.args);
-  return `// botmux-ask opencode plugin
-// 监听 OpenCode 原生 \`question\` 工具触发的 \`question.asked\` 事件，转发到
-// \`botmux hook opencode\`（飞书问答），再把答案 POST 回 OpenCode 解阻塞。
+  return `// tgmux-ask opencode plugin
+// Listens for the \`question.asked\` event fired by OpenCode's native \`question\` tool, forwards it to
+// \`tgmux hook opencode\` (Telegram Q&A), then POSTs the answer back to OpenCode to unblock.
 import { spawn } from "child_process";
 import { appendFileSync } from "fs";
 import { homedir } from "os";
@@ -668,19 +668,19 @@ import { join } from "path";
 const CMD = ${cmdLit};
 const ARGS = ${argsLit};
 
-// 诊断日志：默认关闭，设 BOTMUX_OPENCODE_ASK_DEBUG=1 后每步落盘到
-// ~/.botmux/opencode-ask-debug.log，用于排查 ask 链路（事件→转发→reply）。
-const DBG_ON = !!process.env.BOTMUX_OPENCODE_ASK_DEBUG;
-const DBG = join(homedir(), ".botmux", "opencode-ask-debug.log");
+// Diagnostic log: off by default; set TGMUX_OPENCODE_ASK_DEBUG=1 to write each step to
+// ~/.tgmux/opencode-ask-debug.log for debugging the ask chain (event→forward→reply).
+const DBG_ON = !!process.env.TGMUX_OPENCODE_ASK_DEBUG;
+const DBG = join(homedir(), ".tgmux", "opencode-ask-debug.log");
 function dbg(m) {
   if (!DBG_ON) return;
   try { appendFileSync(DBG, new Date().toISOString() + " " + m + "\\n"); } catch {}
 }
 
-// 异步 spawn \`botmux hook opencode\`：stdin 喂 payload，收集 stdout。
-// 任何失败都 resolve("")（= passthrough 放行）。child 自带超时（hook 客户端按
-// BOTMUX_ASK_TIMEOUT_MS 自限），这里再加 25h 兜底 kill 防僵尸（unref 不拖住事件循环）。
-function askBotmux(payload) {
+// Async spawn of \`tgmux hook opencode\`: feed the payload on stdin, collect stdout.
+// Any failure resolves "" (= passthrough). The child has its own timeout (the hook client self-limits via
+// TGMUX_ASK_TIMEOUT_MS); we add a 25h backstop kill here to avoid zombies (unref so it does not hold the event loop).
+function askTgmux(payload) {
   return new Promise((resolve) => {
     let out = "";
     let settled = false;
@@ -696,18 +696,18 @@ function askBotmux(payload) {
     child.stdout.on("data", (d) => { out += d.toString("utf-8"); });
     child.on("error", () => { clearTimeout(backstop); done(""); });
     child.on("close", (code) => { clearTimeout(backstop); done(code === 0 ? out : ""); });
-    // hook 没读 stdin 就退出（或被杀）时，下面的写入会异步报 EPIPE；没人接就作为
-    // 进程级异常抛出，直接带崩 OpenCode。结果仍由上面的 close 给出（非 0 = 放行）。
+    // If the hook exits without reading stdin (or is killed), the write below reports EPIPE asynchronously; with no listener it would be thrown as a
+    // process-level exception and crash OpenCode. The result is still given by close above (non-zero = passthrough).
     child.stdin.on("error", () => {});
     try { child.stdin.write(payload); child.stdin.end(); } catch { clearTimeout(backstop); done(""); }
   });
 }
 
-// 把答案回传给 OpenCode 解阻塞。
-// 必须走 OpenCode 自带的 client（client._client = 已配置的 hey-api client）——
-// 它带着 \`x-opencode-directory\` 头与正确的 baseUrl/传输。OpenCode 用「单 server 多
-// worktree 实例」模型，该头用于把 reply 路由到发起 question 的那个实例；裸 fetch 缺这个
-// 头会打到错误实例（question 找不到 → 永远卡在 picker）。失败再回落裸 fetch（复制其 headers）。
+// Post the answer back to OpenCode to unblock.
+// Must go through the client OpenCode provides (client._client = the configured hey-api client) --
+// it carries the \`x-opencode-directory\` header and the correct baseUrl/transport. OpenCode uses a "single server, multiple
+// worktree instances" model, and that header routes the reply to the instance that raised the question; a bare fetch without this
+// header hits the wrong instance (question not found → picker stuck forever). On failure fall back to bare fetch (copying its headers).
 function safeStr(x) {
   try { return String(JSON.stringify(x)).slice(0, 120); } catch { return String(x); }
 }
@@ -715,8 +715,8 @@ function safeStr(x) {
 ${LOOPBACK_SAFE_FETCH_SNIPPET}
 async function postReply(client, serverUrl, id, answers) {
   const body = { answers };
-  // 1) 经 client._client（带 directory 头 + 正确传输）。这是 daemon 多实例下唯一可达的路径：
-  //    裸 fetch 到 localhost:4096 在 daemon 里根本连不上（OpenCode 用 interceptor 传输）。
+  // 1) Via client._client (with directory header + correct transport). The only reachable path under the daemon's multiple instances:
+  //    a bare fetch to localhost:4096 cannot connect in the daemon at all (OpenCode uses an interceptor transport).
   try {
     const c = client && client._client;
     if (c && typeof c.post === "function") {
@@ -729,7 +729,7 @@ async function postReply(client, serverUrl, id, answers) {
       dbg("CLIENT_POST_UNAVAILABLE id=" + id);
     }
   } catch (e) { dbg("CLIENT_POST_THREW id=" + id + " err=" + String(e)); }
-  // 2) 回落裸 fetch，尽量复制 client 的 headers（含 directory）与 baseUrl
+  // 2) Fall back to bare fetch, copying the client's headers (including directory) and baseUrl where possible
   try {
     let base = String(serverUrl).replace(/\\/+$/, "");
     let headers = { "content-type": "application/json" };
@@ -749,7 +749,7 @@ async function postReply(client, serverUrl, id, answers) {
   } catch (e) { dbg("FETCH_POST_THREW id=" + id + " err=" + String(e)); return false; }
 }
 
-export const BotmuxAsk = async ({ client, serverUrl }) => {
+export const TgmuxAsk = async ({ client, serverUrl }) => {
   dbg("PLUGIN_LOADED serverUrl=" + serverUrl + " hasClient=" + !!(client && client._client));
   return {
     event: async ({ event }) => {
@@ -759,8 +759,8 @@ export const BotmuxAsk = async ({ client, serverUrl }) => {
       const questions = props.questions;
       dbg("EVENT question.asked id=" + id + " sessionID=" + props.sessionID + " nQ=" + (Array.isArray(questions) ? questions.length : "?"));
       if (!id || !Array.isArray(questions) || questions.length === 0) { dbg("SKIP missing id/questions"); return; }
-      // fire-and-forget：不 await，避免阻塞事件总线（飞书作答可能很久）。
-      // 问题在服务端独立阻塞，答案经 reply 回去即可解阻塞。
+      // fire-and-forget: do not await, to avoid blocking the event bus (answering on Telegram can take very long).
+      // The question blocks independently on the server; posting the answer via reply unblocks it.
       (async () => {
         const payload = JSON.stringify({
           hook_event_name: "question.asked",
@@ -768,10 +768,10 @@ export const BotmuxAsk = async ({ client, serverUrl }) => {
           session_id: props.sessionID,
           tool_input: { questions },
         });
-        dbg("SPAWN botmux hook opencode id=" + id);
-        const stdout = (await askBotmux(payload)).trim();
+        dbg("SPAWN tgmux hook opencode id=" + id);
+        const stdout = (await askTgmux(payload)).trim();
         dbg("HOOK_STDOUT id=" + id + " len=" + stdout.length + " body=" + stdout.slice(0, 300));
-        if (!stdout) { dbg("PASSTHROUGH empty stdout id=" + id); return; } // passthrough/超时 → 不应答，留给原生 picker
+        if (!stdout) { dbg("PASSTHROUGH empty stdout id=" + id); return; } // passthrough/timeout → do not reply, leave it to the native picker
         let directive;
         try { directive = JSON.parse(stdout); } catch (e) { dbg("PARSE_FAIL id=" + id + " err=" + String(e)); return; }
         const answers = directive && directive.answers;
@@ -787,7 +787,7 @@ export const BotmuxAsk = async ({ client, serverUrl }) => {
 }
 
 /**
- * 写入 OpenCode 插件文件。幂等：内容相同则跳过。
+ * Writes the OpenCode plugin file. Idempotent: skipped if the content is identical.
  */
 function installOpenCodePlugin(configPath: string, parts: { cmd: string; args: string[] }): void {
   const content = buildOpenCodePlugin(parts);
@@ -799,35 +799,35 @@ function installOpenCodePlugin(configPath: string, parts: { cmd: string; args: s
   }
 }
 
-// ─── OpenCode 2.0（opencode2）插件 ───────────────────────────────────────────
+// ─── OpenCode 2.0 (opencode2) plugin ─────────────────────────────────────────
 //
-// V2 插件 API 与 V1 完全不兼容（V1 插件格式在 V2 里会被 loader 拒绝，日志报
-// `Missing key at ["default"]["setup"]`）：module 必须 default export
-// `{ id, setup }`，事件监听走 `setup(ctx)` 里 `ctx.event.subscribe()` 返回的
-// **异步迭代流**（不是回调！回调会被静默忽略）。V2 插件文件放在全局发现目录
-// `~/.config/opencode/plugins/`（复数）。
+// The V2 plugin API is completely incompatible with V1 (the loader rejects the V1 plugin format in V2, logging
+// `Missing key at ["default"]["setup"]`): the module must default-export
+// `{ id, setup }`, and event listening goes through the **async iterable stream** returned by
+// `ctx.event.subscribe()` inside `setup(ctx)` (not a callback! callbacks are silently ignored). V2 plugin files live in the
+// global discovery directory `~/.config/opencode/plugins/` (plural).
 //
-// V2 事件形状：`{ id:'evt_…', created, type:'question.asked',
+// V2 event shape: `{ id:'evt_…', created, type:'question.asked',
 //   location:{ directory:'…' }, data:{ id:'que_…', sessionID:'ses_…', questions:[…], tool } }`
-// （openapi 的 question.asked 变体；questions 结构与 V1 相同）。
+// (the openapi question.asked variant; the questions structure is the same as V1).
 //
-// 回传答案与 V1 不同：
-//   - 端点是 **session-scoped** 的 `POST {base}/api/session/{sessionID}/question/{requestID}/reply`
-//     （body `{ answers: string[][] }`，成功 204）。
-//   - 服务地址/凭证从注册文件发现：`$XDG_STATE_HOME/opencode/service.json`（默认
-//     `~/.local/state/opencode/service.json`）→ `{ url, password }`，Basic auth
-//     用户名固定 `opencode`。opencode2 的托管后台服务（`serve --service`）会写这个
-//     文件；`--standalone` 私有服务不注册，此时插件读不到 → 放行给原生 picker。
-//   - 必须带 `x-opencode-directory` 头（= 事件 location.directory）：共享服务是
-//     「单 server 多 worktree 实例」，缺该头 reply 会路由到 process.cwd() 的实例，
-//     找不到 request → 永远卡 picker。
+// Replying differs from V1:
+//   - The endpoint is the **session-scoped** `POST {base}/api/session/{sessionID}/question/{requestID}/reply`
+//     (body `{ answers: string[][] }`, success 204).
+//   - The service address/credentials are discovered from a registration file: `$XDG_STATE_HOME/opencode/service.json` (default
+//     `~/.local/state/opencode/service.json`) → `{ url, password }`, Basic auth with
+//     the fixed username `opencode`. The opencode2 managed background service (`serve --service`) writes this
+//     file; a `--standalone` private service does not register, so the plugin cannot read it → passthrough to the native picker.
+//   - The `x-opencode-directory` header (= the event location.directory) is required: the shared service is a
+//     "single server, multiple worktree instances" model; without it the reply is routed to the process.cwd() instance,
+//     the request is not found → picker stuck forever.
 function buildOpenCode2Plugin(parts: { cmd: string; args: string[] }): string {
   const cmdLit = JSON.stringify(parts.cmd);
   const argsLit = JSON.stringify(parts.args);
-  return `// botmux-ask opencode2 plugin
-// 监听 OpenCode 2.0 原生 \`question\` 工具触发的 \`question.asked\` 事件（事件流
-// ctx.event.subscribe() 异步迭代），转发到 \`botmux hook opencode2\`（飞书问答），
-// 再把答案 POST 回 session-scoped reply 端点解阻塞。
+  return `// tgmux-ask opencode2 plugin
+// Listens for the \`question.asked\` event fired by OpenCode 2.0's native \`question\` tool (event stream
+// ctx.event.subscribe(), async iteration), forwards it to \`tgmux hook opencode2\` (Telegram Q&A),
+// then POSTs the answer back to the session-scoped reply endpoint to unblock.
 import { spawn } from "child_process";
 import { readFileSync, appendFileSync } from "fs";
 import { homedir } from "os";
@@ -836,19 +836,19 @@ import { join } from "path";
 const CMD = ${cmdLit};
 const ARGS = ${argsLit};
 
-// 诊断日志：默认关闭，设 BOTMUX_OPENCODE_ASK_DEBUG=1 后每步落盘到
-// ~/.botmux/opencode2-ask-debug.log，用于排查 ask 链路（事件→转发→reply）。
-const DBG_ON = !!process.env.BOTMUX_OPENCODE_ASK_DEBUG;
-const DBG = join(homedir(), ".botmux", "opencode2-ask-debug.log");
+// Diagnostic log: off by default; set TGMUX_OPENCODE_ASK_DEBUG=1 to write each step to
+// ~/.tgmux/opencode2-ask-debug.log for debugging the ask chain (event→forward→reply).
+const DBG_ON = !!process.env.TGMUX_OPENCODE_ASK_DEBUG;
+const DBG = join(homedir(), ".tgmux", "opencode2-ask-debug.log");
 function dbg(m) {
   if (!DBG_ON) return;
   try { appendFileSync(DBG, new Date().toISOString() + " " + m + "\\n"); } catch {}
 }
 
-// 异步 spawn \`botmux hook opencode2\`：stdin 喂 payload，收集 stdout。
-// 任何失败都 resolve("")（= passthrough 放行）。child 自带超时（hook 客户端按
-// BOTMUX_ASK_TIMEOUT_MS 自限），这里再加 25h 兜底 kill 防僵尸（unref 不拖住事件循环）。
-function askBotmux(payload) {
+// Async spawn of \`tgmux hook opencode2\`: feed the payload on stdin, collect stdout.
+// Any failure resolves "" (= passthrough). The child has its own timeout (the hook client self-limits via
+// TGMUX_ASK_TIMEOUT_MS); we add a 25h backstop kill here to avoid zombies (unref so it does not hold the event loop).
+function askTgmux(payload) {
   return new Promise((resolve) => {
     let out = "";
     let settled = false;
@@ -864,17 +864,17 @@ function askBotmux(payload) {
     child.stdout.on("data", (d) => { out += d.toString("utf-8"); });
     child.on("error", () => { clearTimeout(backstop); done(""); });
     child.on("close", (code) => { clearTimeout(backstop); done(code === 0 ? out : ""); });
-    // hook 没读 stdin 就退出（或被杀）时，下面的写入会异步报 EPIPE；没人接就作为
-    // 进程级异常抛出，直接带崩 OpenCode。结果仍由上面的 close 给出（非 0 = 放行）。
+    // If the hook exits without reading stdin (or is killed), the write below reports EPIPE asynchronously; with no listener it would be thrown as a
+    // process-level exception and crash OpenCode. The result is still given by close above (non-zero = passthrough).
     child.stdin.on("error", () => {});
     try { child.stdin.write(payload); child.stdin.end(); } catch { clearTimeout(backstop); done(""); }
   });
 }
 
-// 服务注册文件发现：托管后台服务（serve --service）把 { url, password } 写进
-// $XDG_STATE_HOME/opencode/service.json（默认 ~/.local/state/opencode/service.json）
-// —— 只认这一个位置，无其它 fallback。插件运行在服务进程内，同一宿主直接读文件
-// 即可；读不到（--standalone 私有服务/首次启动）→ null → 放行给原生 picker。
+// Service registration file discovery: the managed background service (serve --service) writes { url, password } into
+// $XDG_STATE_HOME/opencode/service.json (default ~/.local/state/opencode/service.json)
+// -- only this one location is honored, no other fallback. The plugin runs inside the service process on the same host, so reading the file
+// directly is enough; if unreadable (--standalone private service / first start) → null → passthrough to the native picker.
 function readRegistration() {
   const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
   try {
@@ -885,8 +885,8 @@ function readRegistration() {
   return null;
 }
 
-// 把答案回传给 OpenCode 2.0 解阻塞。必须带 x-opencode-directory 头（多 worktree
-// 路由），带注册文件里的 Basic auth。
+// Post the answer back to OpenCode 2.0 to unblock. The x-opencode-directory header is required (multi-worktree
+// routing), along with the Basic auth from the registration file.
 ${LOOPBACK_SAFE_FETCH_SNIPPET}
 async function postReply(directory, sessionID, requestID, answers) {
   const reg = readRegistration();
@@ -908,7 +908,7 @@ async function postReply(directory, sessionID, requestID, answers) {
 }
 
 export default {
-  id: "botmux.ask",
+  id: "tgmux.ask",
   setup: async (ctx) => {
     dbg("PLUGIN_LOADED hasEvent=" + !!(ctx && ctx.event && typeof ctx.event.subscribe === "function"));
     if (!ctx || !ctx.event || typeof ctx.event.subscribe !== "function") return;
@@ -923,8 +923,8 @@ export default {
         const directory = (ev.location && ev.location.directory) || "";
         dbg("EVENT question.asked id=" + id + " sessionID=" + sessionID + " nQ=" + (Array.isArray(questions) ? questions.length : "?"));
         if (!id || !sessionID || !Array.isArray(questions) || questions.length === 0) { dbg("SKIP missing id/sessionID/questions"); continue; }
-        // fire-and-forget：不 await，避免阻塞事件消费（飞书作答可能很久）。
-        // 问题在服务端独立阻塞，答案经 reply 回去即可解阻塞。
+        // fire-and-forget: do not await, to avoid blocking event consumption (answering on Telegram can take very long).
+        // The question blocks independently on the server; posting the answer via reply unblocks it.
         (async () => {
           const payload = JSON.stringify({
             hook_event_name: "question.asked",
@@ -932,10 +932,10 @@ export default {
             session_id: sessionID,
             tool_input: { questions },
           });
-          dbg("SPAWN botmux hook opencode2 id=" + id);
-          const stdout = (await askBotmux(payload)).trim();
+          dbg("SPAWN tgmux hook opencode2 id=" + id);
+          const stdout = (await askTgmux(payload)).trim();
           dbg("HOOK_STDOUT id=" + id + " len=" + stdout.length + " body=" + stdout.slice(0, 300));
-          if (!stdout) { dbg("PASSTHROUGH empty stdout id=" + id); return; } // passthrough/超时 → 不应答，留给原生 picker
+          if (!stdout) { dbg("PASSTHROUGH empty stdout id=" + id); return; } // passthrough/timeout → do not reply, leave it to the native picker
           let directive;
           try { directive = JSON.parse(stdout); } catch (e) { dbg("PARSE_FAIL id=" + id + " err=" + String(e)); return; }
           const answers = directive && directive.answers;
@@ -951,7 +951,7 @@ export default {
 }
 
 /**
- * 写入 OpenCode 2.0 插件文件（V2 插件 API）。幂等：内容相同则跳过。
+ * Writes the OpenCode 2.0 plugin file (V2 plugin API). Idempotent: skipped if the content is identical.
  */
 function installOpenCode2Plugin(configPath: string, parts: { cmd: string; args: string[] }): void {
   const content = buildOpenCode2Plugin(parts);
@@ -1129,7 +1129,8 @@ function installZcodeHooks(configPath: string, parts: { cmd: string; args: strin
 // its own files first; see antigravityHookCommand for why it then `exec`s.
 
 /** Our named hook in agy's hooks.json. */
-export const ANTIGRAVITY_HOOK_NAME = 'botmux';
+// tgmux: its own entry name (botmux's is 'botmux'), the same one `tgmux agy-hook install` uses.
+export const ANTIGRAVITY_HOOK_NAME = 'tgmux';
 export const ANTIGRAVITY_HOOK_INSTALL = { configPath: '~/.gemini/config/hooks.json', format: 'antigravity-hooks' } as const;
 const ANTIGRAVITY_BOARD_SYNC_TIMEOUT_S = 9;
 type ReadHookBots = () => readonly { cliId: string; steward?: StewardConfig }[];

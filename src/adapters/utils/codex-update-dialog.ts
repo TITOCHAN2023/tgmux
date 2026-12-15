@@ -28,7 +28,7 @@ export function codexUpdateDialogSafeKeys(data: string): CodexUpdateDialogKey[] 
  * Detect Codex's startup update picker across PTY chunks.
  *
  * Most launches disable the picker with `check_for_update_on_startup=false`.
- * Aiden is the exception: its `aiden x codex` launcher rejects every Codex
+ * One wrapper launcher is the exception: it rejects every Codex
  * `-c` / `--config` override, so the worker needs a narrow compatibility
  * fallback. The picker has used both "Skip" and "Remind me later" for its
  * non-upgrade choice across Codex releases.
@@ -58,7 +58,7 @@ export class CodexUpdateDialogGuard {
   }
 }
 
-/** A resumed Aiden TUI can omit the banner needed by the startup gate. Ask for
+/** A resumed wrapper launcher TUI can omit the banner needed by the startup gate. Ask for
  * one redraw only at its empty composer; this is not permission to send input. */
 export function aidenCodexResumeNeedsRedraw(screen: string): boolean {
   if (/(?:model|directory):\s*loading\b|Resuming session|esc to interrupt|Queued for capacity/i.test(screen)) return false;

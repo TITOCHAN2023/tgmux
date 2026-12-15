@@ -66,7 +66,7 @@ export function programStatusDisabledByEnv(
  *  and pre-releases of `min` itself count as below. */
 export function cliVersionAtLeast(raw: string | undefined, min: string): boolean {
   // Both CLIs print `<name> x.y.z[-pre]`; the shared parser takes the first
-  // such token (TraeX appends an `installation:` line).
+  // such token (Codex-fork appends an `installation:` line).
   const version = raw ? parseTraexVersion(raw) : undefined;
   return version !== undefined && compareTraexVersions(version, min) >= 0;
 }

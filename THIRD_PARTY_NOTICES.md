@@ -8,7 +8,7 @@ channel and the runtime labels); each file names the botmux source it comes from
 code and botmux daemon globals were removed; the parsing logic is kept.
 
 - `src/botmux/antigravity-cot.ts` ← `src/services/antigravity-cot.ts`
-- `src/botmux/antigravity-transcript.ts` ← `src/services/antigravity-transcript.ts`
+- `src/botmux/antigravity-transcript.ts` → re-exports `src/adapters/services/antigravity-transcript.ts`
 - `src/botmux/antigravity-usage.ts` ← `src/services/antigravity-usage.ts` (subset)
 - `src/botmux/claude-transcript.ts` ← `src/services/claude-transcript.ts` (subset: CoT reader, serving model, submit-fingerprint search)
 - `src/botmux/codex-app-cot.ts` ← `src/services/codex-app-cot.ts`
@@ -28,6 +28,8 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 
 - `src/adapters/backend/tmux-pipe-backend.ts` ← `src/adapters/backend/tmux-pipe-backend.ts` (partial)
 - `src/adapters/backend/types.ts` ← `src/adapters/backend/types.ts` (stub)
+- `src/adapters/cli/antigravity-models.ts` ← `src/adapters/cli/antigravity-models.ts`
+- `src/adapters/cli/antigravity.ts` ← `src/adapters/cli/antigravity.ts`
 - `src/adapters/cli/backend-liveness.ts` ← `src/adapters/cli/backend-liveness.ts`
 - `src/adapters/cli/claude-code.ts` ← `src/adapters/cli/claude-code.ts`
 - `src/adapters/cli/claude-model-catalog.ts` ← `src/adapters/cli/claude-model-catalog.ts`
@@ -35,6 +37,8 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/cli/display-names.ts` ← `src/adapters/cli/display-names.ts`
 - `src/adapters/cli/model-catalog-json.ts` ← `src/adapters/cli/model-catalog-json.ts`
 - `src/adapters/cli/model-choices.ts` ← `src/adapters/cli/model-choices.ts`
+- `src/adapters/cli/opencode.ts` ← `src/adapters/cli/opencode.ts`
+- `src/adapters/cli/opencode2.ts` ← `src/adapters/cli/opencode2.ts`
 - `src/adapters/cli/registry.ts` ← `src/adapters/cli/registry.ts`
 - `src/adapters/cli/runner-input.ts` ← `src/adapters/cli/runner-input.ts`
 - `src/adapters/cli/shared-hints.ts` ← `src/adapters/cli/shared-hints.ts` (adapted: tgmux's routing prompt)
@@ -56,6 +60,12 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/hook-installer.ts` ← `src/adapters/hook-installer.ts`
 - `src/adapters/i18n/index.ts` ← `src/i18n/index.ts` (stub)
 - `src/adapters/im/lark/streaming-card-buttons.ts` ← `src/im/lark/streaming-card-buttons.ts` (partial)
+- `src/adapters/services/antigravity-acp-state.ts` ← `src/services/antigravity-acp-state.ts` (stub)
+- `src/adapters/services/antigravity-discovery.ts` ← `src/services/antigravity-discovery.ts`
+- `src/adapters/services/antigravity-live-binary.ts` ← `src/services/antigravity-live-binary.ts`
+- `src/adapters/services/antigravity-session-fork.ts` ← `src/services/antigravity-session-fork.ts`
+- `src/adapters/services/antigravity-submit-ledger.ts` ← `src/services/antigravity-submit-ledger.ts`
+- `src/adapters/services/antigravity-transcript.ts` ← `src/services/antigravity-transcript.ts`
 - `src/adapters/services/claude-advisor-session.ts` ← `src/services/claude-advisor-session.ts`
 - `src/adapters/services/claude-mcp-isolation-policy.ts` ← `src/services/claude-mcp-isolation-policy.ts`
 - `src/adapters/services/claude-native-wake.ts` ← `src/services/claude-native-wake.ts`
@@ -74,6 +84,7 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/services/native-goal-state.ts` ← `src/services/native-goal-state.ts`
 - `src/adapters/services/native-reasoning-observation.ts` ← `src/services/native-reasoning-observation.ts`
 - `src/adapters/services/native-session-index.ts` ← `src/services/native-session-index.ts`
+- `src/adapters/services/opencode-paths.ts` ← `src/services/opencode-paths.ts`
 - `src/adapters/services/prompt-cache-policy.ts` ← `src/services/prompt-cache-policy.ts` (stub)
 - `src/adapters/services/qoder-model-catalog.ts` ← `src/services/qoder-model-catalog.ts`
 - `src/adapters/services/resumable-session-discovery.ts` ← `src/services/resumable-session-discovery.ts` (stub)
@@ -93,6 +104,7 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/utils/busy-probe.ts` ← `src/utils/busy-probe.ts`
 - `src/adapters/utils/claude-prompt-suggestion.ts` ← `src/utils/claude-prompt-suggestion.ts`
 - `src/adapters/utils/claude-switch-confirm.ts` ← `src/utils/claude-switch-confirm.ts`
+- `src/adapters/utils/cli-usage-limit.ts` ← `src/utils/cli-usage-limit.ts`
 - `src/adapters/utils/codex-choice-modal.ts` ← `src/utils/codex-choice-modal.ts`
 - `src/adapters/utils/codex-composer-border.ts` ← `src/utils/codex-composer-border.ts`
 - `src/adapters/utils/codex-effort-menu.ts` ← `src/utils/codex-effort-menu.ts`
@@ -100,12 +112,14 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/utils/codex-update-dialog.ts` ← `src/utils/codex-update-dialog.ts`
 - `src/adapters/utils/composer-text-key.ts` ← `src/utils/composer-text-key.ts`
 - `src/adapters/utils/crash-log.ts` ← `src/utils/crash-log.ts`
+- `src/adapters/utils/exec-limits.ts` ← `src/utils/exec-limits.ts`
 - `src/adapters/utils/executable.ts` ← `src/utils/executable.ts`
 - `src/adapters/utils/file-lock.ts` ← `src/utils/file-lock.ts` (stub)
 - `src/adapters/utils/idle-detector.ts` ← `src/utils/idle-detector.ts`
 - `src/adapters/utils/kimi-cache-expiry-menu.ts` ← `src/utils/kimi-cache-expiry-menu.ts`
 - `src/adapters/utils/logger.ts` ← `src/utils/logger.ts` (stub)
 - `src/adapters/utils/process-alive.ts` ← `src/utils/process-alive.ts`
+- `src/adapters/utils/process-identity.ts` ← `src/utils/process-identity.ts` (stub)
 - `src/adapters/utils/process-open-files.ts` ← `src/utils/process-open-files.ts`
 - `src/adapters/utils/program-status-parser.ts` ← `src/utils/program-status-parser.ts`
 - `src/adapters/utils/prompt-display-strip.ts` ← `src/utils/prompt-display-strip.ts`
@@ -115,11 +129,20 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/utils/timing.ts` ← `src/utils/timing.ts`
 - `src/adapters/utils/working-dir.ts` ← `src/utils/working-dir.ts`
 - `src/adapters/workflows/v3/contract.ts` ← `src/workflows/v3/contract.ts` (stub)
+- `test/adapters-antigravity-discovery.test.ts` ← `test/antigravity-discovery.test.ts`
+- `test/adapters-antigravity-idle-composer.test.ts` ← `test/antigravity-idle-composer.test.ts`
+- `test/adapters-antigravity-input-write-abort.test.ts` ← `test/antigravity-input-write-abort.test.ts`
+- `test/adapters-antigravity-live-binary.test.ts` ← `test/antigravity-live-binary.test.ts`
+- `test/adapters-antigravity-submit-ledger.test.ts` ← `test/antigravity-submit-ledger.test.ts`
+- `test/adapters-antigravity-submit-ownership.test.ts` ← `test/antigravity-submit-ownership.test.ts`
+- `test/adapters-antigravity-submit.test.ts` ← `test/antigravity-submit.test.ts`
 - `test/adapters-cli-startup-blocker.test.ts` ← `test/cli-startup-blocker.test.ts`
+- `test/adapters-cli-usage-limit-relative-reset.test.ts` ← `test/cli-usage-limit-relative-reset.test.ts`
 - `test/adapters-codex-composer-state.test.ts` ← `test/codex-composer-state.test.ts`
 - `test/adapters-codex-history-lookup.test.ts` ← `test/codex-history-lookup.test.ts`
 - `test/adapters-codex-reasoning-effort.test.ts` ← `test/codex-reasoning-effort.test.ts`
 - `test/adapters-codex-service-tier.test.ts` ← `test/codex-service-tier.test.ts`
+- `test/adapters-opencode-first-prompt-quiescence.test.ts` ← `test/opencode-first-prompt-quiescence.test.ts`
 - `test/adapters-program-status-parser.test.ts` ← `test/program-status-parser.test.ts`
 - `test/fixtures/startup-blockers/` ← `test/fixtures/startup-blockers/` (a folder name replaced)
 

@@ -66,7 +66,7 @@ const RULES: readonly StartupBlockerRule[] = [
     folderAfter: /Do you trust the contents of this directory\?/,
   },
   {
-    // Claude Code 2.1.x / Seed / Genius (wording in the 2.1.310 binary). The
+    // Claude Code 2.1.x / other Claude-family forks (wording in the 2.1.310 binary). The
     // worker's TRUST_DIALOG_PATTERN normally accepts it within a second; this
     // only reports one that is still up at the first-prompt timeout.
     rule: 'claude-folder-trust',
@@ -86,7 +86,7 @@ const RULES: readonly StartupBlockerRule[] = [
     all: [dialogLine('Workspace Trust Required'), dialogLine('Trust this workspace')],
   },
   {
-    // TraeX / CoCo 0.211 and Codex ≥0.156 (binary strings). Same codex_core
+    // Codex-fork 0.211 and Codex ≥0.156 (binary strings). Same codex_core
     // dialog family; the worker auto-accepts "Yes, continue" / "Trust and continue".
     rule: 'codex-family-folder-trust',
     kind: 'folder_trust',
@@ -120,8 +120,8 @@ const RULES: readonly StartupBlockerRule[] = [
     all: [dialogLine('Sign in with ChatGPT'), dialogLine('Provide your own API key')],
   },
   {
-    // TraeX / CoCo 0.211 (binary strings): "Sign in with a Personal Access
-    // Token". 0.213.1 (captured): "Sign in to use TRAE CLI" over the options
+    // Codex-fork 0.211 (binary strings): "Sign in with a Personal Access
+    // Token". 0.213.1 (captured): "Sign in to use ..." over the options
     // "1. Company Employee" / "2. Enterprise User — Sign in with email, a
     // custom domain, or a PAT" and "Press Enter to continue" — Enter starts a
     // login, so a queued prompt must never be typed into it.
@@ -145,7 +145,7 @@ const RULES: readonly StartupBlockerRule[] = [
     all: [dialogLine('Kimi Code Update Available'), dialogLine('Install update now'), dialogLine('Continue with current version')],
   },
   {
-    // Codex / TraeX startup update prompt (binary strings).
+    // Codex / Codex-fork startup update prompt (binary strings).
     rule: 'codex-family-update-prompt',
     kind: 'update',
     all: [/Update available!/, dialogLine('Skip until next version')],
@@ -157,7 +157,7 @@ const RULES: readonly StartupBlockerRule[] = [
     all: [dialogLine(String.raw`What's new in \d+\.\d+\.\d+[ \t]+esc\b`), dialogLine(String.raw`ok[ \t]+enter\b`)],
   },
   {
-    // MTR 0.4 (opencode fork) modal update dialog (binary strings).
+    // A CLI built on opencode (0.4) modal update dialog (opencode fork) modal update dialog (binary strings).
     rule: 'mtr-update-dialog',
     kind: 'update',
     all: [dialogLine(String.raw`A new release v\S+ is available\.`), /Would you like to update now\?/],

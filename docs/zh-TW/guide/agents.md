@@ -56,7 +56,7 @@ agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切
 { "agents": { "claude": { "driver": "adapter", "cli": "claude-code", "command": ["claude"], "env": { "ANTHROPIC_BASE_URL": "https://example.invalid" } } } }
 ```
 
-目前已移植：`claude-code`、`codex`。`env` 就是 botmux 的 per-bot `env`：tgmux／botmux 變數、Claude 會話標記、`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等保留名稱會被丟掉。
+目前已移植：`claude-code`、`codex`、`antigravity`（終端機模式）、`opencode`、`opencode2`。`env` 就是 botmux 的 per-bot `env`：tgmux／botmux 變數、Claude 會話標記、`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等保留名稱會被丟掉。
 
 **會寫入的地方**（與 botmux 相同）：
 
@@ -67,6 +67,8 @@ agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切
 | `$TGMUX_HOME/run/<session>.claude-settings.json`（0600） | 設了 `env` 時，同一份 `--settings` 改用檔案傳，值不會出現在 `ps` 裡。 |
 | `$TGMUX_HOME/statusline/<session>/latest.json` | 最後一次 statusline 資料（context window、5 小時／7 天額度），用量頁尾會讀它。 |
 | Codex 的程序參數（不落地） | `--no-alt-screen`；`bypassPermissions` 時加 `--dangerously-bypass-approvals-and-sandbox` 與 `--dangerously-bypass-hook-trust`；`-c shell_environment_policy.set.TGMUX_SESSION/TGMUX_SOCK/TGMUX_HOME`（Codex 不會把環境變數傳給 shell 指令，`tgmux send` 需要它們）；`-c check_for_update_on_startup=false`；`-c notice.hide_rate_limit_model_nudge=true`。不會寫入 `~/.codex`：tgmux 只讀 `history.jsonl`（確認訊息已送出）和該會話的 rollout（思考、工具步驟、用量、`task_complete` 回合結束）。 |
+| `~/.gemini/config/hooks.json`（`tgmux` 項目） | Antigravity `PreToolUse`（matcher `ask_question`）→ `tgmux hook antigravity`（問題轉到聊天室）。與 `tgmux agy-hook install` 寫的是同一個項目；botmux 自己的 `botmux` 項目不動。Antigravity 在支援的版本會加上 `AGY_CLI_OSC7501=on`（程式狀態），並在 `~/.gemini/antigravity-cli/tgmux/` 下加 `--log-file` 追蹤回合與分支。和 botmux 不同，tgmux 不替每個會話建立獨立的 Antigravity 資料夾：會話共用 `~/.gemini/antigravity-cli`。 |
+| `~/.config/opencode/plugin/tgmux-ask.js`、`~/.config/opencode/plugins/tgmux-ask.js` | OpenCode（1.x）與 OpenCode 2 的外掛，把原生 `question` 工具轉給 `tgmux hook opencode`／`opencode2`（旁邊 botmux 的 `botmux-ask.js` 不動）。不在 tgmux 會話裡時 hook 什麼都不輸出，由 OpenCode 自己的選單處理。OpenCode 的資料庫只讀不寫（需要 Node 22+ 的 `node:sqlite`；較舊的 Node 下改用畫面判斷是否送出）。 |
 
 沒有設 `bypassPermissions` 時，tgmux 會傳 `--permission-mode <permissionMode>`，並讓自己的指令（`tgmux send`、`history`、`skill`、`bots`）不必確認就能執行。
 

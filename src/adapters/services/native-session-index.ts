@@ -6,7 +6,7 @@ import { nativeSessionRenameTitleMatches } from '../utils/session-rename-text.js
  * Codex-family CLIs record a native rename as one appended line of
  * `<home>/session_index.jsonl` — `{"id","thread_name","updated_at"}` —
  * written when `/rename <title>` executes (recorded on Codex 0.167.0 and
- * TRAE 0.216.0). It is the rename's durable receipt: unlike the screen it
+ * Codex-fork 0.216.0). It is the rename's durable receipt: unlike the screen it
  * does not depend on footer or placeholder copy.
  */
 
@@ -62,7 +62,7 @@ export function nativeSessionIndexNamedSince(
     if (!line.trim()) continue;
     try {
       const record = JSON.parse(line) as { id?: unknown; thread_name?: unknown };
-      // Codex/TRAE thread ids are UUIDs; persisted configuration may carry a
+      // Codex / Codex-fork thread ids are UUIDs; persisted configuration may carry a
       // different case from the index writer without denoting another thread.
       if (typeof record.id !== 'string' || record.id.toLowerCase() !== sessionId.toLowerCase()
         || typeof record.thread_name !== 'string') continue;

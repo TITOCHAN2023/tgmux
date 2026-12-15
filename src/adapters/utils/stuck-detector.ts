@@ -5,7 +5,7 @@
  *
  * Scope (intentionally narrow): only the blocking pages listed in
  * classifyStuckPage — the Codex-family hook-review flow (startup menu, hooks
- * browser, per-event detail, for any hook event) and the TRAE CLI legacy-data
+ * browser, per-event detail, for any hook event) and the Codex-fork legacy-data
  * migration picker and session writer-lock page — each matched against text
  * captured from a real build.
  * Kimi Code's "cache expired" menu is a separate family (see
@@ -25,7 +25,7 @@
  */
 
 /**
- * Codex-family CLIs (Codex, and TRAE CLI / CoCo which share codex_core's TUI)
+ * Codex-family CLIs (Codex, and Codex-fork CLIs which share codex_core's TUI)
  * render the same hook-review flow. Captured on real builds — Codex 0.147
  * (official rust-v0.147.0 snapshots in test/fixtures), Codex 0.162.0 / 0.164.0
  * and traecli 0.213.1 (test/fixtures/stuck-pages/):
@@ -35,20 +35,20 @@
  *   "1. Review hooks" "2. Trust all and continue"
  *   "3. Continue without trusting (hooks won't run)"
  *   footer 0.147: "Press enter to confirm or esc to go back"
- *          0.162+: "enter confirm · esc skip"   traex: "enter confirm  |  esc go back"
+ *          0.162+: "enter confirm · esc skip"   Codex-fork: "enter confirm  |  esc go back"
  *
  * Level 1 — hooks browser:
  *   Title "Hooks", state "N hook(s) need(s) review before it/they can run.",
  *   table header "Event  Installed  Active  Review  Description".
  *   footer 0.147: "Press t to trust all; enter to review hooks; esc to close"
  *          0.162+: "t trust all · enter review · esc close"
- *          traex:  "t trust all  |  enter review hooks  |  esc close"
+ *          Codex-fork:  "t trust all  |  enter review hooks  |  esc close"
  *
  * Level 2 — per-event detail. Title is "<Event> hooks" for ANY event
  *   (PreToolUse, SessionStart, ...), state line as above, and a
  *   "Trust  New hook - review required" row.
  *   footer 0.147: "Press t to trust; esc to go back"
- *          0.162+: "t trust · esc back"   traex: "t trust  |  esc go back"
+ *          0.162+: "t trust · esc back"   Codex-fork: "t trust  |  esc go back"
  *   (After pressing t the footer becomes "space/enter toggle · esc back" —
  *   deliberately NOT matched: Enter there disables the hook.)
  *
@@ -112,20 +112,20 @@ function footerIs(line: string, accepted: ReadonlyArray<ReadonlyArray<string>>):
 }
 
 const L1_FOOTERS = [
-  ['t trust all', 'enter review hooks', 'esc close'], // 0.147, traex 0.213
+  ['t trust all', 'enter review hooks', 'esc close'], // 0.147, Codex-fork 0.213
   ['t trust all', 'enter review', 'esc close'],       // codex 0.162+
 ] as const;
 const L2_FOOTERS = [
-  ['t trust', 'esc go back'], // 0.147, traex 0.213
+  ['t trust', 'esc go back'], // 0.147, Codex-fork 0.213
   ['t trust', 'esc back'],    // codex 0.162+
 ] as const;
 const STARTUP_FOOTERS = [
-  ['enter confirm', 'esc go back'], // 0.147, traex 0.213
+  ['enter confirm', 'esc go back'], // 0.147, Codex-fork 0.213
   ['enter confirm', 'esc skip'],    // codex 0.162+
 ] as const;
 const SESSION_LOCK_FOOTERS = [
-  ['r retry', 'esc/ctrl+c/q exit', 'ctrl+o transcript'],                // traex 0.213
-  ['r retry', '←/esc dashboard', 'ctrl+c/q exit', 'ctrl+o transcript'], // traex 0.214
+  ['r retry', 'esc/ctrl+c/q exit', 'ctrl+o transcript'],                // Codex-fork 0.213
+  ['r retry', '←/esc dashboard', 'ctrl+c/q exit', 'ctrl+o transcript'], // Codex-fork 0.214
 ] as const;
 
 /** "1 hook needs review before it can run." / "2 hooks need review before they can run." */
@@ -182,7 +182,7 @@ export function matchHookReviewScreen(snapshot: string): 'hook review level 1' |
   if (level === 2) {
     return /^\s*Trust\s+\w+ hook - review required\s*$/im.test(region) ? 'hook review level 2' : undefined;
   }
-  // The pending row itself can be scrolled out of the table (traex lists 8+
+  // The pending row itself can be scrolled out of the table (Codex-fork lists 8+
   // events), so the state line + table header carry level 1.
   return /^\s*[›>»❯]?\s*Event\s+Installed\s+Active\s+Review\b/im.test(region) ? 'hook review level 1' : undefined;
 }
@@ -197,7 +197,7 @@ function isStartupHookReviewScreen(snapshot: string): boolean {
   if (trimmed.length === 0) return false;
   if (!footerIs(trimmed[trimmed.length - 1], STARTUP_FOOTERS)) return false;
   const region = trimmed.slice(Math.max(0, trimmed.length - 18)).join('\n');
-  // Selection cursor: › (0.147), » (codex ≥0.154), ❯ (traex), >.
+  // Selection cursor: › (0.147), » (codex ≥0.154), ❯ (Codex-fork), >.
   return /^\s*Hooks need review$/im.test(region)
     && /^\s*\d+\s+hooks?\s+(?:is|are) new or changed\.$/im.test(region)
     && /^\s*[›>»❯]?\s*1\.\s+Review hooks$/im.test(region)
@@ -205,8 +205,8 @@ function isStartupHookReviewScreen(snapshot: string): boolean {
     && /^\s*[›>»❯]?\s*3\.\s+Continue without trusting \(hooks won't run\)$/im.test(region);
 }
 
-/** TRAE CLI 0.213 legacy-data migration picker (TRAE_HOME holds a legacy
- *  traecli.yaml and no .coco-migrated marker). Pasted text is consumed as
+/** Codex-fork 0.213 legacy-data migration picker (the Codex-fork home holds a legacy
+ *  a legacy config yaml and no a migration marker). Pasted text is consumed as
  *  keystrokes: `n` clears the selection, `4` persists "don't ask again", and
  *  Enter runs the migration. Esc = "Skip for now". */
 function isCliMigrationMenu(snapshot: string): boolean {
@@ -224,7 +224,7 @@ function isCliMigrationMenu(snapshot: string): boolean {
 function isSessionLockScreen(snapshot: string): boolean {
   const rows = activeViewport(snapshot).map(row => row.trim()).filter(Boolean);
   // Codex 0.164 does not print the owner's PID. Its fork/exit/transcript row
-  // and lowercase retry hint distinguish it from the TraeX lock screen.
+  // and lowercase retry hint distinguish it from the Codex-fork lock screen.
   const instruction = 'Close it there and press R to continue here.';
   if (rows.at(-2) === instruction
     && /^🔒\uFE0F?\s+This conversation is open in another app\s+r to retry$/.test(rows.at(-3) ?? '')

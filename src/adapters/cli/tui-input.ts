@@ -5,8 +5,9 @@ import { delay } from '../utils/timing.js';
 /**
  * 交互式 TUI 适配器共用的输入原语。
  *
- * 之前每个适配器各自抄一份：`BRACKETED_PASTE_START/END` 在 dsh-tui / ebsd-input / kimi /
- * oh-my-pi 各定义一遍，aiden / copilot / mtr 的 `writeInput` 逐字相同。
+ * Previously each adapter carried its own copy: `BRACKETED_PASTE_START/END` was defined
+ * separately in several adapters (kimi / oh-my-pi and others), and the `writeInput` of
+ * wrapper-launcher / copilot adapters was byte-identical.
  */
 
 /** xterm bracketed paste 起止序列：TUI 把两者之间的内容当作一次粘贴，不逐键解析。 */
@@ -49,7 +50,7 @@ export function terminalInputSubmits(data: string): boolean {
  *   太早的 CR 会被吞）。
  *
  * 不做提交校验、不返回 `submitted` —— 只适用于没有可验证提交信号的 CLI
- * （aiden / copilot / mtr）。
+ * (a wrapper launcher, copilot and another CLI).
  */
 export async function writeTextThenEnter(pty: PtyHandle, content: string): Promise<void | { submitted: false }> {
   if (pty.sendText && pty.sendSpecialKeys) {

@@ -26,7 +26,7 @@ export function nativeSessionRenameTitleMatches(recorded: string, wanted: string
 /**
  * A composer wraps text and can lose the terminal-unreadable sequence handled
  * by composerTextKey. Apply only the known `、` rewrite on top. A literal `@`
- * and a full-width `＠` are NOT equivalent here: TRAE deliberately receives the
+ * and a full-width `＠` are NOT equivalent here: Codex-fork deliberately receives the
  * latter to avoid opening a file picker, so a person's edit back to `@` must
  * stay blocked rather than receive the recovery Enter.
  */

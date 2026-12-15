@@ -180,7 +180,7 @@ export async function openDatabaseSync(path: string, opts: OpenOptions = {}): Pr
 }
 
 /**
- * Synchronous open, for call sites that must stay sync (e.g. the opencode/traex
+ * Synchronous open, for call sites that must stay sync (e.g. the opencode/other
  * adapters' `withDb`, which run inside synchronous input-delivery paths). Uses
  * `createRequire` so the runtime-specific specifier stays out of the bundler's
  * static graph. Returns null if the engine can't be loaded OR the open fails

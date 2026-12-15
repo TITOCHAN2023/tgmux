@@ -123,7 +123,7 @@ export interface WriteInputContext {
   /** Durable replay identity. Runner adapters may forward this with turnId so
    * late output from an older attempt cannot settle its successor. */
   dispatchAttempt?: number;
-  /** Owned Codex input and adopted TRAE input may carry a fresh correlation marker.
+  /** Owned Codex input and adopted Codex-fork input may carry a fresh correlation marker.
    * An exact post-write history match then proves ownership even when the OS
    * sandbox prevents reading the CLI's open rollout file descriptors. */
   correlateTranscript?: true;
@@ -134,9 +134,9 @@ export interface WriteInputContext {
    *  vision attachments directly at the runner boundary (avoiding base64 over tmux). */
   localImages?: readonly string[];
   /** Asked right before each submit key: has the CLI's input surface been
-   *  taken over meanwhile — TRAE's question page popping up between the paste
+   *  taken over meanwhile — the Codex fork's question page popping up between the paste
    *  and its Enter — so the key would answer that page instead of submitting?
-   *  See TraeX's writeInput for how an adapter honours it. */
+   *  See the Codex fork's writeInput for how an adapter honours it. */
   submitGuard?: SubmitGuard;
 }
 
@@ -322,14 +322,14 @@ export interface CliAdapter {
      * configured text changes between runner generations. */
     groupJoinTitleBootstrap?: { digest: string; length: number };
     botOpenId?: string;
-    /** This bot's larkAppId. Lets injectsSessionContext adapters (genius) resolve
+    /** This bot's larkAppId. Lets injectsSessionContext adapters (another CLI) resolve
      *  their per-bot built-in skill injection mode for the system-prompt catalog;
      *  inline-prompt CLIs get theirs from session-manager instead. */
     larkAppId?: string;
     /** No-transport session (apiOnly core-only bot OR HTTP virtual chat, i.e.
      *  `!larkTransportEnabled({chatId, apiOnly})`). injectsSessionContext adapters
      *  that build the routing block via `buildBotmuxSystemPromptText`
-     *  (claude-code / genius / grok) forward this so the send/@/silence
+     *  (claude-code / another CLI / grok) forward this so the send/@/silence
      *  collaboration block is dropped for a program request/response turn — where
      *  it is both noise and (for usage_silence) a conflict with the per-turn
      *  <botmux_http_response_mode>. Non-injects CLIs get the same gate via
@@ -392,16 +392,16 @@ export interface CliAdapter {
      *  and must enter through the session loopback HTTP bridge. */
     modelProviderBaseUrlOverride?: { providerId: string; baseUrl: string };
     /** Optional per-bot turn timeout in milliseconds for runner-based adapters
-     *  (dsh / MiniMax). Forwarded as `--turn-timeout-ms`; semantics belong to the runner;
+     *  (harness CLIs / MiniMax). Forwarded as `--turn-timeout-ms`; semantics belong to the runner;
      *  adapters without a runner turn timeout ignore the field. */
     turnTimeoutMs?: number;
-    /** Optional per-bot dsh profile name. Forwarded as `--dsh-profile` to the
-     *  dsh runner; adapters without a dsh runner ignore the field. */
+    /** Optional per-bot harness profile name. Forwarded as `--<harness>-profile` to the
+     *  harness runner; adapters without a harness runner ignore the field. */
     dshProfile?: string;
     /** Optional per-turn reasoning effort (codex `model_reasoning_effort`,
-     *  traex `model_reasoning_effort`, grok `--reasoning-effort`, claude-code
+     *  Codex-fork `model_reasoning_effort`, grok `--reasoning-effort`, claude-code
      *  `--effort`). Only adapters with an explicit reasoning control honor it;
-     *  others ignore. Note the accepted set is per-CLI: `ultra` is codex/traex
+     *  others ignore. Note the accepted set is per-CLI: `ultra` is Codex-family
      *  only — Claude Code rejects it with a warning, so its adapter filters. */
     reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
     /** Qoder-only persisted intent; takes precedence over the legacy Codex
@@ -421,8 +421,8 @@ export interface CliAdapter {
     /** Codex-only thread service tier. Missing inherits the executor's config. */
     codexProfile?: string;
     serviceTier?: CodexServiceTier;
-    /** Optional TraeX process-scoped backend variant. Missing means inherit
-     * the user's TraeX global configuration; all non-TraeX adapters ignore it. */
+    /** Optional Codex-fork process-scoped backend variant. Missing means inherit
+     * the user's Codex-fork global configuration; all non-Codex-fork adapters ignore it. */
     modelBackendVariant?: 'standard' | 'max';
     /** When true, do not add adapter-default flags that bypass CLI approvals or disable sandboxing. */
     disableCliBypass?: boolean;
@@ -454,9 +454,9 @@ export interface CliAdapter {
      *  `--dangerously-bypass-hook-trust` so a headless plain-TUI launch does not
      *  wedge on Codex 0.14x's interactive "Press t to trust" gate. Undefined ⇒
      *  treated as false by adapters (the worker always sends an explicit boolean
-     *  for codex/traex). Does NOT apply to `--remote`/app-server/exec paths. */
+     *  for Codex-family). Does NOT apply to `--remote`/app-server/exec paths. */
     bypassHookTrust?: boolean;
-    /** Codex-family (codex/traex/coco): suppress the low-quota model-switch picker per process.
+    /** Codex-family: suppress the low-quota model-switch picker per process.
      *  The worker supplies the global default-ON setting; false/absent adds no override. */
     hideRateLimitModelNudge?: boolean;
     /** Optional session-scoped skill plugin/root prepared by botmux. */
@@ -479,7 +479,7 @@ export interface CliAdapter {
     remoteWsUrl?: string;
     remoteThreadId?: string;
     /** TraeCode only: process-scoped PreToolUse command for native spawn_agent.
-     *  The worker supplies this for every managed model-owning Trae process. */
+     *  The worker supplies this for every managed model-owning Codex-fork process. */
     nativeSubagentRuntimeHookCommand?: string;
     /** This bot's own `env` from bots.json (already sanitized by the worker).
      *  The same vars always reach the CLI as process env (pane injectEnv), but
@@ -716,7 +716,7 @@ export interface CliAdapter {
    * hook. Adapters without this capability retain the legacy beforeWrite path. */
   readonly writeInputDefersPreparation?: true;
 
-  /** Write user input to PTY. May fire writes asynchronously (e.g. Aiden delayed Enter).
+  /** Write user input to PTY. May fire writes asynchronously (e.g. a delayed Enter in a wrapper launcher).
    *  Resolves when all writes are complete.
    *
    *  Return value is optional: adapters that can verify the submit (e.g. Claude
@@ -873,19 +873,19 @@ export interface CliAdapter {
 
   /** true = 该 CLI 的 Hook 已接管 askUserQuestion（不再装 botmux-ask
    *  skill 兜底）。注入机制由各 adapter 自行决定（Claude 走 --settings、
-   *  OpenCode 走插件、CoCo 走 ensureAskHook）。 */
+   *  OpenCode via a plugin, other CLIs via ensureAskHook）。 */
   readonly asksViaHook?: boolean;
 
   /** The CLI's own native question page that the worker bridges to a Lark
-   *  question card on the terminal path (no RPC input): `traex` = TRAE CLI's
-   *  `AskUserQuestion` "Questions" panel (utils/traex-question-page.ts). While
+   *  question card on the terminal path (no RPC input): a Codex fork's
+   *  `AskUserQuestion` "Questions" panel (utils/ question-page helper). While
    *  it is on screen queued input is held off it, the quiet screen does not
    *  end the turn, and the card's answer is entered as verified keys
-   *  (core/traex-question-bridge.ts). Undefined = no such page. */
+   *  (core/ question bridge). Undefined = no such page. */
   readonly nativeQuestionPage?: 'traex';
 
   /** 命令式 hook 安装钩子：适用于无法靠纯写文件完成、需要 spawn CLI 子命令的场景
-   *  （CoCo 需要 `coco plugin install`）。声明式写文件的 CLI 用 `hookInstall`；本方法
+   *  (e.g. a CLI that needs a plugin-install subcommand)。声明式写文件的 CLI 用 `hookInstall`；本方法
    *  与 `hookInstall` 互斥。每个 daemon 生命周期由 ensureCliSkills 调用一次。
    *  实现内部自行 try/catch，失败只 warn 不抛。 */
   ensureAskHook?(): void;
@@ -953,7 +953,7 @@ export interface CliAdapter {
    *  until this pattern appears in the PTY output.  Checked every cycle (reset
    *  after each prompt), so it gates EVERY idle detection, not just startup.
    *
-   *  Examples: CoCo `⏵⏵` status bar, Codex `›` prompt indicator. */
+   *  Examples: Codex-fork `⏵⏵` status bar, Codex `›` prompt indicator. */
   readonly readyPattern?: RegExp;
 
   /** Stricter sibling of `readyPattern` that recognizes ONLY evidence the CLI
@@ -1019,7 +1019,7 @@ export interface CliAdapter {
 
   /** When true, the adapter injects `BOTMUX_TURN_IDLE_COMMAND`
    *  (`botmux __turn-idle-v2`) so an integration running INSIDE the CLI process can
-   *  report a structured end-of-turn idle edge (dsh-tui: its cordis wrapper
+   *  report a structured end-of-turn idle edge (a harness TUI: its wrapper
    *  plugin listens to `agent/status === 'idle'`). The worker forwards such a
    *  report to `idleDetector.fireIdle()` only when it names the worker's own
    *  current turn — a PTY-quiescence-free completion path for TUIs that
@@ -1030,7 +1030,7 @@ export interface CliAdapter {
   /** Explicit opt-in for `injectsReadyHook` adapters whose ready-gate fallback
    *  must not pre-empt their own first-prompt hard cap: the fallback is aligned
    *  with FIRST_PROMPT_HARD_TIMEOUT_MS instead of the shared 45s (see
-   *  `resolveReadySignalTimeoutMs`). Only dsh-tui sets it — it defers the first
+   *  `resolveReadySignalTimeoutMs`). Only that adapter sets it — it defers the first
    *  prompt to a readyPattern that a type-ahead write would otherwise bypass at
    *  ~45-51s, into a composer that may not be mounted yet.
    *
@@ -1044,7 +1044,7 @@ export interface CliAdapter {
   readonly systemHints: string[];
 
   /** When true, the adapter injects Lark session context (instructions +
-   *  session ID) via CLI flags (Claude/genius: --append-system-prompt;
+   *  session ID) via CLI flags (Claude/another CLI: --append-system-prompt;
    *  Grok: --rules).  The session manager skips the inline <botmux_routing>
    *  / <identity> / <session_id> envelope on user messages. */
   readonly injectsSessionContext?: boolean;
@@ -1058,7 +1058,7 @@ export interface CliAdapter {
    *  Only set for CLIs whose input handling is known to tolerate this —
    *  Claude Code (2.1+) either runs it as the next turn or absorbs it into the
    *  running turn ("The user sent a new message while you were working"; see
-   *  `isMidTurnAbsorbedQueuedCommand`); CoCo (0.120.32+) parks it in its TUI queue and writes the transcript
+   *  `isMidTurnAbsorbedQueuedCommand`); Codex-fork (0.120.32+) parks it in its TUI queue and writes the transcript
    *  user event only at dequeue time (transcript stays interleaved); Codex
    *  (0.134.0+) parks it too but STEERS it into the active turn — a tool-running
    *  turn can merge the queued input into one final (rollout: user1 → user2 →
@@ -1209,7 +1209,7 @@ export interface CliAdapter {
 
   /** The authoritative viewport proves the CLI still holds input it has
    *  already taken and will start by itself: it is busy with earlier work, or
-   *  its own send queue is drawn (Doubao parks an Enter pressed during a turn
+   *  its own send queue is drawn (one CLI parks an Enter pressed during a turn
    *  and writes the native user record only when that turn ends). While this
    *  holds, unstarted structured heads keep their pre-start lease (bounded
    *  from each mark), instead of being reported uncollected 20s after the
@@ -1254,8 +1254,8 @@ export interface CliAdapter {
    *  is authoritative via `claudeDataDir` regardless of this flag; Codex sets it
    *  because the worker's `maybeEmitCodexStructuredRateLimit` reads the rollout's
    *  `codex_rate_limited` terminal and emits `limited`. Do NOT set it for a
-   *  codexBridgeQueue CLI that has no such emit (grok / traex / pi / hermes /
-   *  mtr / cursor) — suppressing their screen scan would silently drop the real
+   *  codexBridgeQueue CLI that has no such emit (grok / a Codex fork / pi / hermes /
+   *  others / cursor) — suppressing their screen scan would silently drop the real
    *  429 backoff + Dashboard「需要你」signal. */
   readonly emitsStructuredRateLimit?: boolean;
 
@@ -1304,7 +1304,7 @@ export interface CliAdapter {
   readonly modelChoices?: readonly string[];
 
   /** Optional live model discovery: enumerate configured model candidates,
-   *  not a guarantee of successful API access (e.g. `traex debug models` prints its full catalogue as
+   *  not a guarantee of successful API access (e.g. `<bin> debug models` prints its full catalogue as
    *  JSON). The dashboard model picker invokes it on demand for the SELECTED
    *  CLI only — never in a scan over all adapters — and merges the result with
    *  `modelChoices`. Contract:
@@ -1350,7 +1350,7 @@ export interface CliAdapter {
    *  REAL + writable inside the file sandbox. The sandbox isolates the filesystem
    *  to a deny-by-default whitelist (so the agent only sees the rule paths), but a
    *  CLI's token refresh / login must PERSIST to the real auth — otherwise the
-   *  sandboxed CLI loses its login (see seed's `bytecloud-auth`). The sandbox binds
+   *  sandboxed CLI loses its login (e.g. an SSO-based auth helper). The sandbox binds
    *  each existing path rw (real host path) so auth reads/refreshes/logins hit the
    *  real files. `~` is expanded. Default to NARROW (auth only) so session history
    *  stays out of the sandbox — but widen to the CLI's whole state dir when it keeps
@@ -1387,8 +1387,8 @@ export interface CliAdapter {
 
   /** Absolute paths (files or dirs) this adapter needs visible READ-ONLY inside
    *  the file sandbox — distinct from `authPaths`, which are bound READ-WRITE.
-   *  Use this for host state the CLI only READS (e.g. traex/coco's first-run
-   *  migration done-markers at the ~/.trae root): exposing them read-only lets
+   *  Use this for host state the CLI only READS (e.g. Codex-fork's first-run
+   *  migration done-markers at the CLI home root): exposing them read-only lets
    *  the CLI see them without widening the writable surface to sibling
    *  hook/plugin/skill code. Wired into the fs-policy `readonlyRoots` channel
    *  (→ readOnly rule). `~`-expanded + existence-filtered by the worker, so
@@ -1398,7 +1398,7 @@ export interface CliAdapter {
 
   /** Single FILES (never directories) the CLI must be able to open read-write
    *  inside the oncall file sandbox even though their parent dir stays hidden
-   *  or read-only — e.g. TRAE's `<TRAE_HOME>/installation_id`, which the
+   *  or read-only — e.g. the Codex fork's `<TRAE_HOME>/installation_id`, which the
    *  embedded app server opens O_RDWR|O_CREAT on every cold start and aborts
    *  on EROFS. Bound readWrite like `authPaths`, but the worker pre-creates a
    *  missing one as an EMPTY regular file (authPaths' pre-create would mkdir a
@@ -1416,7 +1416,7 @@ export interface CliAdapter {
   sandboxSecretReadonlyPaths?(env?: NodeJS.ProcessEnv): readonly string[];
 
   /** Extra env merged into the spawned child's environment. Used by Claude-family
-   *  forks to point the CLI at its data root (e.g. Seed's `CLAUDE_CONFIG_DIR`).
+   *  forks to point the CLI at its data root (e.g. `CLAUDE_CONFIG_DIR`).
    *  Keys placed here are also forwarded through the tmux backend (see
    *  BOTMUX_INJECTED_ENV_KEYS). undefined → inherit the worker env unchanged. */
   readonly spawnEnv?: Readonly<Record<string, string>>;
@@ -1533,7 +1533,7 @@ export interface CliAdapter {
   ): SessionRenameSurface;
 
   /** Armed right before `command` is typed; the live probe turns true once the
-   *  CLI appends a non-empty title for `cliSessionId` (Codex/TRAE
+   *  CLI appends a non-empty title for `cliSessionId` (Codex / Codex-fork
    *  `session_index.jsonl`). The exact thread id and pre-write byte baseline are
    *  the execution receipt; terminal input may rewrite the title. An explicit
    *  `fromByte: 0` historical recovery scan still requires a normalized title.
@@ -1564,7 +1564,7 @@ export interface CliAdapter {
   /** Structured-transcript bridge capability (see {@link StructuredBridgeSpec}).
    *  Declared by CLIs whose final answer can be harvested from an append-only
    *  transcript file when the model forgets `botmux send`. Absent = no
-   *  path-addressed transcript bridge for this adapter (hermes / mtr read a
+   *  path-addressed transcript bridge for this adapter (hermes and similar CLIs read a
    *  SQLite store and keep dedicated worker paths). The worker reaches this
    *  through `bridgeSpecFor(cliId)` (registry.ts) so it never has to construct
    *  an adapter just to ask. */
@@ -1621,7 +1621,7 @@ export interface StructuredBridgeDrainContext {
   knownScheduledTaskIds?: ReadonlySet<string>;
   /** Number of turns the ATTRIBUTION QUEUE currently holds as started with no
    *  terminal yet, measured by the worker immediately before the drain.
-   *  Drivers whose user and final records live in SEPARATE files (doubao:
+   *  Drivers whose user and final records live in SEPARATE files (one driver:
    *  assignment.md appends at submit, trajectory.jsonl at completion) use this
    *  to decide how many finals in the window close previously-started turns
    *  versus pairing with prompts inside the window. A driver must NOT derive
@@ -1658,7 +1658,7 @@ export interface StructuredBridgeSpec {
   drain(path: string, offset: number, ctx: StructuredBridgeDrainContext): StructuredBridgeDrainResult;
   /** Pure view of the driver state: the driver is waiting at a native record
    *  of the NEXT pending input whose prompt record has not been read yet
-   *  (Doubao: a request row ahead of its assignment section). The worker keeps
+   *  (a request row ahead of its assignment section). The worker keeps
    *  that head's pre-start lease alive meanwhile. */
   awaitsPendingInput?(state: unknown): boolean;
   /** Queue identity of the native row on which awaitsPendingInput is parked.
@@ -1667,7 +1667,7 @@ export interface StructuredBridgeSpec {
   /**
    * When the worker commits `result.state` back into its single state slot:
    *  - `'drain'`: on every drain, including the one-off attach-time drains
-   *    (codex / omp / ebsd);
+   *    (codex / omp / similar);
    *  - `'ingest'`: only on the steady-state ingest tick (antigravity — its
    *    attach-time restore drain deliberately does not retain state);
    *  - absent: the driver is stateless.
@@ -1676,11 +1676,11 @@ export interface StructuredBridgeSpec {
   /** Transcript discovery. Lookups by session id are tried before pid. */
   readonly locate: {
     bySessionId(sessionId: string, cwd?: string, nativeSessionDir?: string): string | undefined;
-    /** Absent for drivers addressed only by id (oh-my-pi, ebsd). */
+    /** Absent for drivers addressed only by id (oh-my-pi and similar). */
     byPid?(pid: number, nativeSessionDir?: string): string | undefined;
   };
   /** Spawn-time attach policy (botmux-spawned session). Absent = this CLI keeps
-   *  a dedicated spawn branch in the worker (coco: deterministic path + stale-dir
+   *  a dedicated spawn branch in the worker (Codex-fork: deterministic path + stale-dir
    *  handling). */
   readonly spawn?: {
     /** `'cli'`: pin only an already-known native session id. `'cli-or-adapter'`:
@@ -1698,15 +1698,15 @@ export interface StructuredBridgeSpec {
   };
   /** Terminal `/adopt` attach policy for CLIs that follow the shared skeleton
    *  (sid → pid → attach | pending). Absent = dedicated adopt branch in the
-   *  worker (codex: terminal-session refresh; coco: stale-dir notice; mtr: SQLite). */
+   *  worker (codex: terminal-session refresh; Codex-fork: stale-dir notice; others: SQLite). */
   readonly adopt?: {
     /** `'split-live'`: timestamp-cutoff split of history vs live events.
      *  `'baseline-skip-tail'`: the transcript carries no per-event timestamps
      *  (cursor), so history is baselined by byte offset instead. */
     readonly attach: 'split-live' | 'baseline-skip-tail';
     /** A rollout found through the pid probe also tells us the native session
-     *  id: parse it with the CLI's OWN path parser and persist it (traex —
-     *  its segmented rollout names need traexSessionIdFromRolloutPath; the
+     *  id: parse it with the CLI's OWN path parser and persist it (a Codex fork —
+     *  its segmented rollout names need a dedicated parser; the
      *  codex parser would mis-read them). Absent = do not persist. */
     readonly pidProbedSessionId?: (path: string) => string | undefined;
   };

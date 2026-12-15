@@ -32,7 +32,7 @@ import { appliedReasoningSelectionFromRecord, type AppliedReasoningSelection } f
  *     as an `ambiguous` terminal so the durable delivery is released instead
  *     of wedging as "running" forever.
  *
- * This mirrors the traex reader (traex-transcript.ts), which adopted the same
+ * This mirrors the Codex-fork reader, which adopted the same
  * task_complete boundary earlier for the identical no-reliable-phase reason.
  *
  * Pure I/O. Attribution belongs in CodexBridgeQueue.
@@ -75,9 +75,9 @@ const UNTRUSTED_SESSION_SCAN_MAX_ENTRIES = 50_000;
  *  Deliberately STRICT — it matches only the canonical
  *  `rollout-<ts>-<sid>.jsonl` name and returns undefined for the
  *  byte-identical `-<sid>_<uuid>.jsonl` shape. That suffix is ambiguous: for
- *  Codex it is a resumed GENERATION file, but for TRAE X it is a resumed
+ *  Codex it is a resumed GENERATION file, but for Codex-fork it is a resumed
  *  SEGMENT. A shared/ambiguous caller that accepted the suffix could let a
- *  TRAE pid-probe adopt persist the wrong native session id (#1854).
+ *  Codex-fork pid-probe adopt persist the wrong native session id (#1854).
  *
  *  This exported function currently has ZERO production callers by design:
  *  Codex's own generation-aware reads all go through the Codex-scoped
@@ -99,7 +99,7 @@ const CODEX_ROLLOUT_SESSION_RE = /rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4
  *  (`rollout-<ts>-<sid>_<generation>.jsonl`), always returning the original
  *  session id, never the generation id. Call ONLY on paths already scoped to
  *  a Codex process or CODEX_HOME — not on a shared/ambiguous path where the
- *  same suffix could be a TRAE segment. */
+ *  same suffix could be a Codex-fork segment. */
 export function codexGenerationSessionIdFromRolloutPath(path: string): string | undefined {
   return CODEX_GENERATION_ROLLOUT_SESSION_RE.exec(basename(path))?.[1];
 }
@@ -174,7 +174,7 @@ export function findCodexRolloutSetByPid(pid: number): Set<string> | undefined {
  *  FAIL CLOSED — a missing set or a non-member id returns false so the caller
  *  never binds the bridge to a session it can't prove the pid owns. Extracted so
  *  the exact predicate the worker's attach entry points use is unit-testable
- *  without a live pid. TRAE's rollouts share this predicate verbatim
+ *  without a live pid. the Codex fork's rollouts share this predicate verbatim
  *  (`traexHistorySidIsOwned` is the same function). */
 export function codexHistorySidIsOwned(
   cliSessionId: string,
@@ -260,7 +260,7 @@ function matchCodexRolloutPath(target: string): CodexRolloutRef | undefined {
   // These fds belong to a Codex process, so a `_<uuid>` suffix here is a real
   // Codex resumed generation — use the Codex-scoped parser. The strict
   // codexSessionIdFromRolloutPath (which rejects that suffix because the same
-  // shape is a TRAE segment, #1854) is intentionally not used on this
+  // shape is a Codex-fork segment, #1854) is intentionally not used on this
   // Codex-owned path; it exists only to pin the cross-CLI guard in tests.
   const sid = codexGenerationSessionIdFromRolloutPath(target);
   if (!sid) return undefined;
@@ -410,7 +410,7 @@ export interface CodexBridgeEvent {
   replyModel?: string;
   replyReasoningEffort?: string;
   /** Exact alternative input spellings proved by the CLI's user record
-   * (e.g. TRAE's native skill expansion). An empty list requires the recorded
+   * (e.g. the Codex fork's native skill expansion). An empty list requires the recorded
    * input itself to match exactly. Never derived from assistant text. */
   inputTextAliases?: string[];
   /** Comparison-only input after soft-newline residue is stripped. The driver
@@ -462,7 +462,7 @@ export interface CodexBridgeEvent {
    *  can use it to bind cosmetic/terminal events to the exact started turn
    *  instead of relying solely on whichever turn is currently collecting. */
   sourceTurnId?: string;
-  /** Identity of a genuine native user message. TRAE can accept several
+  /** Identity of a genuine native user message. Codex-fork can accept several
    * messages into one running turn; different message ids are real steering
    * inputs, while mirrors of the same message must remain idempotent. */
   sourceMessageId?: string;
@@ -690,7 +690,7 @@ function codexFailureLeaf(error: unknown): unknown {
 }
 
 /** Opt-in capacity discriminator for Codex recovery, separate from the shared
- * Codex-family taxonomy so TraeX and other readers retain their policy. */
+ * Codex-family taxonomy so Codex-fork and other readers retain their policy. */
 export function isCodexCapacityError(error: unknown): boolean {
   if ([CODEX_RATE_LIMIT_ERROR_CODE, CODEX_AUTH_ERROR_CODE, CODEX_INVALID_REQUEST_ERROR_CODE]
     .includes(codexTaskFailureCode(error))) return false;
@@ -705,7 +705,7 @@ export function isCodexCapacityError(error: unknown): boolean {
 }
 
 /** Bounded, redacted user-facing summary of a structured task_complete error.
- *  Exported for the TRAE drainer, which mirrors the Codex error→failed
+ *  Exported for the Codex-fork drainer, which mirrors the Codex error→failed
  *  terminal mapping on the same payload shape. */
 export function safeFailureSummary(error: unknown): string | undefined {
   const leaf = codexFailureLeaf(error);
@@ -792,7 +792,7 @@ export function safeFailureSummary(error: unknown): string | undefined {
 }
 
 /** Classify a structured task_complete error into a stable failure code.
- *  Shared with the TRAE drainer (traex-transcript.ts), whose task_complete
+ *  Shared with the Codex-fork drainer (its transcript reader), whose task_complete
  *  error payloads use the same Codex-family shape — keep one classifier so
  *  both bridges map e.g. connection failures to the same code. */
 const CODEX_HTTP_FAILURES: Readonly<Record<string, string>> = {
@@ -902,12 +902,12 @@ export function codexTaskFailureCode(error: unknown): string {
  *  so the shared classifier files it under `codex_task_failed`: the turn posts
  *  a generic failure card and never reaches Codex's dedicated limited chain
  *  (owner notice + quotaFallbackBot handoff). Kept out of codexTaskFailureCode
- *  so TRAE / pi keep their taxonomy (TraeX continuation would otherwise start
+ *  so Codex-fork / pi keep their taxonomy (Codex-fork continuation would otherwise start
  *  retrying an exhausted quota as a transient rate limit). */
 export function codexRolloutFailureCode(error: unknown): string {
   // Only an exact, structured provider code is evidence of model rejection.
   // Do not classify a transient 503, an arbitrary message, or a tool's output
-  // as a withdrawn model. Keep the shared TraeX classifier unchanged.
+  // as a withdrawn model. Keep the shared Codex-fork classifier unchanged.
   const leaf = codexFailureLeaf(error);
   if (leaf && typeof leaf === 'object') {
     const code = (leaf as Record<string, unknown>).code;
@@ -934,7 +934,7 @@ export function codexRolloutLimitKind(error: unknown): 'usage' | 'rate' | undefi
   return codexTaskFailureCode(error) === CODEX_RATE_LIMIT_ERROR_CODE ? 'rate' : undefined;
 }
 
-/** Exact opt-in classifier used only by the TraeX task-continuation
+/** Exact opt-in classifier used only by the Codex-fork task-continuation
  * path. Keeping it out of codexTaskFailureCode preserves every other CLI's
  * existing public error taxonomy. */
 export function isExactCodexOutputLimitError(error: unknown): boolean {
@@ -1139,10 +1139,10 @@ export function drainCodexSubagentLimits(
   };
 }
 
-/** Extract the last completed user/assistant turn from a Codex / CoCo bridge
+/** Extract the last completed user/assistant turn from a Codex / Codex-fork bridge
  *  event sequence. Used by /adopt to surface the previous turn as a
  *  preamble card in the Lark thread — gives the user context to continue
- *  from. CoCo events share the same shape (uuid/timestampMs/kind/text),
+ *  from. Codex-fork events share the same shape (uuid/timestampMs/kind/text),
  *  so this works for both bridges.
  *
  *  Algorithm: scan tail-first for the most recent `assistant_final`, then
@@ -1258,7 +1258,7 @@ const CODEX_RUNTIME_SCAN_MAX_BYTES = 4 * 1024 * 1024;
  *  `turn_context` event. Codex writes this on every turn (top-level `model`
  *  and `effort`, with a `collaboration_mode.settings` mirror), so it — not the
  *  optional `thread_settings_applied` record — is the reliable in-session
- *  model/effort source. TRAE's rollout shares the record shape, so the TRAE
+ *  model/effort source. A Codex fork's rollout shares the record shape, so the Codex-fork
  *  reader uses this too. */
 export function runtimeFromTurnContext(obj: any): RolloutRuntimeSnapshot | undefined {
   if (obj?.type !== 'turn_context') return undefined;
@@ -1588,7 +1588,7 @@ function isCodexEnvironmentUpdate(metadata: unknown, text: string): boolean {
 
 /** Normalise a `turn_aborted.reason` into a stable, bounded error code
  *  (`<prefix>:<reason>`) for the durable-delivery terminal outcome. `prefix` is
- *  the CLI's own `*_turn_aborted` namespace; the codex and TRAE readers share
+ *  the CLI's own `*_turn_aborted` namespace; the codex and Codex-fork readers share
  *  the normalisation. */
 export function rolloutAbortErrorCode(prefix: string, reason: unknown): string {
   const normalized = (typeof reason === 'string' ? reason : 'unknown')
@@ -2063,7 +2063,7 @@ export function drainCodexRollout(
     }
     // turn_context carries the executor model/effort on every turn (latest-wins,
     // since Codex can change them independently). Published via the same
-    // active_runtime channel TRAE uses.
+    // active_runtime channel Codex-fork uses.
     const runtime = runtimeFromTurnContext(obj);
     if (runtime) {
       if (runtime.model) latestModel = runtime.model;
@@ -2234,7 +2234,7 @@ export function drainCodexRollout(
     // on the first mid-turn preamble and truncate/duplicate. Taking only
     // task_complete also dedups codex's triple representation of one answer
     // (event_msg agent_message / response_item message / event_msg
-    // task_complete). Mirrors the traex reader. See file header.
+    // task_complete). Mirrors the Codex-fork reader. See file header.
     if (obj.type === 'event_msg'
       && p.type === 'task_complete'
       && typeof p.turn_id === 'string'
@@ -2407,7 +2407,7 @@ export function scanCodexThreadSettings(
  *  tail. `scanMaxBytes` bounds the pathological missing-field case. A
  *  non-newline-terminated trailing partial is excluded via baselineJsonlCursor
  *  so a crash mid-write cannot surface a half-written record. Shared by the
- *  Codex and TRAE readers (same rollout record shape). */
+ *  Codex and Codex-fork readers (same rollout record shape). */
 export function readLatestRolloutRuntime(path: string, scanMaxBytes: number): RolloutRuntimeSnapshot {
   if (!path || !existsSync(path)) return {};
   let completeEnd: number;

@@ -56,7 +56,7 @@ Other per-agent fields: `description`, `models` and `efforts` (lists for the `/m
 { "agents": { "claude": { "driver": "adapter", "cli": "claude-code", "command": ["claude"], "env": { "ANTHROPIC_BASE_URL": "https://example.invalid" } } } }
 ```
 
-Ported so far: `claude-code`, `codex`. `env` is botmux's per-bot `env`: tgmux/botmux variables, Claude session markers, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and similar are dropped.
+Ported so far: `claude-code`, `codex`, `antigravity` (terminal transport), `opencode`, `opencode2`. `env` is botmux's per-bot `env`: tgmux/botmux variables, Claude session markers, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and similar are dropped.
 
 **What it writes** (the same as botmux):
 
@@ -67,6 +67,8 @@ Ported so far: `claude-code`, `codex`. `env` is botmux's per-bot `env`: tgmux/bo
 | `$TGMUX_HOME/run/<session>.claude-settings.json` (0600) | The same `--settings` as a file when `env` is set, so the values never show up in `ps`. |
 | `$TGMUX_HOME/statusline/<session>/latest.json` | The last statusline frame (context window, 5 h / 7 d quota), read for the usage footer. |
 | Codex's process flags (not on disk) | `--no-alt-screen`; with `bypassPermissions` `--dangerously-bypass-approvals-and-sandbox` and `--dangerously-bypass-hook-trust`; `-c shell_environment_policy.set.TGMUX_SESSION/TGMUX_SOCK/TGMUX_HOME` (Codex does not pass its environment to shell commands, and `tgmux send` needs them); `-c check_for_update_on_startup=false`; `-c notice.hide_rate_limit_model_nudge=true`. Nothing is written under `~/.codex`: tgmux only reads `history.jsonl` (was the prompt submitted) and the session's rollout (thinking, tool steps, usage, the `task_complete` turn end). |
+| `~/.gemini/config/hooks.json` (entry `tgmux`) | Antigravity `PreToolUse` (matcher `ask_question`) → `tgmux hook antigravity` (questions go to the chat). The same entry `tgmux agy-hook install` writes; botmux's own `botmux` entry is left alone. Antigravity also gets `AGY_CLI_OSC7501=on` (program status) on versions that support it, and `--log-file` under `~/.gemini/antigravity-cli/tgmux/` for turn and fork tracking. Unlike botmux, tgmux does not give each session an isolated Antigravity data dir: sessions share `~/.gemini/antigravity-cli`. |
+| `~/.config/opencode/plugin/tgmux-ask.js`, `~/.config/opencode/plugins/tgmux-ask.js` | The OpenCode (1.x) and OpenCode 2 plugins that forward the native `question` tool to `tgmux hook opencode` / `opencode2` (botmux's `botmux-ask.js` next to them is left alone). Outside a tgmux session the hook prints nothing and OpenCode shows its own picker. OpenCode's own database is read only (Node 22+ `node:sqlite`; on older Node submit confirmation falls back to the screen). |
 
 Without `bypassPermissions`, tgmux passes `--permission-mode <permissionMode>` and lets its own commands (`tgmux send`, `history`, `skill`, `bots`) run without a prompt.
 
