@@ -79,6 +79,8 @@ export interface SendHost {
   finalExtras?(rec: SessionRec): { rows: Button[][]; footer?: string } | undefined;
   /** chat features: a final answer was posted (feedback coverage). */
   onFinal?(rec: SessionRec, messageId: number): void;
+  /** Runtime identity for the final footer (model · effort · dir (branch)). */
+  runtime?(rec: SessionRec): string;
 }
 
 export interface SendRequest {
@@ -456,6 +458,8 @@ export class SendModeController {
     const keepRows = [...o.userRows, ...(extras?.rows ?? [])];
     if (finalTurn) {
       const parts = [`✅ ${rec.agent}`, fmtElapsed(this.now() - t.startedAt)];
+      const rt = this.host.runtime?.(rec);
+      if (rt) parts.push(rt);
       const u = this.host.showUsage() ? footerText(live.turnUsage, live.turnCtx) : '';
       if (u) parts.push(u);
       if (o.source === 'fallback') parts.push(tr('integrations.sendmode.footer.protocolFinal'));

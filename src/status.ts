@@ -59,6 +59,8 @@ export interface StatusModel {
   stallHint?: string;
   /** Background subtasks still running after the main turn ended (botmux 「主回合已結束 · 後台子任務運行中」). */
   background?: number;
+  /** Runtime identity line under the header while running (model · effort · ctx % · dir (branch)). */
+  runtime?: string;
 }
 
 /** Sub-agent tool calls still in flight. */
@@ -154,11 +156,13 @@ export function statusPanel(m: StatusModel, budget: number): string {
   ];
   for (const [tools, think, arg] of tries) {
     const parts = [statusHeader(m, arg)];
+    if (m.runtime && isRunning(m.phase) && arg > 0) parts.push(`<i>${escapeHtml(clip(m.runtime, 120))}</i>`);
     if (isStalled(m) && m.stallHint && arg > 0) parts.push(`<i>${escapeHtml(m.stallHint)}</i>`);
     const tl = toolTimeline(m, tools);
     if (tl) parts.push(tl);
-    // While the reply text streams, it speaks for itself.
-    if (think && m.showTools && isRunning(m.phase) && m.phase !== 'writing') {
+    // While the reply text streams, it speaks for itself; once finished, the last thinking stays
+    // folded above the answer (botmux keeps its CoT message after the reply arrives).
+    if (think && m.showTools && m.phase !== 'writing' && m.phase !== 'interrupted') {
       const th = thinkingBlock(m.thinking, think);
       if (th) parts.push(th);
     }

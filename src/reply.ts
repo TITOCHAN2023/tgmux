@@ -1,7 +1,7 @@
 import { chatBudget, type ChatBudget } from './chat-budget.js';
 import { chunkMarkdown, escapeHtml, mdToHtml } from './render.js';
 import { isRichUnsupported, panelToRich, RICH_BODY_CHUNK, RICH_MAX, richSafeMarkdown, richState } from './rich.js';
-import { isRunning, isStalled, STALL_MS, statusPanel, type Phase, type StatusModel, type ToolEntry } from './status.js';
+import { fmtElapsed, isRunning, isStalled, STALL_MS, statusPanel, type Phase, type StatusModel, type ToolEntry } from './status.js';
 import type { Target } from './store.js';
 import type { Button, Transport } from './transport.js';
 import { log, warn } from './log.js';
@@ -104,6 +104,9 @@ export class ReplyStream {
   private note?: string;
   private endedAt = 0;
   private usageNote = '';
+  private runtimeLive = '';
+  private runtimeFinal = '';
+  private forcedTools?: boolean;
   private background = 0;
   private chain: Promise<void> = Promise.resolve();
   private timer?: NodeJS.Timeout;
@@ -295,6 +298,29 @@ export class ReplyStream {
     await this.enqueue();
   }
 
+  /**
+   * Runtime identity (botmux status / reply card): `live` under the running header (model · effort ·
+   * ctx % · dir (branch)), `final` at the start of the finished footer (context % is in the usage part).
+   */
+  setRuntime(live: string, final = live): void {
+    if (live === this.runtimeLive && final === this.runtimeFinal) return;
+    this.runtimeLive = live;
+    this.runtimeFinal = final;
+    if (this.running) this.schedule();
+    else void this.enqueue();
+  }
+
+  /** `/cot show` / `/cot on|off` while the turn runs: show or hide the tool timeline and thinking now. */
+  setShowTools(on: boolean): void {
+    if (this.forcedTools === on) return;
+    this.forcedTools = on;
+    if (this.running) this.schedule();
+  }
+
+  private get showTools(): boolean {
+    return this.forcedTools ?? this.opts.showTools !== false;
+  }
+
   /** Token / context usage shown in the final footer. May arrive after finish(); then the footer is edited once more. */
   setUsage(text: string): void {
     if (text === this.usageNote) return;
@@ -353,9 +379,10 @@ export class ReplyStream {
       agent: this.opts.agent,
       elapsedMs: (this.endedAt || this.now()) - this.startedAt,
       tools: this.tools,
-      showTools: this.opts.showTools !== false,
+      showTools: this.showTools,
       thinking: this.thinking,
       note: this.note,
+      ...(this.runtimeLive ? { runtime: this.runtimeLive } : {}),
       ...(this.background ? { background: this.background } : {}),
       ...(stall > 0 && this.running && idle >= stall ? { stalledMs: Math.max(idle, STALL_MS), stallHint: this.stallHint() } : {}),
     };
@@ -440,7 +467,7 @@ export class ReplyStream {
 
   private footer(): string {
     if (this.running) return '';
-    const parts = [this.usageNote, this.signature].filter(Boolean);
+    const parts = [this.runtimeFinal, this.usageNote, this.signature].filter(Boolean);
     return parts.length ? `<i>${escapeHtml(parts.join(' · '))}</i>` : '';
   }
 
@@ -538,13 +565,14 @@ export class ReplyStream {
       const bodies = raw ? chunkMarkdown(raw, DRAFT_BODY) : [''];
       const body = richSafeMarkdown(bodies[bodies.length - 1]);
       const panel = panelToRich(statusPanel({ ...m, thinking: '' }, 3000));
+      // The <tg-thinking> block: the CoT read passively from the CLI (tail), kept while the answer
+      // streams in; without any yet, a placeholder with a seconds counter that keeps ticking even when
+      // the side channel is silent (the tick timer re-renders the draft).
       let think = '';
-      if (this.phase === 'thinking' || this.phase === 'tool') {
-        const th = m.showTools ? (this.thinking ?? '').replace(/\s+/g, ' ').trim() : '';
-        const tail = th.length > 400 ? '…' + th.slice(-399) : th;
-        think = `<tg-thinking>${escapeHtml(tail || t('core.reply.thinking'))}</tg-thinking>`;
-      }
-      return [panel, think, body].filter(Boolean).join('\n\n');
+      const th = m.showTools ? (this.thinking ?? '').replace(/\s+/g, ' ').trim() : '';
+      if (th) think = `<tg-thinking>${escapeHtml(th.length > 400 ? '…' + th.slice(-399) : th)}</tg-thinking>`;
+      else if (this.phase === 'thinking' || this.phase === 'tool') think = `<tg-thinking>${escapeHtml(t('core.reply.thinkingFor', { elapsed: fmtElapsed(m.elapsedMs) }))}</tg-thinking>`;
+      return [panel, think && panelToRich(think), body].filter(Boolean).join('\n\n');
     }
     const bodies = raw ? splitBody(raw, DRAFT_BODY) : [''];
     const last = bodies[bodies.length - 1];

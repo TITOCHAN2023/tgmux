@@ -21,7 +21,8 @@
     "scripts/run.sh",
     "web/",
     "docs/pricing.example.json",
-    "install.sh"
+    "install.sh",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "build": "tsc -p .",

@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureHome, paths } from './config.js';
+import { ownList } from './access/opts.js';
 import { t } from './i18n/index.js';
 
 export const PAIR_TTL_MS = 10 * 60_000;
@@ -179,18 +180,19 @@ export function updateConfigFile<T>(mutate: (raw: Record<string, any>) => T): T 
 }
 
 /**
- * Add a user to config.json, keeping every other field as written. With `bot`, a bot that has
- * its own `bots[].allowedUsers` / `bots[].admins` gets the user there (the lists that bot reads),
- * not in the global ones that every other bot inherits.
+ * Add a user to config.json, keeping every other field as written. The user goes into the global
+ * lists, which every bot of the daemon without a list of its own reads (pair once, use every bot).
+ * Only a bot with its own non-empty `bots[].allowedUsers` / `bots[].admins` gets the user there
+ * instead: that bot is deliberately kept separate.
  */
 export function addAllowedUser(userId: number, bot?: string): { admin: boolean } {
   return updateConfigFile((raw) => {
     const entry = bot && Array.isArray(raw.bots) ? raw.bots.find((b: any) => String(b?.name).toLowerCase() === bot.toLowerCase()) : undefined;
-    const usersOwner = entry && Array.isArray(entry.allowedUsers) ? entry : raw;
+    const usersOwner = entry && ownList(entry.allowedUsers) ? entry : raw;
     const users: number[] = (usersOwner.allowedUsers || []).map(Number).filter(Number.isFinite);
     if (!users.includes(userId)) users.push(userId);
     usersOwner.allowedUsers = users;
-    const adminsOwner = entry && Array.isArray(entry.admins) ? entry : raw;
+    const adminsOwner = entry && ownList(entry.admins) ? entry : raw;
     const admins: number[] = (adminsOwner.admins || []).map(Number).filter(Number.isFinite);
     const admin = admins.length === 0 || admins.includes(userId);
     if (admins.length === 0) admins.push(userId);

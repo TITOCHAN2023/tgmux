@@ -11,18 +11,102 @@
  *    and the turn ends on the screen like botmux's codex TUI driver (composer `›`, no
  *    "esc to interrupt"), held while the app-server still reports the turn running.
  *  - Other TUI profiles keep their screen / OSC 7501 turn detection; their transcript / database
- *    bridges and usage readers are dropped.
+ *    bridges are dropped as reply sources.
+ *  - CoT side channel (src/sendmode/cot.ts, botmux parity): Claude's transcript, agy's transcript and
+ *    OpenCode's database are tailed read-only for thinking, tool steps, model and usage, never for
+ *    the reply. Codex's comes over its app-server protocol (botmux CodexAppCotCollector).
  */
 import crypto from 'node:crypto';
 import { TuiRunner, tuiProfile, type TuiProfile, type TuiRunnerOptions } from '../runners/tui.js';
 import { CodexTmuxRunner } from '../runners/codex.js';
 import { tmuxHasSession, TMUX_SOCKET } from '../runners/tmux.js';
 import type { AgentSpec } from '../config.js';
-import type { Runner, RunnerEvents, RunnerOptions } from '../runners/types.js';
+import type { Runner, RunnerEvents, RunnerOptions, TurnEnd } from '../runners/types.js';
+import { CodexAppCotCollector } from '../botmux/codex-app-cot.js';
+import { agyCot, claudeCot, CotFeed, opencodeCot, type CotChannel, type CotContext, type CotEvents } from './cot.js';
+import { warn } from '../log.js';
 
 export interface SendRunnerOptions extends TuiRunnerOptions {
   /** `--plugin-dir` with tgmux's skills (Claude). */
   pluginDir?: string;
+  /** Read the CoT side channel (bot option `cotEnabled`, default true). false = read nothing at all. */
+  cot?: boolean;
+}
+
+export type CotFactory = (ctx: CotContext, ev: CotEvents) => CotChannel | undefined;
+
+/**
+ * A TUI runner with the read-only CoT side channel: the channel is started with the runner, skips
+ * to the end before each prompt, and is drained (usage and model flushed) right before the turn end
+ * is reported. Any failure leaves the runner exactly as without it.
+ */
+export class CotTuiRunner extends TuiRunner {
+  private cot?: CotChannel;
+  private readonly cotEv: RunnerEvents;
+  private readonly startedAtMs = Date.now();
+
+  constructor(
+    private readonly co: SendRunnerOptions,
+    profile: TuiProfile,
+    ev: RunnerEvents,
+    private readonly cotFactory?: CotFactory,
+    private readonly cotSession?: string,
+  ) {
+    const self: { r?: CotTuiRunner } = {};
+    super(co, profile, {
+      ...ev,
+      turnEnd: (info: TurnEnd) => (self.r ? self.r.endTurnWithCot(info) : ev.turnEnd(info)),
+      exit: (code, detail) => {
+        self.r?.stopCot();
+        ev.exit(code, detail);
+      },
+    });
+    self.r = this;
+    this.cotEv = ev;
+  }
+
+  async start(): Promise<void> {
+    await super.start();
+    if (!this.cotFactory || this.co.cot === false) return;
+    try {
+      this.cot = this.cotFactory(
+        { cwd: this.co.cwd, env: this.co.env, sessionId: this.cotSession ?? this.co.resumeId, marker: `tgmux:${this.co.sessionName}`, startedAt: this.startedAtMs },
+        { thinking: (d) => this.cotEv.thinking?.(d), tool: (s, id) => this.cotEv.tool(s, id), toolResult: (id, ok) => this.cotEv.toolResult?.(id, ok) },
+      );
+    } catch (e: any) {
+      warn('cot side channel', e?.message);
+    }
+  }
+
+  async send(text: string): Promise<void> {
+    try {
+      this.cot?.turnStart();
+    } catch {}
+    return super.send(text);
+  }
+
+  private endTurnWithCot(info: TurnEnd): void {
+    try {
+      this.cot?.drain();
+      const u = this.cot?.flushUsage?.();
+      if (u) this.cotEv.usage?.(u);
+    } catch (e: any) {
+      warn('cot side channel', e?.message);
+    }
+    this.cotEv.turnEnd(info);
+  }
+
+  private stopCot(): void {
+    try {
+      this.cot?.stop();
+    } catch {}
+    this.cot = undefined;
+  }
+
+  async stop(): Promise<void> {
+    this.stopCot();
+    await super.stop();
+  }
 }
 
 /** tgmux commands Claude may run without a permission prompt (per-process --allowedTools). */
@@ -111,7 +195,9 @@ export class CodexSendRunner implements Runner {
         textBreak: drop,
         tool: (sum, id) => ev.tool(sum, id),
         toolResult: (id, ok) => ev.toolResult?.(id, ok),
-        thinking: (d) => ev.thinking?.(d),
+        // Thinking comes from botmux's CodexAppCotCollector below (public reasoning summaries and
+        // commentary, paragraph-chunked); raw reasoning deltas stay out, as in botmux.
+        thinking: () => {},
         // Only before the TUI window exists (first turn of a fresh thread): the protocol ends it.
         turnEnd: (info) => ev.turnEnd(info),
         exit: (code, detail) => this.exit(code, detail),
@@ -124,6 +210,23 @@ export class CodexSendRunner implements Runner {
       // --no-alt-screen: the conversation stays in the pane's scrollback (sentinel check, screenshots).
       { tuiFlags: ['--no-alt-screen'] },
     );
+    if (o.cot !== false) {
+      const collector = new CodexAppCotCollector();
+      const feed = new CotFeed({ thinking: (d) => ev.thinking?.(d) });
+      this.proto.observe = (method, params) => {
+        try {
+          if (method === 'turn/started') {
+            collector.reset();
+            feed.reset();
+            return;
+          }
+          // Tool steps already come from the protocol runner (with their ids); only thinking here.
+          feed.push(collector.observe(method, params ?? {}).filter((e) => e.kind === 'thinking'));
+        } catch (e: any) {
+          warn('codex cot', e?.message);
+        }
+      };
+    }
   }
 
   async start(): Promise<void> {
@@ -222,7 +325,7 @@ export class CodexSendRunner implements Runner {
 }
 
 /** Claude in tmux without hooks. Reports the session id it chose (no SessionStart hook to tell us). */
-export class ClaudeSendRunner extends TuiRunner {
+export class ClaudeSendRunner extends CotTuiRunner {
   private readonly newId?: string;
   private readonly events: RunnerEvents;
 
@@ -230,7 +333,7 @@ export class ClaudeSendRunner extends TuiRunner {
     // A fresh session (or a fork) gets an id from tgmux; a plain resume keeps its own.
     const forking = o.extraArgs.includes('--fork-session');
     const newId = !o.resumeId || forking ? crypto.randomUUID() : undefined;
-    super(o, claudeSendProfile(o, newId), ev);
+    super(o, claudeSendProfile(o, newId), ev, (ctx, cev) => claudeCot(ctx, cev), newId ?? o.resumeId);
     this.newId = newId;
     this.events = ev;
   }
@@ -252,9 +355,11 @@ export function sendModeRunner(spec: AgentSpec, opts: SendRunnerOptions, ev: Run
   if (spec.driver === 'claude-tmux') return new ClaudeSendRunner(opts, ev);
   if (spec.driver === 'codex-tmux') return new CodexSendRunner(opts, ev);
   if (spec.driver === 'tui') {
-    const profile = stripObservers(tuiProfile(typeof spec.options?.profile === 'string' ? spec.options.profile : undefined));
+    const name = typeof spec.options?.profile === 'string' ? spec.options.profile : undefined;
+    const profile = stripObservers(tuiProfile(name));
     if (typeof spec.options?.readyPattern === 'string') profile.readyPattern = new RegExp(spec.options.readyPattern, 'm');
-    return new TuiRunner(opts, profile, ev);
+    const cot: CotFactory | undefined = name === 'agy' ? (ctx, cev) => agyCot(ctx, cev) : name === 'opencode' ? (ctx, cev) => opencodeCot(ctx, cev) : undefined;
+    return cot ? new CotTuiRunner(opts, profile, ev, cot) : new TuiRunner(opts, profile, ev);
   }
   return undefined;
 }

@@ -114,6 +114,12 @@ export interface ChatOptions {
   defaultEffort?: string;
   /** Pin the current status card in groups (needs pin rights). */
   pinStreamingCard?: boolean;
+  /**
+   * Thinking (CoT) side channel (botmux `cotEnabled`, default true): thinking text and tool steps read
+   * passively from the CLI's own transcript / protocol for display only. false = hidden and not read
+   * at all (new sessions); a chat's `/cot off` only hides it, `/cot show` shows it once.
+   */
+  cotEnabled?: boolean;
   /** Up to 4 slash-command buttons on the running status card, e.g. [{label:"🗜 壓縮", command:"/compact"}]. */
   cardCommandButtons?: { label: string; command: string }[];
   /** Post a reminder when a turn has been running this many minutes (repeats). 0 = off. */
