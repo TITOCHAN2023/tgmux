@@ -107,11 +107,11 @@ step "Checking requirements"
 os=$(uname -s 2>/dev/null || echo unknown)
 node_hint() {
   say "  tgmux needs Node.js 20 or later. Ways to get it:"
-  say "    nvm (no root):  https://github.com/nvm-sh/nvm, then: nvm install 20"
+  say "    nvm (no root):  install nvm (see https://nodejs.org/en/download), then: nvm install 20"
   case "$os" in
     Darwin) say "    Homebrew:       brew install node" ;;
     Linux)
-      say "    Debian/Ubuntu:  https://github.com/nodesource/distributions (Node 20+)"
+      say "    Debian/Ubuntu:  the NodeSource packages for Node 20+ (see https://nodejs.org/en/download)"
       say "    Fedora:         sudo dnf install nodejs"
       say "    Arch:           sudo pacman -S nodejs npm" ;;
   esac

@@ -11,7 +11,7 @@ Use AI coding CLIs (Claude Code, Codex, Gemini, ...) from Telegram: one chat or 
 - **Automation**: scheduled tasks, message triggers, multi-step workflows, webhooks and a trigger API.
 - **Runs on your machine**: a single daemon, a local web dashboard and terminal, encrypted secrets, per-turn credentials for the agent.
 
-The design follows [botmux](https://github.com/deepcoldy/botmux) (the Lark / Feishu version); the code is a separate rewrite for Telegram.
+The design follows botmux (the Lark / Feishu version); the code is a separate rewrite for Telegram.
 
 ## Quick start
 
