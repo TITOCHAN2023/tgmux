@@ -6,6 +6,7 @@ import { autoRetry } from '@grammyjs/auto-retry';
 import { Bot, GrammyError, InlineKeyboard, InputFile, type Context, type Transformer } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { accessEvents, adminCommand, adminsFor, allowedFor } from './admin.js';
+import { ownList } from './access/opts.js';
 import { audit } from './audit.js';
 import type { Config } from './config.js';
 import { paths } from './config.js';
@@ -387,13 +388,14 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     },
     api: bot.api,
   });
-  const allowed = new Set(hooks.bot?.allowedUsers ?? cfg.allowedUsers);
+  // Read live from the config on every check: a user paired through any bot of this daemon (global
+  // list) is allowed on every bot without a non-empty list of its own; /admin revoke applies at once.
+  // The bot's entry in the live config (pairing / /admin edit it), else the options it was started with.
+  const users = (): number[] => (cfg.bots?.some((b) => String(b.name).toLowerCase() === String(hooks.bot?.name).toLowerCase()) || !ownList(hooks.bot?.allowedUsers) ? allowedFor(cfg, hooks.bot?.name) : hooks.bot!.allowedUsers!);
+  const allowed = { has: (uid: number) => users().includes(uid) };
   const allowedBots = new Set(hooks.bot?.allowedBots ?? []);
-  if (!allowed.size) warn('allowedUsers is empty: every message will be refused. Run `tgmux pair` and DM the bot /pair <code>.');
+  if (!users().length) warn('allowedUsers is empty: every message will be refused. Run `tgmux pair` and DM the bot /pair <code>.');
   const pairLimiter = new PairLimiter();
-  // /admin revoke: take effect at once in every running bot.
-  const onRevoke = (uid: number) => allowed.delete(uid);
-  accessEvents.on('revoke', onRevoke);
 
   const mentionRe = new RegExp(`@${me.username}\\b`, 'gi');
 
@@ -466,6 +468,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     const msg = ctx.message;
     const target = targetOf(ctx, hooks.bot?.name);
     if (!target || !msg.from) return;
+    // An admin menu that waited for this private chat to exist ("chat not found") is set now.
+    if (msg.chat.type === 'private' && !msg.from.is_bot) void menus.seen(msg.from.id).catch(() => {});
     // Bots of this daemon hand off in-process; other bots only if listed (Bot API 10.0 bot-to-bot).
     if (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id))) return;
     const raw = msg.text ?? msg.caption ?? '';
@@ -531,8 +535,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         log(`pairing attempt by user ${msg.from.id}: ${pair.paired ? 'ok' : 'refused'}`);
         audit('pairing.attempt', { userId: msg.from.id, username: msg.from.username, ok: pair.paired });
         if (pair.paired) {
-          allowed.add(msg.from.id);
-          // Mirror config.json live: the bot's own list when it has one (pairing.ts wrote it there).
+          // Mirror config.json live: the global list every bot without its own list reads, or this
+          // bot's own non-empty list (pairing.ts wrote it to the same place).
           const users = allowedFor(cfg, hooks.bot?.name);
           if (!users.includes(msg.from.id)) users.push(msg.from.id);
           // pairing.ts made the first paired user an admin in config.json; mirror it live.
@@ -815,7 +819,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   // i18n: one menu per locale (setMyCommands language_code scopes); admins get theirs in their chat's locale.
   const menuFor = (loc: Locale) => withLocale(loc, baseCommands);
   const botName = hooks.bot?.name;
-  const menus = new CommandMenus(bot, menuFor, () => adminsFor(cfg, botName), () => [...allowed], (uid) => (typeof manager.localeFor === 'function' ? manager.localeFor({ chatId: uid, ...(botName ? { bot: botName } : {}) }) : getDefaultLocale()));
+  const menus = new CommandMenus(bot, menuFor, () => adminsFor(cfg, botName), () => [...users()], (uid) => (typeof manager.localeFor === 'function' ? manager.localeFor({ chatId: uid, ...(botName ? { bot: botName } : {}) }) : getDefaultLocale()));
   await menus.init();
   const offMenu = hooks.watchMenu?.(() => void menus.setBase(menuFor)); // ---- extensions
   const onAdmins = () => void menus.refresh();
@@ -831,7 +835,6 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   return async () => {
     boundTelegramCalls();
-    accessEvents.off('revoke', onRevoke);
     accessEvents.off('admins', onAdmins);
     offMenu?.();
     await bot.stop();
@@ -848,6 +851,8 @@ type MenuCommand = { command: string; description: string };
  */
 export class CommandMenus {
   private shown = new Set<number>();
+  /** Admins whose private chat with this bot did not exist yet when their menu was set. */
+  private pending = new Set<number>();
 
   constructor(
     private bot: Pick<Bot, 'api'>,
@@ -906,16 +911,27 @@ export class CommandMenus {
     await this.refresh();
   }
 
+  /** A user wrote to this bot in private: an admin menu that could not be set before is set now. */
+  async seen(uid: number): Promise<void> {
+    if (!this.pending.delete(uid)) return;
+    await this.refresh();
+  }
+
   async refresh(): Promise<void> {
     const want = new Set(this.admins());
+    for (const uid of [...this.pending]) if (!want.has(uid)) this.pending.delete(uid);
     for (const uid of want) {
-      if (this.shown.has(uid)) continue;
+      if (this.shown.has(uid) || this.pending.has(uid)) continue;
       try {
         await this.bot.api.setMyCommands(this.adminCommands(this.localeOf(uid)), { scope: { type: 'chat', chat_id: uid } });
         this.shown.add(uid);
       } catch (e: any) {
-        // e.g. the admin never opened a private chat with this bot yet: retried on the next refresh.
-        warn(`setMyCommands (admin ${uid})`, e?.message);
+        // The admin never opened a private chat with this bot yet ("chat not found"): normal with
+        // several bots in one daemon. Retried when they first message this bot (seen()), no warning.
+        if (/chat not found|bot can't initiate|bot was blocked|user not found/i.test(String(e?.description ?? e?.message ?? ''))) {
+          this.pending.add(uid);
+          log(`command menu for admin ${uid} waits until they message this bot`);
+        } else warn(`setMyCommands (admin ${uid})`, e?.message);
       }
     }
     for (const uid of [...this.shown]) {

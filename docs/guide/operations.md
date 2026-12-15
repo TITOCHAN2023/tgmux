@@ -16,7 +16,7 @@ What it does, step by step:
 
 1. Checks Node.js 20+, npm and git (prints how to get Node with nvm or your package manager if it is missing; it never installs system packages itself) and warns when tmux is missing.
 2. Clones the repository into `~/.tgmux/app`, or updates it with `git pull` when it is already there.
-3. Runs `npm ci` and builds `dist/`, then drops optional packages (see below).
+3. Runs `npm ci` and builds `dist/`, then drops the optional MTProto package `telegram` unless asked for (see below). `@napi-rs/canvas` (PNG screenshots) stays.
 4. Links `~/.local/bin/tgmux` and tells you if `~/.local/bin` is not on your `PATH`.
 5. Runs `tgmux setup` when there is a terminal to ask questions on (this also works when piped from curl), otherwise prints the next command. If tgmux was already set up, it keeps your settings and restarts a running daemon instead.
 
@@ -27,7 +27,8 @@ Options and variables (pass options after `bash -s --`, e.g. `curl … | bash -s
 | Option / variable | Effect |
 |---|---|
 | `--no-setup` | Install only; run `tgmux setup` yourself later |
-| `--with-optional` | Keep optional packages: `@napi-rs/canvas` (PNG terminal screenshots) and `telegram` (gramjs, for `/g` real groups). Without it, screenshots are sent as text |
+| `--with-mtproto` (alias `--with-optional`) | Also keep `telegram` (gramjs, for `/g` real groups). Kept anyway when it is already installed |
+| `--no-screenshots` | Drop `@napi-rs/canvas`: terminal screenshots are sent as text. By default it is kept and screenshots are PNG; `tgmux doctor` warns when it is missing and prints the one-line fix |
 | `--uninstall` | Remove tgmux (see [Uninstall](#uninstall)) |
 | `TGMUX_HOME` | Data directory (default `~/.tgmux`) |
 | `TGMUX_DIR` | Code directory (default `$TGMUX_HOME/app`) |
@@ -117,7 +118,7 @@ tgmux update --dry-run  # print the steps
 For a git checkout (the installer's `~/.tgmux/app`), `tgmux update`:
 
 1. waits for running turns to finish (up to 60 s, like `tgmux restart`; `--force` skips this),
-2. runs `git pull --ff-only`, `npm ci` and `npm run build`, then prunes optional packages unless they were installed,
+2. runs `git pull --ff-only`, `npm ci` and `npm run build`, then removes `telegram` unless it was installed or `--with-mtproto` is given (`--no-screenshots` also removes `@napi-rs/canvas`),
 3. restarts the daemon if it was running (waiting again for turns that started during the build).
 
 If a step fails, the daemon keeps running the old version. Running the installer again does the same (without the initial wait).

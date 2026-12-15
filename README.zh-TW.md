@@ -100,6 +100,7 @@ API 參考（英文）：[管理後台](docs/dashboard-api.md)、[整合](docs/i
 - 用 Telegram 而不是 Lark／飛書：沒有互動式卡片，所以回覆是 Markdown 訊息加內嵌按鈕；按鈕不會卡住 agent（點擊會變成下一則訊息）。
 - bot 不能建立 Telegram 群組，所以 `/g` 讓你用 Telegram 的聊天選擇器自己建群（或改用 Forum 話題，或透過 MTProto 用你自己的帳號建）。
 - `send` 模式從畫面或協定判斷回合結束，不靠 hook；沒有最終答覆時，tmux agent 會被提醒一次，之後聊天室會收到說明和一張截圖。
+- 答覆永遠不從 CLI 讀取。和 botmux 一樣，思考過程與工具進度會從 CLI 的 transcript／協定被動讀取，只用來顯示（狀態卡、`<tg-thinking>` 草稿）；`/cot off` 可隱藏，`cotEnabled: false` 完全不讀。見 [回覆方式 → 思考過程旁路](docs/zh-TW/guide/reply-modes.md#思考過程旁路cot只用來顯示)。
 - 主／備 daemon 透過 hub 共用租約；會話不會在機器之間搬移。
 
 詳情：[回覆方式 → 與 botmux 的差異](docs/zh-TW/guide/reply-modes.md#與-botmux-的差異)。
@@ -110,4 +111,4 @@ bot 會在你的機器上執行指令，請把它當成遠端 shell：`allowedUs
 
 ## 授權
 
-[MIT](LICENSE)
+[MIT](LICENSE)。部分程式碼移植自 botmux（MIT）：見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -85,8 +85,8 @@ test('handlePairMessage ignores other text and explains usage', () => {
   assert.match(P.handlePairMessage('/pair@my_bot ZZZZZZZZ', 1, lim)!.reply, /沒有有效/);
 });
 
-test('pairing through a bot with its own allowedUsers / admins writes that bot\'s lists, not the global ones', () => {
-  fs.writeFileSync(paths.config, JSON.stringify({ allowedUsers: [1], admins: [1], bots: [{ name: 'main' }, { name: 'Work', allowedUsers: [5], admins: [] }] }));
+test('pairing through a bot with its own non-empty allowedUsers / admins writes that bot\'s lists, not the global ones', () => {
+  fs.writeFileSync(paths.config, JSON.stringify({ allowedUsers: [1], admins: [1], bots: [{ name: 'main' }, { name: 'Work', allowedUsers: [5], admins: [5] }] }));
   const { code } = P.mintPairingCode();
   const r = P.handlePairMessage(`/pair ${code}`, 77, new P.PairLimiter(), Date.now(), 'work');
   assert.equal(r?.paired, true);
@@ -94,9 +94,27 @@ test('pairing through a bot with its own allowedUsers / admins writes that bot\'
   assert.deepEqual(cfg.allowedUsers, [1], 'other bots do not gain the user');
   assert.deepEqual(cfg.admins, [1]);
   assert.deepEqual(cfg.bots[1].allowedUsers, [5, 77]);
-  assert.deepEqual(cfg.bots[1].admins, [77], 'first user of a bot with an empty own admin list');
+  assert.deepEqual(cfg.bots[1].admins, [5]);
   // a bot without its own list still uses the global one
   const c2 = P.mintPairingCode().code;
   assert.equal(P.handlePairMessage(`/pair ${c2}`, 78, new P.PairLimiter(), Date.now(), 'main')?.paired, true);
   assert.deepEqual(readCfg().allowedUsers, [1, 78]);
+});
+
+test('pairing through a bot whose own lists are empty ([]) goes to the global lists: one pairing covers every such bot', async () => {
+  fs.writeFileSync(paths.config, JSON.stringify({ allowedUsers: [], admins: [], bots: [{ name: 'main' }, { name: 'two', allowedUsers: [], admins: [] }, { name: 'own', allowedUsers: [9] }] }));
+  const { code } = P.mintPairingCode();
+  assert.equal(P.handlePairMessage(`/pair ${code}`, 42, new P.PairLimiter(), Date.now(), 'two')?.paired, true);
+  const cfg = readCfg();
+  assert.deepEqual(cfg.allowedUsers, [42]);
+  assert.deepEqual(cfg.admins, [42], 'the first paired user becomes the (global) admin');
+  assert.deepEqual(cfg.bots[1].allowedUsers, [], 'the empty per-bot list is not "its own"');
+  const { allowedFor, adminsFor, hasOwnUsers } = await import('../src/admin.ts');
+  for (const bot of ['main', 'two']) {
+    assert.ok(allowedFor(cfg, bot).includes(42), `allowed on ${bot}`);
+    assert.ok(adminsFor(cfg, bot).includes(42), `admin on ${bot}`);
+  }
+  assert.ok(!allowedFor(cfg, 'own').includes(42), 'a bot with its own non-empty list stays separate');
+  assert.equal(hasOwnUsers(cfg, 'two'), false);
+  assert.equal(hasOwnUsers(cfg, 'own'), true);
 });

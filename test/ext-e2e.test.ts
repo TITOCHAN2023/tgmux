@@ -263,7 +263,7 @@ test('daemon: plugin command + service, plugin skill, model proxy usage, decisio
       return recs.find((r) => r.inputTokens === 21 && r.outputTokens === 4);
     }, 30_000, 'ledger');
     assert.equal(usage.model, 'claude-e2e');
-    await until(() => calls.some((c) => /^(sendMessage|editMessageText)$/.test(c.method) && /ok 1\n\n<i>輸入 21 · 輸出 4<\/i>/.test(c.body.text)), 60_000, 'final 1 with the proxy usage in the footer');
+    await until(() => calls.some((c) => /^(sendMessage|editMessageText)$/.test(c.method) && /ok 1\n\n<i>(?:[^<]* · )?輸入 21 · 輸出 4<\/i>/.test(c.body.text)), 60_000, 'final 1 with the proxy usage in the footer');
 
     // 3. decision: ask from the session → card with buttons in the steward chat → tap → answer in the session
     dm('DECIDE now');

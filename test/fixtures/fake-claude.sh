@@ -16,6 +16,9 @@
 #   silent <text>        prints <text> on screen and never calls tgmux send
 #   handoff <bot> <text> tgmux handoff <bot> <text>, then final "handed"
 #   sh <cmd>             runs <cmd>; its stdout (one line) becomes the final reply
+#   think <text>         writes a transcript (thinking, a Bash tool_use + result, narration text
+#                        "TRANSCRIPT_NARRATION <text>", model + usage) like Claude Code does, stays
+#                        busy ~4 s, then final "<text>" (the CoT side channel test)
 #   perm <text>          a permission dialog (bullet blinking like Claude's) until 1 / 2 is
 #                        pressed; then final "allowed <text>" or "denied <text>"
 #   anything else        final reply "ok: <text>"
@@ -30,6 +33,20 @@ LOG="${FAKE_LOG:-/dev/null}"
 printf 'argv %s\n' "$*" >>"$LOG"
 # One-shot mode (`claude -p …`, e.g. /g auto-titles): print an answer and exit.
 for a in "$@"; do [ "$a" = "-p" ] && { printf 'Fake title\n'; exit 0; }; done
+
+# The session id tgmux chose (--session-id) or resumes (--resume): the transcript file name.
+sid=''
+prev=''
+for a in "$@"; do
+  case "$prev" in --session-id | --resume) sid="$a" ;; esac
+  prev="$a"
+done
+transcript() {
+  local dir
+  dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf '%s' "$PWD" | sed 's/[^A-Za-z0-9]/-/g')"
+  mkdir -p "$dir"
+  printf '%s\n' "$1" >>"$dir/$sid.jsonl"
+}
 
 stty raw -echo 2>/dev/null
 printf '\e[?2004h'
@@ -88,7 +105,7 @@ handle() {
   # The command is the first line that starts with a known verb (workflow / schedule / trigger
   # notes come around it); else the last non-empty line.
   local line
-  line="$(printf '%s\n' "$body" | grep -m1 -E '^(echo|progress|aux|buttons|file|image|dm|mention|slow|silent|handoff|sh|perm)( |$)')"
+  line="$(printf '%s\n' "$body" | grep -m1 -E '^(echo|progress|aux|buttons|file|image|dm|mention|slow|silent|handoff|sh|perm|think)( |$)')"
   [ -z "$line" ] && line="$(printf '%s' "$body" | sed -e '/^[[:space:]]*$/d' | tail -n 1)"
   body="$line"
   printf 'msg %s\n' "$body" >>"$LOG"
@@ -121,6 +138,18 @@ handle() {
       local out
       out="$(bash -c "$rest" 2>&1 | tail -n 1)"
       send --response-kind final --no-mention "$out"; last="$out" ;;
+    think)
+      local u='"usage":{"input_tokens":1200,"cache_read_input_tokens":40000,"output_tokens":300}'
+      transcript '{"type":"user","sessionId":"'"$sid"'","message":{"role":"user","content":"think '"$rest"'"}}'
+      sleep 0.5
+      transcript '{"type":"assistant","sessionId":"'"$sid"'","message":{"id":"m1","role":"assistant","model":"claude-opus-4-5-20251101","content":[{"type":"thinking","thinking":"FAKE_THINKING pondering '"$rest"'"}],'"$u"'}}'
+      sleep 1
+      transcript '{"type":"assistant","sessionId":"'"$sid"'","message":{"id":"m1","role":"assistant","model":"claude-opus-4-5-20251101","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls -la fake_dir"}}],'"$u"'}}'
+      sleep 0.5
+      transcript '{"type":"user","sessionId":"'"$sid"'","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"a b c"}]}}'
+      transcript '{"type":"assistant","sessionId":"'"$sid"'","message":{"id":"m2","role":"assistant","model":"claude-opus-4-5-20251101","content":[{"type":"text","text":"TRANSCRIPT_NARRATION '"$rest"'"}],'"$u"'}}'
+      sleep 2.5
+      send --response-kind final --no-mention "$rest"; last="$rest" ;;
     perm)
       if permission; then send --response-kind final --no-mention "allowed $rest"; last="allowed $rest"; else send --response-kind final --no-mention "denied $rest"; last="denied $rest"; fi ;;
     /*) last="slash $body" ;;
