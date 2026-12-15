@@ -95,3 +95,64 @@ test('driverKind: an adapter agent classifies by its CLI', () => {
   assert.equal(driverKind({ driver: 'acp' }), 'acp');
   assert.equal(driverKind(undefined), undefined);
 });
+
+test('codex adapter: bypass flags, TGMUX_SESSION for shell commands, resume and fork', () => {
+  const a = createCliAdapterSync('codex' as any, 'codex');
+  const args = a.buildArgs({ sessionId: 's1', resume: false, workingDir: '/w', bypassHookTrust: true, hideRateLimitModelNudge: true, shellSubprocessEnv: { TGMUX_SESSION: 'abc', TGMUX_SOCK: '/s.sock' }, model: 'm1' } as any);
+  assert.ok(args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.ok(args.includes('--dangerously-bypass-hook-trust'));
+  assert.ok(args.includes('shell_environment_policy.set.TGMUX_SESSION="abc"'));
+  assert.ok(args.includes('shell_environment_policy.set.TGMUX_SOCK="/s.sock"'));
+  assert.ok(!args.some((x: string) => /BOTMUX/.test(x)));
+  assert.deepEqual(args.slice(-2), ['-C', '/w']);
+  const resumed = a.buildArgs({ sessionId: 's1', resume: true, resumeSessionId: 'tid', workingDir: '/w' } as any);
+  assert.ok(resumed.includes('resume') && resumed.at(-1) === 'tid');
+  const forked = a.buildArgs({ sessionId: 's1', resume: true, resumeSessionId: 'tid', forkSession: true, workingDir: '/w' } as any);
+  assert.ok(forked.includes('fork') && forked.at(-1) === 'tid');
+});
+
+test('structured bridge (codex rollout): session id, CoT, usage, task_complete ends the turn', async () => {
+  const { StructuredBridge } = await import('../src/adapters/glue/structured-bridge.ts');
+  const { codexBridgeSpec } = await import('../src/adapters/cli/codex.ts');
+  const sid = '01a27932-470b-7061-b2d5-45ec468a5fe2';
+  const turn = '01a27932-4828-7bb3-a939-2ecb20457b70';
+  const dir = fs.mkdtempSync(path.join(home, 'rollout-'));
+  const file = path.join(dir, `rollout-2026-12-15T18-14-27-${sid}.jsonl`);
+  const ts = (n: number) => `2026-12-15T10:14:${String(28 + n).padStart(2, '0')}.000Z`;
+  const rec = (n: number, type: string, payload: object) => JSON.stringify({ timestamp: ts(n), ordinal: n, type, payload }) + '\n';
+  fs.writeFileSync(file, rec(0, 'session_meta', { id: sid, cwd: '/w', originator: 'codex-tui', source: 'cli', timestamp: ts(0) }));
+  const seen: string[] = [];
+  const terminals: string[] = [];
+  const b = new StructuredBridge({
+    spec: { ...codexBridgeSpec, locate: { bySessionId: () => undefined, byPid: () => file } },
+    cwd: '/w',
+    baselineExisting: false,
+    sessionId: () => undefined,
+    pid: () => 1,
+    events: { tool: (s: string) => seen.push(`tool ${s}`), thinking: (d: string) => seen.push(`think ${d.trim()}`) },
+    onSessionId: (s: string) => seen.push(`sid ${s}`),
+    onTerminal: (t: { status: string }) => terminals.push(t.status),
+  });
+  b.turnStart();
+  const usage = (input: number, out: number) => ({ input_tokens: input, cached_input_tokens: 100, cache_write_input_tokens: 0, output_tokens: out, reasoning_output_tokens: 0, total_tokens: input + out });
+  fs.appendFileSync(
+    file,
+    rec(1, 'event_msg', { type: 'task_started', turn_id: turn, started_at: 1, model_context_window: 1000 }) +
+      rec(2, 'turn_context', { turn_id: turn, cwd: '/w', model: 'gpt-test', collaboration_mode: { mode: 'default', settings: { model: 'gpt-test', reasoning_effort: 'low' } } }) +
+      rec(3, 'response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }) +
+      rec(4, 'response_item', { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Thinking it over' }] }) +
+      rec(5, 'response_item', { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'ls' }), call_id: 'c1' }) +
+      rec(6, 'response_item', { type: 'function_call_output', call_id: 'c1', output: 'a\nb' }) +
+      rec(7, 'response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] }) +
+      rec(8, 'event_msg', { type: 'token_count', info: { total_token_usage: usage(500, 7), last_token_usage: usage(500, 7), model_context_window: 1000 } }) +
+      rec(9, 'event_msg', { type: 'task_complete', turn_id: turn, last_agent_message: 'done' }),
+  );
+  b.poll();
+  assert.deepEqual(terminals, ['completed']);
+  assert.ok(seen.includes(`sid ${sid}`), seen.join(' | '));
+  assert.ok(seen.some((x) => /^tool /.test(x)), seen.join(' | '));
+  const u = b.turnEnd();
+  assert.equal(u?.model, 'gpt-test');
+  assert.equal(u?.outputTokens, 7);
+  assert.equal(u?.contextWindow, 1000);
+});

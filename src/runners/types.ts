@@ -61,6 +61,8 @@ export interface RunnerEvents {
    * shows "main turn ended · background subtasks running (n)".
    */
   background?(n: number): void;
+  /** A one-off notice for the chat (botmux worker `user_notify`), already localized. */
+  notice?(message: string): void;
 }
 
 export interface PermissionRequest {

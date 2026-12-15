@@ -11,6 +11,11 @@ export const zhTW = {
   // ---- input submission (botmux worker.submit_unconfirmed)
   'adapters.submitFailed': '⚠️ {cli} 無法送出這則訊息：{reason}',
   'adapters.unknownCli': '未知的 CLI 適配器：{cli}',
+  // ---- Codex launch-time reasoning effort gate (botmux codexReasoningEffortDroppedNotice)
+  'adapters.effortDropped.unconfirmed': '這次啟動暫時沒有使用思考強度 {effort}：還無法確認 {model} 支援這個檔位，已用 CLI 預設強度啟動；設定沒有變動。',
+  'adapters.effortDropped.catalog': '這次啟動沒有使用思考強度 {effort}：codex 模型目錄顯示 {model} 不支援這個檔位，已用 CLI 預設強度啟動；設定沒有變動。',
+  'adapters.effortDropped.static': '這次啟動沒有使用思考強度 {effort}：拿不到 {model} 可用的 codex 模型目錄，依內建檔位表這個檔位不受支援，已用 CLI 預設強度啟動；設定沒有變動。',
+  'adapters.effortDropped.defaultModel': '（CLI 預設）',
 };
 
 export const en: Record<keyof typeof zhTW, string> = {
@@ -23,4 +28,8 @@ export const en: Record<keyof typeof zhTW, string> = {
   'adapters.blocked.folderUnknown': 'the current folder',
   'adapters.submitFailed': '⚠️ {cli} could not submit this message: {reason}',
   'adapters.unknownCli': 'unknown CLI adapter: {cli}',
+  'adapters.effortDropped.unconfirmed': 'This launch does not use reasoning effort {effort} for now: support for that level on {model} is not confirmed yet, so the CLI started with its default effort. Your setting is unchanged.',
+  'adapters.effortDropped.catalog': 'This launch does not use reasoning effort {effort}: the codex model catalog says {model} does not support that level, so the CLI started with its default effort. Your setting is unchanged.',
+  'adapters.effortDropped.static': 'This launch does not use reasoning effort {effort}: no codex model catalog was available for {model} and the built-in table does not list that level, so the CLI started with its default effort. Your setting is unchanged.',
+  'adapters.effortDropped.defaultModel': '(CLI default)',
 };

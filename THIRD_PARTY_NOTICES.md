@@ -31,6 +31,7 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/cli/backend-liveness.ts` ← `src/adapters/cli/backend-liveness.ts`
 - `src/adapters/cli/claude-code.ts` ← `src/adapters/cli/claude-code.ts`
 - `src/adapters/cli/claude-model-catalog.ts` ← `src/adapters/cli/claude-model-catalog.ts`
+- `src/adapters/cli/codex.ts` ← `src/adapters/cli/codex.ts`
 - `src/adapters/cli/display-names.ts` ← `src/adapters/cli/display-names.ts`
 - `src/adapters/cli/model-catalog-json.ts` ← `src/adapters/cli/model-catalog-json.ts`
 - `src/adapters/cli/model-choices.ts` ← `src/adapters/cli/model-choices.ts`
@@ -60,40 +61,65 @@ needs from botmux modules that are not ported (Lark, the daemon, vendor-internal
 - `src/adapters/services/claude-native-wake.ts` ← `src/services/claude-native-wake.ts`
 - `src/adapters/services/claude-transcript.ts` → re-exports `src/botmux/claude-transcript.ts`
 - `src/adapters/services/cli-credential-source.ts` ← `src/services/cli-credential-source.ts`
+- `src/adapters/services/codex-composer-state.ts` ← `src/services/codex-composer-state.ts`
+- `src/adapters/services/codex-paths.ts` ← `src/services/codex-paths.ts`
 - `src/adapters/services/codex-reasoning-effort.ts` ← `src/services/codex-reasoning-effort.ts`
+- `src/adapters/services/codex-service-tier-catalog.ts` ← `src/services/codex-service-tier-catalog.ts` (adapted: wrapper launchers not ported)
 - `src/adapters/services/codex-service-tier.ts` ← `src/services/codex-service-tier.ts`
-- `src/adapters/services/codex-transcript.ts` ← `src/services/codex-transcript.ts` (stub)
+- `src/adapters/services/codex-session-meta.ts` ← `src/services/codex-session-meta.ts`
+- `src/adapters/services/codex-terminal-session.ts` ← `src/services/codex-terminal-session.ts`
+- `src/adapters/services/codex-transcript-input.ts` ← `src/services/codex-transcript-input.ts`
+- `src/adapters/services/codex-transcript.ts` ← `src/services/codex-transcript.ts`
 - `src/adapters/services/cursor-transcript.ts` ← `src/services/cursor-transcript.ts` (stub)
-- `src/adapters/services/native-goal-state.ts` ← `src/services/native-goal-state.ts` (stub)
+- `src/adapters/services/native-goal-state.ts` ← `src/services/native-goal-state.ts`
+- `src/adapters/services/native-reasoning-observation.ts` ← `src/services/native-reasoning-observation.ts`
+- `src/adapters/services/native-session-index.ts` ← `src/services/native-session-index.ts`
 - `src/adapters/services/prompt-cache-policy.ts` ← `src/services/prompt-cache-policy.ts` (stub)
 - `src/adapters/services/qoder-model-catalog.ts` ← `src/services/qoder-model-catalog.ts`
 - `src/adapters/services/resumable-session-discovery.ts` ← `src/services/resumable-session-discovery.ts` (stub)
+- `src/adapters/services/sqlite-compat.ts` ← `src/services/sqlite-compat.ts`
 - `src/adapters/services/statusline-command.ts` ← `src/services/statusline-command.ts`
 - `src/adapters/services/statusline-snapshot.ts` ← `src/services/statusline-snapshot.ts`
+- `src/adapters/services/terminal-effort-choice.ts` ← `src/services/terminal-effort-choice.ts`
 - `src/adapters/services/trigger-user-auth.ts` ← `src/services/trigger-user-auth.ts` (stub)
 - `src/adapters/skills/claude-wake-mod.ts` ← `src/skills/claude-wake-mod.ts` (stub)
 - `src/adapters/skills/injection-mode.ts` ← `src/skills/injection-mode.ts` (stub)
 - `src/adapters/skills/lead-only-guard.ts` ← `src/skills/lead-only-guard.ts` (stub)
 - `src/adapters/skills/workflow-node-plugin-dir.ts` ← `src/skills/workflow-node-plugin-dir.ts` (stub)
+- `src/adapters/skills/zero-injection.ts` ← `src/skills/zero-injection.ts`
 - `src/adapters/types.ts` ← `src/types.ts` (stub)
+- `src/adapters/utils/antigravity-blocking-page.ts` ← `src/utils/antigravity-blocking-page.ts`
 - `src/adapters/utils/atomic-write.ts` ← `src/utils/atomic-write.ts`
 - `src/adapters/utils/busy-probe.ts` ← `src/utils/busy-probe.ts`
 - `src/adapters/utils/claude-prompt-suggestion.ts` ← `src/utils/claude-prompt-suggestion.ts`
 - `src/adapters/utils/claude-switch-confirm.ts` ← `src/utils/claude-switch-confirm.ts`
+- `src/adapters/utils/codex-choice-modal.ts` ← `src/utils/codex-choice-modal.ts`
+- `src/adapters/utils/codex-composer-border.ts` ← `src/utils/codex-composer-border.ts`
+- `src/adapters/utils/codex-effort-menu.ts` ← `src/utils/codex-effort-menu.ts`
+- `src/adapters/utils/codex-model-migration-dialog.ts` ← `src/utils/codex-model-migration-dialog.ts`
+- `src/adapters/utils/codex-update-dialog.ts` ← `src/utils/codex-update-dialog.ts`
+- `src/adapters/utils/composer-text-key.ts` ← `src/utils/composer-text-key.ts`
 - `src/adapters/utils/crash-log.ts` ← `src/utils/crash-log.ts`
 - `src/adapters/utils/executable.ts` ← `src/utils/executable.ts`
 - `src/adapters/utils/file-lock.ts` ← `src/utils/file-lock.ts` (stub)
 - `src/adapters/utils/idle-detector.ts` ← `src/utils/idle-detector.ts`
+- `src/adapters/utils/kimi-cache-expiry-menu.ts` ← `src/utils/kimi-cache-expiry-menu.ts`
 - `src/adapters/utils/logger.ts` ← `src/utils/logger.ts` (stub)
 - `src/adapters/utils/process-alive.ts` ← `src/utils/process-alive.ts`
+- `src/adapters/utils/process-open-files.ts` ← `src/utils/process-open-files.ts`
 - `src/adapters/utils/program-status-parser.ts` ← `src/utils/program-status-parser.ts`
 - `src/adapters/utils/prompt-display-strip.ts` ← `src/utils/prompt-display-strip.ts`
-- `src/adapters/utils/stuck-detector.ts` ← `src/utils/stuck-detector.ts` (stub)
+- `src/adapters/utils/session-rename-text.ts` ← `src/utils/session-rename-text.ts`
+- `src/adapters/utils/stuck-detector.ts` ← `src/utils/stuck-detector.ts`
 - `src/adapters/utils/terminal-cells.ts` ← `src/utils/terminal-cells.ts`
 - `src/adapters/utils/timing.ts` ← `src/utils/timing.ts`
 - `src/adapters/utils/working-dir.ts` ← `src/utils/working-dir.ts`
 - `src/adapters/workflows/v3/contract.ts` ← `src/workflows/v3/contract.ts` (stub)
 - `test/adapters-cli-startup-blocker.test.ts` ← `test/cli-startup-blocker.test.ts`
+- `test/adapters-codex-composer-state.test.ts` ← `test/codex-composer-state.test.ts`
+- `test/adapters-codex-history-lookup.test.ts` ← `test/codex-history-lookup.test.ts`
+- `test/adapters-codex-reasoning-effort.test.ts` ← `test/codex-reasoning-effort.test.ts`
+- `test/adapters-codex-service-tier.test.ts` ← `test/codex-service-tier.test.ts`
 - `test/adapters-program-status-parser.test.ts` ← `test/program-status-parser.test.ts`
 - `test/fixtures/startup-blockers/` ← `test/fixtures/startup-blockers/` (a folder name replaced)
 

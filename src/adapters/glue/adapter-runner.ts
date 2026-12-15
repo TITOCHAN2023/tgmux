@@ -33,6 +33,10 @@ import { IdleDetector, stripAnsiScreenText } from '../utils/idle-detector.js';
 import { ProgramStatusFramingStream } from '../utils/program-status-parser.js';
 import { busyProbeRegion } from '../utils/busy-probe.js';
 import { detectCliStartupBlocker, startupBlockerKey } from '../core/cli-startup-blocker.js';
+import { StructuredBridge } from './structured-bridge.js';
+import { findCliLeafPid } from './cli-pid.js';
+import { codexReasoningEffortDroppedNotice, isCodexReasoningEffort, resolveCodexLaunchReasoningEffort } from '../services/codex-reasoning-effort.js';
+import { loadCodexServiceTierCatalog } from '../services/codex-service-tier-catalog.js';
 import { sanitizePerBotEnv } from '../core/per-bot-env.js';
 import { hasInstalledSessionReadyHook, installHook } from '../hook-installer.js';
 import { hookCommandFor } from '../hook-command.js';
@@ -70,6 +74,7 @@ const READY_SIGNAL_TIMEOUT_MS = Number(process.env.TGMUX_TEST_READY_SIGNAL_TIMEO
 /** botmux worker IDLE_PROBE_INTERVAL_MS (busy-marker re-probe). */
 const IDLE_PROBE_INTERVAL_MS = 1000;
 const STARTUP_POLL_MS = 300;
+const TRANSCRIPT_TERMINAL_GRACE_MS = 30_000;
 /** botmux worker SUBMIT_DEFERRED_RECHECK_MS. */
 const SUBMIT_DEFERRED_RECHECK_MS = Number(process.env.TGMUX_TEST_SUBMIT_DEFERRED_RECHECK_MS) || 20_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -77,6 +82,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** tgmux-side screen knowledge per CLI: dialogs to forward as `prompt`, background-work footer. */
 const SCREEN_HINTS: Partial<Record<string, { dialog?: RegExp; background?: RegExp; allowedTools?: string[] }>> = {
   'claude-code': { dialog: CLAUDE_PROMPT, background: CLAUDE_BACKGROUND, allowedTools: CLAUDE_ALLOWED },
+  // Codex approval overlays (without --dangerously-bypass-approvals-and-sandbox).
+  codex: { dialog: /Would you like to (?:run|make|apply)|Allow command\?|Press enter to confirm or esc to cancel/ },
 };
 const DEFAULT_DIALOG = /\b(Do you want|Allow|Approve|Proceed)\b.*\?|\(y\/n\)|\[Y\/n\]/i;
 
@@ -105,6 +112,9 @@ export class AdapterRunner implements Runner {
   private timers: NodeJS.Timeout[] = [];
   private busyProbe?: NodeJS.Timeout;
   private cot?: CotChannel;
+  private bridge?: StructuredBridge;
+  private idleSince = 0;
+  private cliPidResolved = false;
   private readonly cliName: string;
 
   constructor(private o: AdapterRunnerOptions, private ev: RunnerEvents) {
@@ -124,7 +134,8 @@ export class AdapterRunner implements Runner {
   async start(): Promise<void> {
     this.backend.onData((d) => this.onData(d));
     this.backend.onExit(() => this.onDead());
-    if (tmuxHasSession(this.o.sessionName)) {
+    const reattached = tmuxHasSession(this.o.sessionName);
+    if (reattached) {
       log(`adapter: reattach ${this.o.sessionName} (${this.adapter.id})`);
       this.cliSessionId = this.o.resumeId;
       this.pinTranscript();
@@ -135,7 +146,33 @@ export class AdapterRunner implements Runner {
       await this.spawn();
     }
     this.startCot();
+    this.startBridge(reattached);
     this.every(1000, () => this.watchScreen());
+  }
+
+  /** botmux structured bridge (adapter `bridgeSpec`): CoT, native session id, transcript turn terminal, usage. */
+  private startBridge(reattached: boolean): void {
+    const spec = this.adapter.bridgeSpec;
+    if (!spec || this.adapter.id === 'claude-code') return;
+    this.bridge = new StructuredBridge({
+      spec,
+      cwd: this.o.cwd,
+      baselineExisting: reattached || !!this.o.resumeId || !!this.o.forkFrom,
+      sessionId: () => this.cliSessionId,
+      pid: () => this.cliPid(),
+      events: this.o.cot === false ? {} : { thinking: (d) => this.ev.thinking?.(d), tool: (s, id) => this.ev.tool(s, id), toolResult: (id, ok) => this.ev.toolResult?.(id, ok) },
+      onSessionId: (sid) => {
+        if (sid === this.cliSessionId) return;
+        this.cliSessionId = sid;
+        this.ev.init(sid);
+      },
+      onTerminal: (term) => {
+        if (this.turn !== 'open') return;
+        if (term.status === 'failed') this.finishTurn({ ok: false, error: term.error || 'failed' });
+        else this.finishTurn({ ok: true });
+      },
+    });
+    this.bridge.start();
   }
 
   private async spawn(): Promise<void> {
@@ -146,32 +183,50 @@ export class AdapterRunner implements Runner {
     }
     this.expectReadyHook = !!a.injectsReadyHook && !!a.hookInstall && hasInstalledSessionReadyHook(a.hookInstall);
     const extra = [...this.o.extraArgs];
-    const forkSession = extra.includes('--fork-session');
+    // Claude forks with --resume <parent> --fork-session; other CLIs get the parent as forkFrom.
+    const forkSession = extra.includes('--fork-session') || (!this.o.resumeId && !!this.o.forkFrom);
     const passArgs = extra.filter((x) => x !== '--fork-session');
-    const resume = !!this.o.resumeId;
-    const sessionId = resume ? this.o.resumeId! : crypto.randomUUID();
+    const resumeFrom = this.o.resumeId ?? this.o.forkFrom;
+    const resume = !!resumeFrom;
+    const sessionId = resume ? resumeFrom! : crypto.randomUUID();
     const disableCliBypass = this.o.permissionMode !== 'bypassPermissions';
     const agentEnv = sanitizePerBotEnv(this.o.agentEnv ?? {});
     const settingsFilePath = path.join(paths.run, `${this.o.sessionName}.claude-settings.json`);
+    const model = typeof this.o.agentOptions?.model === 'string' ? this.o.agentOptions.model : undefined;
+    const effort = await this.launchEffort(model);
     const args = withTgmuxSystemPrompt(this.o.systemPrompt, () =>
       a.buildArgs({
         sessionId,
         resume,
-        resumeSessionId: resume ? this.o.resumeId : undefined,
+        resumeSessionId: resume ? resumeFrom : undefined,
         forkSession,
         workingDir: this.o.cwd,
         disableCliBypass,
         skillPluginDir: this.o.pluginDir,
         settingsEnv: Object.keys(agentEnv).length ? agentEnv : undefined,
         settingsFilePath,
+        model,
+        reasoningEffort: effort,
+        // botmux defaults: Codex hook-trust bypass ON (with the approval bypass), low-quota model nudge hidden.
+        bypassHookTrust: true,
+        hideRateLimitModelNudge: true,
+        // Codex does not hand its env to shell commands by default: `tgmux send` needs the session.
+        shellSubprocessEnv: { TGMUX_SESSION: this.o.env.TGMUX_SESSION, TGMUX_SOCK: this.o.env.TGMUX_SOCK, TGMUX_HOME: this.o.env.TGMUX_HOME },
+        onResumeTarget: (sid: string) => {
+          this.backend.expectedCodexSessionId = sid;
+        },
       } as Parameters<CliAdapter['buildArgs']>[0]),
     );
     // tgmux: without bypass, keep tgmux's configured permission mode and let its own commands through.
     if (disableCliBypass && this.hints.allowedTools) args.push('--permission-mode', this.o.permissionMode, '--allowedTools', ...this.hints.allowedTools);
     args.push(...passArgs);
-    if (!resume || forkSession) {
+    if (a.id === 'claude-code') {
+      // Claude takes the id tgmux picks (--session-id); a fork gets its id from SessionStart.
       if (!forkSession) this.cliSessionId = sessionId;
-    } else this.cliSessionId = sessionId;
+    } else {
+      // Other CLIs mint their own id: only a plain resume knows it up front; the bridge learns the rest.
+      this.cliSessionId = resume && !forkSession ? sessionId : undefined;
+    }
     this.pinTranscript(sessionId);
     this.needsPreamble = !a.injectsSessionContext && !resume;
     const inject: Record<string, string> = { ...agentEnv, ...(a.spawnEnv ?? {}) };
@@ -188,6 +243,28 @@ export class AdapterRunner implements Runner {
     log(`adapter: started ${this.o.sessionName}: ${a.id} ${resume ? `--resume ${sessionId}` : sessionId}`);
     if (this.cliSessionId) this.ev.init(this.cliSessionId);
     void this.waitStartup();
+  }
+
+  /**
+   * botmux worker resolveCodexLaunchReasoningEffort: a reasoning level the model does not support is
+   * dropped for this launch (the saved setting stays) and the chat is told why.
+   */
+  private async launchEffort(model: string | undefined): Promise<string | undefined> {
+    const raw = this.o.agentOptions?.reasoningEffort;
+    if (typeof raw !== 'string' || !raw) return undefined;
+    if (!isCodexReasoningEffort(raw)) return raw;
+    const env = { ...process.env, ...this.o.env, ...(this.adapter.spawnEnv ?? {}) };
+    const decision = await resolveCodexLaunchReasoningEffort({
+      cliId: this.adapter.id,
+      model,
+      effort: raw,
+      loadCatalog: this.adapter.id === 'codex' ? () => loadCodexServiceTierCatalog({ cliBin: this.adapter.resolvedBin, env }) : null,
+    });
+    if (decision.dropped) {
+      log(`adapter: ${this.o.sessionName} reasoning effort ${decision.dropped.effort} not supported by model=${model?.trim() || '(CLI default)'}; launching without it`);
+      this.ev.notice?.(codexReasoningEffortDroppedNotice(model, decision.dropped));
+    }
+    return decision.effort;
   }
 
   /** botmux: the Claude bridge watches `<data>/projects/<cwd>/<sid>.jsonl` (worker.ts claudeJsonlPath). */
@@ -295,8 +372,10 @@ export class AdapterRunner implements Runner {
     }
     try {
       this.cot?.turnStart();
+      this.bridge?.turnStart();
     } catch {}
     this.openTurn();
+    this.cliPid();
     const res = await this.adapter.writeInput(this.backend, text);
     if (!res) return;
     if (res.cliSessionId && res.cliSessionId !== this.cliSessionId) {
@@ -330,6 +409,7 @@ export class AdapterRunner implements Runner {
 
   private openTurn(): void {
     this.turn = 'open';
+    this.idleSince = 0;
     this.submittedAt = Date.now();
     this.prompted = false;
     this.detector.reset({ inputCycle: true });
@@ -345,12 +425,43 @@ export class AdapterRunner implements Runner {
   /** botmux deferPromptReadyWhileBusy: a busy marker on the viewport holds the idle edge. */
   private onIdle(): void {
     if (this.turn !== 'open' || this.dead) return;
+    if (this.awaitTranscriptTerminal()) return;
     if (this.viewportBusy()) {
       this.detector.reset();
       this.scheduleBusyProbe();
       return;
     }
     this.finishTurn({ ok: true });
+  }
+
+  /**
+   * botmux reliableTurnTerminal + programStatusYieldsToTranscriptTerminal: once the transcript is
+   * found, its terminal record ends the turn, not the idle screen. The bridge is read once more first;
+   * after TRANSCRIPT_TERMINAL_GRACE_MS of idle without a terminal record, the idle screen wins.
+   */
+  private awaitTranscriptTerminal(): boolean {
+    if (!this.bridge || !this.adapter.reliableTurnTerminal) return false;
+    this.bridge.poll();
+    if (this.turn !== 'open') return true;
+    if (!this.bridge.located) return false;
+    if (!this.idleSince) this.idleSince = Date.now();
+    if (Date.now() - this.idleSince > TRANSCRIPT_TERMINAL_GRACE_MS) return false;
+    clearTimeout(this.busyProbe);
+    this.busyProbe = setTimeout(() => this.onIdle(), IDLE_PROBE_INTERVAL_MS);
+    return true;
+  }
+
+  /** The real CLI process under the pane (botmux findLaunchedCliPid); the pane pid until found. */
+  private cliPid(): number | undefined {
+    if (!this.cliPidResolved) {
+      const pane = this.backend.getChildPid();
+      const leaf = pane ? findCliLeafPid(pane, this.adapter.resolvedBin) : undefined;
+      if (leaf) {
+        this.backend.cliPid = leaf;
+        this.cliPidResolved = true;
+      } else if (pane) this.backend.cliPid = pane;
+    }
+    return this.backend.cliPid;
   }
 
   private viewportBusy(): boolean {
@@ -365,6 +476,7 @@ export class AdapterRunner implements Runner {
     this.busyProbe = setTimeout(() => {
       if (this.turn !== 'open' || this.dead) return;
       if (this.viewportBusy()) return this.scheduleBusyProbe();
+      if (this.awaitTranscriptTerminal()) return;
       if (Date.now() - this.lastDataAt > 1500) this.finishTurn({ ok: true });
       else this.scheduleBusyProbe();
     }, IDLE_PROBE_INTERVAL_MS);
@@ -379,6 +491,8 @@ export class AdapterRunner implements Runner {
     try {
       this.cot?.drain();
       usage = this.cot?.flushUsage?.();
+      const bu = this.bridge?.turnEnd();
+      if (bu) usage = { ...(usage ?? {}), ...bu };
     } catch (e: any) {
       warn('cot side channel', e?.message);
     }
@@ -508,6 +622,7 @@ export class AdapterRunner implements Runner {
       this.cot?.stop();
     } catch {}
     this.cot = undefined;
+    this.bridge?.stop();
     this.detector.dispose();
   }
 
