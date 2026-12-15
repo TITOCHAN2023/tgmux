@@ -143,7 +143,7 @@ export const zhTW = {
   'cli.setup.daemonRunning': 'daemon 正在執行，執行 tgmux restart 讓新設定生效。',
   'cli.setup.askStart': '現在在背景啟動 tgmux 嗎？',
   'cli.setup.afterStart': '隨時可以用 tgmux doctor 檢查環境。',
-  'cli.setup.laterStart': '之後用 tgmux start -d 啟動，tgmux service install 安裝保活，tgmux doctor 檢查環境。',
+  'cli.setup.laterStart': '之後用 tgmux start -d 啟動，tgmux doctor 檢查環境。',
   // ---- src/update.ts
   'cli.update.checkNoGit': '這份 tgmux 不是 git checkout（例如 npm install -g 安裝的），沒辦法檢查；直接執行 tgmux update 重新安裝最新版。',
   'cli.update.behind': '落後上游 {n} 個 commit；執行 tgmux update 更新',
@@ -422,7 +422,7 @@ The code is valid for {minutes} min (until {until}) and works once. The first pe
   'cli.setup.daemonRunning': 'The daemon is running; run tgmux restart to apply the new settings.',
   'cli.setup.askStart': 'Start tgmux in the background now?',
   'cli.setup.afterStart': 'Check the environment any time with tgmux doctor.',
-  'cli.setup.laterStart': 'Later: start with tgmux start -d, keep it running with tgmux service install, check the environment with tgmux doctor.',
+  'cli.setup.laterStart': 'Later: start it with tgmux start -d and check the environment with tgmux doctor.',
   // ---- src/update.ts
   'cli.update.checkNoGit': 'This copy of tgmux is not a git checkout (e.g. installed with npm install -g), so it cannot be checked; run tgmux update to reinstall the latest version.',
   'cli.update.behind': '{n, plural, one {# commit} other {# commits}} behind upstream; run tgmux update',

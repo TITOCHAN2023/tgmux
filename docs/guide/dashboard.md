@@ -1,0 +1,50 @@
+# Dashboard and web terminal
+
+[← README](../../README.md)
+
+When the daemon starts, it opens a web dashboard on `127.0.0.1:7895` where you can see the session list (name, agent, chat / topic, directory, status, attach command), interrupt turns, close sessions, view token usage by date / agent / chat / session / model, and also view the config (sensitive fields masked), whether each agent's executable can be found, and the daemon's recent logs.
+
+The "Closed" tab lists recently closed sessions (name or last message, agent, chat / topic, close time); pressing "Resume" returns to its original chat or topic and continues the same CLI session (same as the ▶ button of `/sessions` in the chat; if there is a session in progress there, it is closed first and the chat is notified).
+
+```bash
+tgmux dashboard          # prints http://127.0.0.1:7895/?token=…, open it in a browser
+```
+
+- After you open the token link for the first time, the browser remembers the login (an HttpOnly, SameSite=Strict cookie, 30 days), and the token is stripped from the address bar.
+- It only listens locally. To open it from another computer, use SSH forwarding: `ssh -L 7895:127.0.0.1:7895 <host>`; or put it behind a TLS reverse proxy and set `dashboard.publicUrl`.
+- The link is equivalent to the admin password, so don't paste it into a group. If it leaks, run `tgmux dashboard rotate`.
+
+## Mini App and roles
+
+With an https `dashboard.publicUrl`, Telegram users can log in through a Mini App: `/dash` in a private chat answers with a button that opens the dashboard.
+
+| Role | How | Can |
+|---|---|---|
+| owner | Token link from `tgmux dashboard` | Everything, including host terminals and adding bots |
+| admin | Mini App login by a user in `admins` | All management |
+| viewer | Mini App login by an allowed user, only with `dashboard.miniApp.viewers: true` | Read-only pages |
+
+```json
+"dashboard": {
+  "publicUrl": "https://dash.example.com",
+  "miniApp": { "enabled": true, "viewers": false, "maxAgeSeconds": 3600, "menuButton": true }
+}
+```
+
+Removing someone from `admins` or `allowedUsers` takes effect on their next request. `tgmux dashboard rotate` logs everyone out. API and security details: [docs/dashboard-api.md](../dashboard-api.md).
+
+## Pages
+
+Overview, workbench, sessions, closed sessions, terminal, monitor room, history, usage and insights, schedules, workflows, groups and group creation, roles, agents, bot settings, connectors (webhooks / trigger API), hooks, skills and customization (prompt and skill overrides), plugins, model proxy, decisions, hub, feedback, monitoring and logs, settings. Each feature page explains itself; the topic pages of this guide cover what they do.
+
+## Web terminal
+
+Tmux agents (`claude`, `codex`, `agy`, `opencode`, etc., whose driver is `claude-tmux`, `codex-tmux`, or `tui`) all have a web terminal.
+
+| | Read-only | Writable |
+|---|---|---|
+| How to open | "Read-only terminal" in the dashboard's session list | "Writable terminal" in the dashboard, or send `/term` in the chat |
+| Credential | Dashboard login cookie | A per-session link credential, expiring after 60 minutes by default |
+| What you can do | View the live screen | Type, press keys (Esc, Tab, arrow keys, Ctrl+C…), paste multi-line text |
+
+The writable link's credential sits after the `#` in the URL, so the browser doesn't send it to the server, and it is also removed from the address bar after the page loads. Anyone who gets a writable link can operate that session, so don't forward it. The screen is captured with `tmux capture-pane` and sent over WebSocket; the front end is plain HTML and loads nothing from an external CDN. Opening several terminal windows for the same session shares a single capture loop (every 400 ms, stopped when nobody is watching); the first send is the full screen, after that only changed rows are sent (when scrolling, "shift up N rows + new rows"), a full screen is resent every 15 seconds, and the front end automatically requests a full screen when it gets out of sync.

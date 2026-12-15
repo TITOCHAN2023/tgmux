@@ -3,9 +3,9 @@
  *
  * Telegram bots cannot create groups (Bot API 10.5 has no such method), so there are three backends
  * behind one UX:
- *  - topic (default): a forum topic, in a "workspace" forum supergroup or the current forum /
- *    private chat with topics. Bot API only.
- *  - request_chat: a real group the user creates (or picks) in Telegram's own chat picker, opened by
+ *  - topic (opt-in: `--topic`): a forum topic, in a "workspace" forum supergroup or the current
+ *    forum / private chat with topics. Bot API only.
+ *  - request_chat (default): a real group the user creates (or picks) in Telegram's own chat picker, opened by
  *    a KeyboardButtonRequestChat reply button; the bot joins it as an admin. Bot API only, no login.
  *  - mtproto (opt-in): a real megagroup created by the user's own Telegram account (gramjs /
  *    teleproto), with this daemon's bots added as admins.
@@ -39,7 +39,7 @@ export type PrivateReplyMode = 'chat' | 'topic' | 'group';
 
 /** Global /g settings (config `group`). */
 export interface GroupConfig {
-  /** topic (default) | request_chat | mtproto | auto (mtproto when `tgmux group login` was done, else topic). */
+  /** request_chat (default) | topic | mtproto | auto (mtproto when `tgmux group login` was done, else request_chat). */
   backend?: GroupBackendKind | 'auto';
   /** Forum supergroup where /g creates topics when it is not used inside a forum. The bot must be an admin with "manage topics". */
   workspaceChatId?: number;
