@@ -11,7 +11,7 @@
 - **自動化**：定時任務、訊息觸發、多步驟 workflow、webhook 和 Trigger API。
 - **跑在你自己的機器上**：單一 daemon、本機管理後台和網頁終端、加密的機敏資料、每回合輪換給 agent 的憑證。
 
-設計參考了 botmux（Lark／飛書版），程式碼是為 Telegram 重新寫的。
+設計參考了 [botmux](https://github.com/deepcoldy/botmux)（Lark／飛書版），程式碼是為 Telegram 重新寫的。
 
 ## 快速上手
 
