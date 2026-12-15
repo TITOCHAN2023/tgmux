@@ -20,7 +20,7 @@
 
 import { stripAnsiScreenText } from '../utils/idle-detector.js';
 
-export type CliStartupBlockerKind = 'folder_trust' | 'login' | 'update' | 'terms' | 'api_key' | 'permission_mode';
+export type CliStartupBlockerKind = 'folder_trust' | 'login' | 'update' | 'terms' | 'api_key' | 'permission_mode' | 'first_run';
 
 export interface CliStartupBlocker {
   kind: CliStartupBlockerKind;
@@ -28,6 +28,8 @@ export interface CliStartupBlocker {
   rule: string;
   /** Folder the trust question is about, when the dialog shows one. */
   folder?: string;
+  /** tgmux: the dialog's own text, for blockers whose notice quotes the screen. */
+  excerpt?: string;
 }
 
 interface StartupBlockerRule {
@@ -37,6 +39,8 @@ interface StartupBlockerRule {
   all: readonly RegExp[];
   /** Pattern whose line is followed by the folder path, when shown. */
   folderAfter?: RegExp;
+  /** tgmux: quote the screen from the line matching this pattern on. */
+  excerptFrom?: RegExp;
 }
 
 /** One of the dialog's OWN lines (an option or status line): the text must
@@ -191,6 +195,34 @@ const RULES: readonly StartupBlockerRule[] = [
   {
     // Claude Code bypass-permissions acceptance (2.1.310 binary strings); the
     // adapter pre-answers it, this reports a build where that stopped working.
+    // tgmux: Antigravity CLI first-run onboarding (captured on agy 1.5.30 with a
+    // fresh HOME). Page 1 picks a colour scheme next to a sample-session panel:
+    //   Welcome to Antigravity CLI!
+    //   Choose your color scheme:        ╭──────╮
+    //     > terminal                     │ ...  │
+    //   [Next]
+    //   ↑/↓ Navigate · enter Confirm
+    // Page 2:
+    //   Terms of Service & Data Use
+    //   AI coding agents are known to have certain security risks, ...
+    //   > [x] Yes, I agree to help improve Antigravity CLI by allowing ...
+    //   [Previous]      [Done]
+    // Never answered (botmux reports blockers): it is a one-time consent the
+    // user gives by running agy once in a terminal.
+    rule: 'antigravity-onboarding-color-scheme',
+    kind: 'first_run',
+    all: [/Welcome to Antigravity CLI!/, /Choose your color scheme:/],
+    excerptFrom: /Welcome to Antigravity CLI!/,
+  },
+  {
+    rule: 'antigravity-onboarding-terms',
+    kind: 'first_run',
+    all: [/Terms of Service & Data Use/, /Antigravity CLI Terms of Service/, /\[Done\]/],
+    excerptFrom: /Terms of Service & Data Use/,
+  },
+  {
+    // Claude Code bypass-permissions acceptance (2.1.310 binary strings); the
+    // adapter pre-answers it, this reports a build where that stopped working.
     rule: 'claude-bypass-permissions-accept',
     kind: 'terms',
     all: [/Bypass Permissions mode/, dialogLine('Yes, I accept')],
@@ -198,6 +230,18 @@ const RULES: readonly StartupBlockerRule[] = [
 ];
 
 const PATH_LINE = /^\s*((?:~|\/|[A-Za-z]:[\\/])[^\s].*?)\s*$/;
+
+/** tgmux: the dialog text from `anchor` on, without side panels, blank lines or
+ *  the footer status line; at most 14 lines. */
+function excerptFrom(screen: string, anchor: RegExp): string | undefined {
+  const lines = screen.split(/\r?\n/);
+  const at = lines.findIndex(line => anchor.test(line));
+  if (at < 0) return undefined;
+  const out = lines.slice(at)
+    .map(line => line.replace(/\s*[╭│╰].*$/, '').trimEnd())
+    .filter(line => line.trim() && !/^[\s─-]+$/.test(line));
+  return out.slice(0, 14).join('\n') || undefined;
+}
 
 function folderAfter(screen: string, anchor: RegExp): string | undefined {
   const lines = screen.split(/\r?\n/);
@@ -220,7 +264,8 @@ export function detectCliStartupBlocker(rawScreen: string): CliStartupBlocker | 
   for (const rule of RULES) {
     if (!rule.all.every(pattern => pattern.test(screen))) continue;
     const folder = rule.folderAfter ? folderAfter(screen, rule.folderAfter) : undefined;
-    return { kind: rule.kind, rule: rule.rule, ...(folder ? { folder } : {}) };
+    const excerpt = rule.excerptFrom ? excerptFrom(screen, rule.excerptFrom) : undefined;
+    return { kind: rule.kind, rule: rule.rule, ...(folder ? { folder } : {}), ...(excerpt ? { excerpt } : {}) };
   }
   return null;
 }

@@ -50,7 +50,7 @@ Other per-agent fields: `description`, `models` and `efforts` (lists for the `/m
 
 ## botmux CLI adapters (driver `adapter`)
 
-`"driver": "adapter"` runs the CLI with code ported from [botmux](https://github.com/deepcoldy/botmux) (MIT, see `THIRD_PARTY_NOTICES.md`): launch flags, startup handling (folder-trust auto-accept, the SessionStart ready signal, startup-blocker notices for sign-in / update / terms / API key / default permission mode, which are never answered for you), how prompts are pasted and confirmed in the CLI's transcript, turn-end detection (botmux's idle detector, OSC 7501 program status, busy-footer hold) and the interrupt key. Replies still come from `tgmux send`; observe mode keeps the older runner.
+`"driver": "adapter"` runs the CLI with code ported from [botmux](https://github.com/deepcoldy/botmux) (MIT, see `THIRD_PARTY_NOTICES.md`): launch flags, startup handling (folder-trust auto-accept, the SessionStart ready signal, startup-blocker notices for sign-in / update / terms / API key / default permission mode, and first-run setup such as the Antigravity CLI onboarding, whose notice quotes the screen and asks you to run the CLI once in a terminal; none of these are answered for you), how prompts are pasted and confirmed in the CLI's transcript, turn-end detection (botmux's idle detector, OSC 7501 program status, busy-footer hold) and the interrupt key. Replies still come from `tgmux send`; observe mode keeps the older runner.
 
 ```json
 { "agents": { "claude": { "driver": "adapter", "cli": "claude-code", "command": ["claude"], "env": { "ANTHROPIC_BASE_URL": "https://example.invalid" } } } }

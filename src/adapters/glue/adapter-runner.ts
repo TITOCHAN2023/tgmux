@@ -369,6 +369,11 @@ export class AdapterRunner implements Runner {
     const key = startupBlockerKey(b);
     if (this.reportedBlockers.has(key)) return;
     this.reportedBlockers.add(key);
+    if (b.kind === 'first_run') {
+      // One-time setup the user finishes in a terminal: a plain notice quoting the screen, no answer buttons.
+      this.ev.notice?.(t('adapters.blocked.first_run', { cli: this.cliName, bin: this.adapter.resolvedBin, screen: b.excerpt ?? '' }));
+      return;
+    }
     this.ev.prompt?.(t(`adapters.blocked.${b.kind}` as any, { cli: this.cliName, folder: b.folder ?? t('adapters.blocked.folderUnknown') }));
   }
 

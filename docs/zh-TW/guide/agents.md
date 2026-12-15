@@ -50,7 +50,7 @@ agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切
 
 ## botmux CLI 適配器（driver `adapter`）
 
-`"driver": "adapter"` 用移植自 [botmux](https://github.com/deepcoldy/botmux)（MIT，見 `THIRD_PARTY_NOTICES.md`）的程式碼來跑 CLI：啟動參數、啟動處理（自動接受資料夾信任、SessionStart 就緒訊號、登入／升級／條款／API key／預設權限模式等啟動阻擋提示，這些不會替你選）、提示的貼上方式與在 CLI transcript 裡確認已送出、回合結束判斷（botmux 的閒置偵測、OSC 7501 程式狀態、忙碌頁尾保持）與中斷鍵。回覆仍然來自 `tgmux send`；observe 模式沿用舊的 runner。
+`"driver": "adapter"` 用移植自 [botmux](https://github.com/deepcoldy/botmux)（MIT，見 `THIRD_PARTY_NOTICES.md`）的程式碼來跑 CLI：啟動參數、啟動處理（自動接受資料夾信任、SessionStart 就緒訊號、登入／升級／條款／API key／預設權限模式，以及像 Antigravity CLI 首次啟動引導這類首次設定（提示會附上畫面內容，請你在終端機手動跑一次該 CLI）等啟動阻擋提示，這些不會替你選）、提示的貼上方式與在 CLI transcript 裡確認已送出、回合結束判斷（botmux 的閒置偵測、OSC 7501 程式狀態、忙碌頁尾保持）與中斷鍵。回覆仍然來自 `tgmux send`；observe 模式沿用舊的 runner。
 
 ```json
 { "agents": { "claude": { "driver": "adapter", "cli": "claude-code", "command": ["claude"], "env": { "ANTHROPIC_BASE_URL": "https://example.invalid" } } } }
