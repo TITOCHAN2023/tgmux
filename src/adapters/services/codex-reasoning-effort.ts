@@ -1,4 +1,5 @@
 // Ported from botmux (MIT), src/services/codex-reasoning-effort.ts. See THIRD_PARTY_NOTICES.md.
+import { t } from '../../i18n/index.js';
 import { findQoderBuiltinModel, resolveQoderModelId } from './qoder-model-catalog.js';
 
 export const CODEX_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
@@ -309,7 +310,12 @@ export type CodexLaunchReasoningEffort =
   | { effort?: CodexReasoningEffort; dropped?: undefined }
   | { effort?: undefined; dropped: CodexReasoningEffortDrop };
 
-// tgmux: codexReasoningEffortDroppedNotice (a user-facing notice) moves to the i18n catalogs with the Codex adapter.
+/** botmux codexReasoningEffortDroppedNotice; tgmux: the text lives in the i18n catalog (adapters.effortDropped.*). */
+export function codexReasoningEffortDroppedNotice(model: string | undefined, dropped: CodexReasoningEffortDrop): string {
+  const name = model?.trim() || t('adapters.effortDropped.defaultModel');
+  const key = dropped.unconfirmed ? 'adapters.effortDropped.unconfirmed' : dropped.catalog ? 'adapters.effortDropped.catalog' : 'adapters.effortDropped.static';
+  return t(key, { effort: dropped.effort, model: name });
+}
 
 /**
  * Launch-time gate for a Codex reasoning level, run by the worker with the

@@ -56,7 +56,7 @@ Other per-agent fields: `description`, `models` and `efforts` (lists for the `/m
 { "agents": { "claude": { "driver": "adapter", "cli": "claude-code", "command": ["claude"], "env": { "ANTHROPIC_BASE_URL": "https://example.invalid" } } } }
 ```
 
-Ported so far: `claude-code`. `env` is botmux's per-bot `env`: tgmux/botmux variables, Claude session markers, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and similar are dropped.
+Ported so far: `claude-code`, `codex`. `env` is botmux's per-bot `env`: tgmux/botmux variables, Claude session markers, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and similar are dropped.
 
 **What it writes** (the same as botmux):
 
@@ -66,6 +66,7 @@ Ported so far: `claude-code`. `env` is botmux's per-bot `env`: tgmux/botmux vari
 | Claude's process `--settings` (not on disk) | `statusLine` → `tgmux statusline` (refresh 60 s); with `permissionMode: "bypassPermissions"` also `skipDangerousModePermissionPrompt` and `permissions.defaultMode`. A statusline of your own (project or user settings) still runs: `tgmux statusline` forwards to it. |
 | `$TGMUX_HOME/run/<session>.claude-settings.json` (0600) | The same `--settings` as a file when `env` is set, so the values never show up in `ps`. |
 | `$TGMUX_HOME/statusline/<session>/latest.json` | The last statusline frame (context window, 5 h / 7 d quota), read for the usage footer. |
+| Codex's process flags (not on disk) | `--no-alt-screen`; with `bypassPermissions` `--dangerously-bypass-approvals-and-sandbox` and `--dangerously-bypass-hook-trust`; `-c shell_environment_policy.set.TGMUX_SESSION/TGMUX_SOCK/TGMUX_HOME` (Codex does not pass its environment to shell commands, and `tgmux send` needs them); `-c check_for_update_on_startup=false`; `-c notice.hide_rate_limit_model_nudge=true`. Nothing is written under `~/.codex`: tgmux only reads `history.jsonl` (was the prompt submitted) and the session's rollout (thinking, tool steps, usage, the `task_complete` turn end). |
 
 Without `bypassPermissions`, tgmux passes `--permission-mode <permissionMode>` and lets its own commands (`tgmux send`, `history`, `skill`, `bots`) run without a prompt.
 

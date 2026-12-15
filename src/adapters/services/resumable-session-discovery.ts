@@ -3,3 +3,5 @@
 import type { ResumableSession } from '../cli/types.js';
 /** botmux's /import picker; tgmux lists sessions from its own store. */
 export async function discoverClaudeFamilySessions(_dataDir: string, _limit: number, _exclude?: ReadonlySet<string>): Promise<ResumableSession[]> { return []; }
+/** botmux's /import picker over Codex rollouts; tgmux lists sessions from its own store. */
+export async function discoverRolloutSessions(_sessionsRoot: string, _limit: number, _exclude?: ReadonlySet<string>): Promise<ResumableSession[]> { return []; }

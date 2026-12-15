@@ -109,6 +109,7 @@ export class TmuxPipeBackend implements PtyHandle {
   readonly paneTarget: string;
   claudeJsonlPath?: string;
   cliPid?: number;
+  expectedCodexSessionId?: string;
   cliCwd?: string;
   private readonly fifoPath = join(tmpdir(), `tgmux-pipe-${process.pid}-${randomBytes(6).toString('hex')}.fifo`);
   private fifoFd: number | null = null;

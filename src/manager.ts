@@ -2425,6 +2425,8 @@ export class Manager {
         if (learned) this.writeOwnership(live);
       },
       usage: (u) => this.onUsage(live, u),
+      // ---- adapters: botmux worker user_notify (e.g. a launch setting the CLI could not honour)
+      notice: (m) => void this.tx.send(live.rec.target, escapeHtml(m)).catch(() => {}),
       // ---- runners: background subtasks still running after the main turn (status card header)
       background: (n) => {
         live.reply?.setBackground(n);

@@ -8,6 +8,7 @@ import type { CliAdapter, CliId, StructuredBridgeSpec } from './types.js';
 import { cliSupportsConfigDir } from '../core/cli-config-dir.js';
 export { cliSupportsConfigDir };
 import { createClaudeCodeAdapter } from './claude-code.js';
+import { createCodexAdapter, codexBridgeSpec } from './codex.js';
 
 /**
  * The first CLI executable (or nested runner dependency) before shell
@@ -382,7 +383,7 @@ export async function createCliAdapter(id: CliId, pathOverride?: string, opts?: 
 }
 
 // tgmux: only the adapters ported so far (see the switch below).
-export { createClaudeCodeAdapter };
+export { createClaudeCodeAdapter, createCodexAdapter };
 
 /** The CLI id a session actually runs with.
  *
@@ -403,6 +404,7 @@ export function resolveEffectiveCliId(
 export function createCliAdapterSync(id: CliId, pathOverride?: string, opts?: CliAdapterOptions): CliAdapter {
   switch (id.toLowerCase() as CliId) {
     case 'claude-code': return createClaudeCodeAdapter(pathOverride, opts?.configDir || undefined);
+    case 'codex': return createCodexAdapter(pathOverride, opts?.configDir || undefined);
     default:
       // A session persisted on a removed CLI (e.g. switched with `/cli gemini`)
       // fails with the migration notice, not a bare "unknown adapter".
@@ -442,6 +444,7 @@ export function cliAdapterHasReliableTurnTerminal(
  */
 export function bridgeSpecFor(cliId: string | undefined): StructuredBridgeSpec | undefined {
   switch (cliId) {
+    case 'codex': return codexBridgeSpec;
     default: return undefined;
   }
 }

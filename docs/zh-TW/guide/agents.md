@@ -56,7 +56,7 @@ agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切
 { "agents": { "claude": { "driver": "adapter", "cli": "claude-code", "command": ["claude"], "env": { "ANTHROPIC_BASE_URL": "https://example.invalid" } } } }
 ```
 
-目前已移植：`claude-code`。`env` 就是 botmux 的 per-bot `env`：tgmux／botmux 變數、Claude 會話標記、`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等保留名稱會被丟掉。
+目前已移植：`claude-code`、`codex`。`env` 就是 botmux 的 per-bot `env`：tgmux／botmux 變數、Claude 會話標記、`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等保留名稱會被丟掉。
 
 **會寫入的地方**（與 botmux 相同）：
 
@@ -66,6 +66,7 @@ agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切
 | Claude 的行程 `--settings`（不落地） | `statusLine` → `tgmux statusline`（每 60 秒更新）；`permissionMode: "bypassPermissions"` 時另加 `skipDangerousModePermissionPrompt` 與 `permissions.defaultMode`。你自己的 statusline（專案或使用者設定）照常執行：`tgmux statusline` 會轉給它。 |
 | `$TGMUX_HOME/run/<session>.claude-settings.json`（0600） | 設了 `env` 時，同一份 `--settings` 改用檔案傳，值不會出現在 `ps` 裡。 |
 | `$TGMUX_HOME/statusline/<session>/latest.json` | 最後一次 statusline 資料（context window、5 小時／7 天額度），用量頁尾會讀它。 |
+| Codex 的程序參數（不落地） | `--no-alt-screen`；`bypassPermissions` 時加 `--dangerously-bypass-approvals-and-sandbox` 與 `--dangerously-bypass-hook-trust`；`-c shell_environment_policy.set.TGMUX_SESSION/TGMUX_SOCK/TGMUX_HOME`（Codex 不會把環境變數傳給 shell 指令，`tgmux send` 需要它們）；`-c check_for_update_on_startup=false`；`-c notice.hide_rate_limit_model_nudge=true`。不會寫入 `~/.codex`：tgmux 只讀 `history.jsonl`（確認訊息已送出）和該會話的 rollout（思考、工具步驟、用量、`task_complete` 回合結束）。 |
 
 沒有設 `bypassPermissions` 時，tgmux 會傳 `--permission-mode <permissionMode>`，並讓自己的指令（`tgmux send`、`history`、`skill`、`bots`）不必確認就能執行。
 
