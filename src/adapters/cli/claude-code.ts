@@ -1023,9 +1023,9 @@ export interface ShadowedStatusLine {
  *
  * 纯函数、fail-open：任何读 / parse 失败视为该层无配置，继续向下找；全部没有 ⇒ `{}`。
  * 不做全局 settings 兜底写入——全局只能有一个 statusLine，写进去就覆盖用户自己的。
- * wrapperCli=aiden 会把 --settings 整个剥掉，此时 Claude 直接用用户自己的 statusLine，
+ * 某些 wrapperCli 会把 --settings 整个剥掉，此时 Claude 直接用用户自己的 statusLine，
  * `botmux statusline` 不会被调用，worker 照常算出的 BOTMUX_STATUSLINE_CHAIN 只是闲置无害
- * （cjadk / ccr / ttadk 会透传 --settings，沙盒开启时 wrapperCli 又被整体忽略，都需要链）。
+ * （其他 wrapper 若透传 --settings，沙盒开启时 wrapperCli 又被整体忽略，都需要链）。
  */
 export function resolveShadowedStatusLine(opts: { workingDir: string; userSettingsPath?: string }): ShadowedStatusLine {
   const candidates = [

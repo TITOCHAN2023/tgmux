@@ -153,9 +153,7 @@ export async function validateCodexServiceTier(input: {
 
 /**
  * Select the live catalogue loader for the worker's Codex launch-time reasoning
- * effort gate. TTADK Codex loads the same `ttadk models -t codex -f json`
- * catalogue that Dashboard advertises and save preflight validates against;
- * profiles, remote backends and other registered gateways retain null.
+ * effort gate. tgmux has no wrapper catalogue, so every launcher retains null.
  */
 export function createCodexLaunchReasoningCatalogLoader(input: {
   cliId: string;
