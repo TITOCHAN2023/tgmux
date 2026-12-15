@@ -1,3 +1,4 @@
+import { driverKind } from '../config.js';
 import { audit } from '../audit.js';
 import { currentLocale, getDefaultLocale, parseLocaleSetting, t, withLocale, type Locale } from '../i18n/index.js';
 import fs from 'node:fs';
@@ -653,7 +654,7 @@ export class Dashboard {
       command: a.command.join(' '),
       description: a.description,
       default: id === this.cfg.defaultAgent,
-      tmux: a.driver === 'claude-tmux' || a.driver === 'codex-tmux' || a.driver === 'tui',
+      tmux: ['claude-tmux', 'codex-tmux', 'tui'].includes(driverKind(a) ?? ''),
       path: resolveExecutable(a.command[0]),
     }));
   }

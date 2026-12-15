@@ -1,3 +1,4 @@
+import { driverKind } from './config.js';
 import os from 'node:os';
 import path from 'node:path';
 import { audit } from './audit.js';
@@ -22,7 +23,7 @@ export function workflowsDir(cfg: Pick<Config, 'workflows'>, home: string): stri
 /** Can this agent take --reasoning-effort? Only rejects known-incompatible combinations. */
 export function effortCheck(cfg: Pick<Config, 'agents'>, agent: string | undefined, effort: string): string | undefined {
   if (!agent) return undefined; // the chat's agent decides at run time; unsupported drivers ignore it
-  const d = cfg.agents[agent]?.driver;
+  const d = driverKind(cfg.agents[agent]);
   if (d === 'claude-tmux' || d === 'claude-stream') return effort === 'minimal' ? t('integrations.effort.claudeNoMinimal') : undefined;
   if (d === 'codex-tmux' || d === 'codex-app') return effort === 'max' ? t('integrations.effort.codexNoMax') : undefined;
   return t('integrations.effort.unsupported', { agent });

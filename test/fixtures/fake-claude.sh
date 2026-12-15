@@ -22,6 +22,9 @@
 #   perm <text>          a permission dialog (bullet blinking like Claude's) until 1 / 2 is
 #                        pressed; then final "allowed <text>" or "denied <text>"
 #   anything else        final reply "ok: <text>"
+# Like Claude Code, it runs the SessionStart hooks of its settings.json at startup, records each
+# submitted message as a user line in its transcript, shows the "⏵⏵ … · esc to interrupt" footer
+# while working, and stops a running turn on Escape or Ctrl-C.
 # FAKE_TGMUX (the tgmux command) and FAKE_LOG (argv / message log) come from the environment
 # file next to this script.
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -48,6 +51,32 @@ transcript() {
   printf '%s\n' "$1" >>"$dir/$sid.jsonl"
 }
 
+# SessionStart hooks of the user settings (botmux / tgmux adapters install their ready hook there).
+source_kind=startup
+for a in "$@"; do [ "$a" = --resume ] && source_kind=resume; done
+node -e '
+const fs = require("fs"), cp = require("child_process");
+const dir = process.env.CLAUDE_CONFIG_DIR || (process.env.HOME + "/.claude");
+let s = {};
+try { s = JSON.parse(fs.readFileSync(dir + "/settings.json", "utf8")); } catch {}
+const input = JSON.stringify({ hook_event_name: "SessionStart", session_id: process.argv[1], source: process.argv[2], cwd: process.cwd() });
+for (const g of (s.hooks && s.hooks.SessionStart) || [])
+  for (const h of g.hooks || [])
+    if (h.type === "command") try { cp.execSync(h.command, { input, stdio: ["pipe", "ignore", "ignore"], timeout: 10000 }); } catch {}
+' "$sid" "$source_kind" 2>>"$LOG"
+
+# A submitted message, as Claude records it (the adapters confirm the submit from this line).
+record_user() {
+  [ -n "$sid" ] || return 0
+  local ts json
+  ts="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+  json="$(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$1")"
+  transcript '{"type":"user","sessionId":"'"$sid"'","timestamp":"'"$ts"'","message":{"role":"user","content":'"$json"'}}'
+}
+
+# Ctrl-C interrupts a turn, never the CLI (the tty may deliver it as SIGINT or as a byte).
+gotint=0
+trap 'gotint=1' INT
 stty raw -echo 2>/dev/null
 printf '\e[?2004h'
 last=''
@@ -61,18 +90,35 @@ draw
 
 send() { "$TG" send "$@" >/dev/null 2>>"$LOG" || printf 'send failed %s\n' "$*" >>"$LOG"; }
 
+FOOTER='⏵⏵ accept edits on · esc to interrupt'
+spinner=0
+working() {
+  spinner=$((spinner + 1))
+  printf '\r\e[K✻ Working… %s (esc to interrupt)\r\n%s\r\e[1A' "$spinner" "$FOOTER"
+}
+
 busy() {
-  # $1 seconds; returns 1 when Escape was pressed
+  # $1 seconds of animated work; returns 1 when Escape or Ctrl-C was pressed
   local end=$((SECONDS + $1)) k
-  printf '\r\n✻ Working… (esc to interrupt)\r\n'
+  gotint=0
   while [ "$SECONDS" -lt "$end" ]; do
-    if IFS= read -rsn1 -t 0.2 k; then
+    working
+    [ "$gotint" = 1 ] && return 1
+    if IFS= read -rsn1 -t 0.3 k; then
+      [ "$k" = $'\x03' ] && return 1
       if [ "$k" = $'\e' ]; then
         IFS= read -rsn1 -t 0.05 k2 || { return 1; }
       fi
     fi
   done
   return 0
+}
+
+spin() {
+  # $1 seconds (fractions allowed) of animated work that cannot be interrupted
+  local n
+  n="$(awk -v s="$1" 'BEGIN { printf "%d", s / 0.3 + 0.5 }')"
+  for ((i = 0; i < n; i++)); do working; sleep 0.3; done
 }
 
 permission() {
@@ -112,10 +158,11 @@ handle() {
   cmd="${body%% *}"
   rest="${body#* }"
   [ "$rest" = "$body" ] && rest=''
-  printf '\r\n✻ Working… (esc to interrupt)\r\n'
+  printf '\r\n'
+  working
   case "$cmd" in
     echo) send --response-kind final --no-mention "$rest"; last="$rest" ;;
-    progress) send --response-kind progress --no-mention "working on it"; sleep 1; send --response-kind final --no-mention "$rest"; last="$rest" ;;
+    progress) send --response-kind progress --no-mention "working on it"; spin 1; send --response-kind final --no-mention "$rest"; last="$rest" ;;
     aux) send --response-kind auxiliary --no-mention "side note"; send --response-kind final --no-mention "$rest"; last="$rest" ;;
     buttons) send --response-kind final --no-mention --buttons '甲|乙' "pick one"; last='pick one' ;;
     file)
@@ -140,15 +187,14 @@ handle() {
       send --response-kind final --no-mention "$out"; last="$out" ;;
     think)
       local u='"usage":{"input_tokens":1200,"cache_read_input_tokens":40000,"output_tokens":300}'
-      transcript '{"type":"user","sessionId":"'"$sid"'","message":{"role":"user","content":"think '"$rest"'"}}'
-      sleep 0.5
+      spin 0.5
       transcript '{"type":"assistant","sessionId":"'"$sid"'","message":{"id":"m1","role":"assistant","model":"claude-opus-4-5-20251101","content":[{"type":"thinking","thinking":"FAKE_THINKING pondering '"$rest"'"}],'"$u"'}}'
-      sleep 1
+      spin 1
       transcript '{"type":"assistant","sessionId":"'"$sid"'","message":{"id":"m1","role":"assistant","model":"claude-opus-4-5-20251101","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls -la fake_dir"}}],'"$u"'}}'
-      sleep 0.5
+      spin 0.5
       transcript '{"type":"user","sessionId":"'"$sid"'","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"a b c"}]}}'
       transcript '{"type":"assistant","sessionId":"'"$sid"'","message":{"id":"m2","role":"assistant","model":"claude-opus-4-5-20251101","content":[{"type":"text","text":"TRANSCRIPT_NARRATION '"$rest"'"}],'"$u"'}}'
-      sleep 2.5
+      spin 2.5
       send --response-kind final --no-mention "$rest"; last="$rest" ;;
     perm)
       if permission; then send --response-kind final --no-mention "allowed $rest"; last="allowed $rest"; else send --response-kind final --no-mention "denied $rest"; last="denied $rest"; fi ;;
@@ -162,6 +208,7 @@ buf=''
 inpaste=0
 while true; do
   IFS= read -rsn1 -d '' c || exit 0
+  [ "$c" = $'\x03' ] && { buf=''; continue; } # Ctrl-C while idle clears the composer
   if [ "$c" = $'\e' ]; then
     seq=''
     while IFS= read -rsn1 -t 0.05 -d '' n; do
@@ -177,6 +224,7 @@ while true; do
   fi
   if [ "$inpaste" = 0 ] && { [ "$c" = $'\r' ] || [ "$c" = $'\n' ]; }; then
     if [ -n "$buf" ]; then
+      record_user "${buf//$'\r'/$'\n'}"
       handle "${buf//$'\r'/$'\n'}"
     fi
     buf=''

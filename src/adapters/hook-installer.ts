@@ -152,13 +152,9 @@ function isBotmuxHookCommand(command: string, suffix: string): boolean {
   if (!target) return false;
   const slash = Math.max(target.lastIndexOf('/'), target.lastIndexOf('\\'));
   const basename = target.slice(slash + 1);
-  return basename === 'cli.js'
-    || basename === 'cli.ts'
-    || basename === 'botmux'
-    || basename === 'botmux.exe'
-    || /^botmux-linux-(?:x64|arm64)(?:-musl)?$/.test(basename)
-    || /^botmux-darwin-(?:x64|arm64)$/.test(basename)
-    || /^botmux-windows-(?:x64|arm64)(?:\.exe)?$/.test(basename);
+  // tgmux: only the tgmux launcher. `cli.js` / `cli.ts` / `botmux` are botmux's own entries on a
+  // machine running both bridges: they must stay untouched.
+  return basename === 'tgmux';
 }
 
 /**

@@ -10,7 +10,7 @@ code and botmux daemon globals were removed; the parsing logic is kept.
 - `src/botmux/antigravity-cot.ts` ← `src/services/antigravity-cot.ts`
 - `src/botmux/antigravity-transcript.ts` ← `src/services/antigravity-transcript.ts`
 - `src/botmux/antigravity-usage.ts` ← `src/services/antigravity-usage.ts` (subset)
-- `src/botmux/claude-transcript.ts` ← `src/services/claude-transcript.ts` (subset)
+- `src/botmux/claude-transcript.ts` ← `src/services/claude-transcript.ts` (subset: CoT reader, serving model, submit-fingerprint search)
 - `src/botmux/codex-app-cot.ts` ← `src/services/codex-app-cot.ts`
 - `src/botmux/cot-subject.ts` ← `src/services/cot-subject.ts`
 - `src/botmux/jsonl-cursor.ts` ← `src/services/jsonl-cursor.ts`

@@ -489,7 +489,7 @@ export class E2E {
       admins: [OWNER],
       defaultCwd: this.work,
       defaultAgent: 'fake',
-      agents: { fake: { driver: 'claude-tmux', command: [fake], description: 'fake claude' } },
+      agents: { fake: { driver: 'adapter', cli: 'claude-code', command: [fake], description: 'fake claude' } },
       dashboard: { host: '127.0.0.1', port: this.dashPort },
       timezone: 'UTC',
       welcomeDm: false,
@@ -535,6 +535,8 @@ export class E2E {
       TGMUX_BOT_TOKEN: this.bot.token,
       TGMUX_MASTER_KEY: 'e2e-test-master-key-0123456789abcdef',
       TGMUX_TIMEZONE: 'UTC',
+      // Hook commands the adapters install run the test's tgmux (the sources), not a build.
+      TGMUX_LAUNCHER: path.join(this.home, 'agent', 'tgmux'),
       ...bots,
       ...(this.opts.env ?? {}),
     });

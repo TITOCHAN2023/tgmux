@@ -37,8 +37,8 @@ function readStdin(): string {
   }
 }
 
-export async function runAskHook(kind: AskHookKind): Promise<number> {
-  const raw = readStdin();
+export async function runAskHook(kind: AskHookKind, stdin?: string): Promise<number> {
+  const raw = stdin ?? readStdin();
   const auth = sessionAuthFromEnv(paths.run);
   if (!auth) return 0;
   let payload: unknown;
@@ -65,8 +65,8 @@ export async function runAskHook(kind: AskHookKind): Promise<number> {
 }
 
 /** Claude `PermissionRequest` hook: allow / allow always (this session) / deny from Telegram buttons. */
-export async function runPermHook(): Promise<number> {
-  const raw = readStdin();
+export async function runPermHook(stdin?: string): Promise<number> {
+  const raw = stdin ?? readStdin();
   const auth = sessionAuthFromEnv(paths.run);
   if (!auth) return 0;
   let payload: unknown;

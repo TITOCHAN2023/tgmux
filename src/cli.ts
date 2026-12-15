@@ -180,6 +180,15 @@ async function main(argv: string[]): Promise<number> {
       return skillsCmd(rest);
     case 'hook':
       return hook(rest[0]);
+    // ---- adapters (src/adapters/glue/hook-clients.ts): botmux's hook / statusline clients
+    case 'session-ready':
+    case 'user-prompt-hook':
+    case '__claude-compaction-v1':
+    case '__claude-stop-failure-v1':
+      return (await import('./adapters/glue/hook-clients.js')).runAdapterHook(cmd);
+    case 'statusline':
+      await (await import('./adapters/services/statusline-command.js')).runStatusline();
+      return 0;
     case 'history':
       return historyCmd(rest);
     case 'schedule':
@@ -827,6 +836,7 @@ function skillCmd(args: string[]): number {
 async function hook(event: string | undefined): Promise<number> {
   if (event === 'ask-claude' || event === 'ask-agy' || event === 'ask-opencode') return runAskHook(event.slice(4) as 'claude' | 'agy' | 'opencode');
   if (event === 'perm-claude') return runPermHook();
+  if (event === 'claude-code') return (await import('./adapters/glue/hook-clients.js')).runClaudeCodeHook();
   try {
     const auth = sessionAuthFromEnv(paths.run);
     if (!auth || !event) return 0;

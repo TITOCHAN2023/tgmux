@@ -29,7 +29,6 @@
  *
  * 不从 worker-pool 导入，也不从 adapter 导入 worker-pool——避免循环依赖。
  */
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { shellQuote } from './core/cli-launch-mode.js';
@@ -37,7 +36,6 @@ import { isStandaloneBinary } from './core/self-spawn.js';
 import { resolveNativeSubagentRuntimeHookWrapperPath } from './core/botmux-wrapper.js';
 import { STATUSLINE_BUN_THREAD_ENV } from './services/statusline-command.js';
 
-const require = createRequire(import.meta.url);
 
 /**
  * 一条 botmux 子命令的 argv 形式。
@@ -50,26 +48,24 @@ const require = createRequire(import.meta.url);
  */
 export function botmuxInvocation(
   subcommand: string[],
-  standalone: boolean = isStandaloneBinary(),
+  _standalone: boolean = isStandaloneBinary(),
   moduleUrl: string = import.meta.url,
-  bunRuntime: boolean = 'Bun' in globalThis,
-  entry: 'cli' | 'standalone-entry' = 'cli',
+  _bunRuntime: boolean = 'Bun' in globalThis,
+  _entry: 'cli' | 'standalone-entry' = 'cli',
 ): { cmd: string; args: string[] } {
-  if (standalone) {
-    // process.execPath 是**真实磁盘路径**（编译态下也是），所以对别的进程有效。
-    return { cmd: process.execPath, args: [...subcommand] };
-  }
-  if (moduleUrl.endsWith('.ts')) {
-    const cli = fileURLToPath(new URL(`../${entry}.ts`, moduleUrl));
-    // `tsx src/index-daemon.ts` is also a supported source-mode daemon. A Node
-    // parent therefore must carry the loader into the hook child; Bun can run
-    // the TypeScript entry directly.
-    return bunRuntime
-      ? { cmd: process.execPath, args: [cli, ...subcommand] }
-      : { cmd: process.execPath, args: ['--import', require.resolve('tsx'), cli, ...subcommand] };
-  }
-  const moduleDir = dirname(fileURLToPath(moduleUrl));
-  return { cmd: process.execPath, args: [join(moduleDir, '..', `${entry}.js`), ...subcommand] };
+  // tgmux: every hook goes through the `bin/tgmux` launcher (it runs dist/cli.js). botmux recognizes
+  // its own hook entries by the executable basename (`cli.js`, `cli.ts`, `botmux`), so tgmux must not
+  // write `node …/cli.js hook …`: botmux's installer would take tgmux's entries for its own and
+  // replace them (and tgmux's would replace botmux's) on a machine running both.
+  return { cmd: tgmuxLauncher(moduleUrl), args: [...subcommand] };
+}
+
+/** tgmux: `<package root>/bin/tgmux` (or $TGMUX_LAUNCHER; this file is src/adapters/hook-command.ts or dist/adapters/hook-command.js). */
+export function tgmuxLauncher(moduleUrl: string = import.meta.url): string {
+  // TGMUX_LAUNCHER: another `tgmux` launcher (absolute path, basename `tgmux`), e.g. the test suite's.
+  const override = process.env.TGMUX_LAUNCHER;
+  if (override && override.startsWith('/') && override.endsWith('/tgmux')) return override;
+  return join(dirname(fileURLToPath(moduleUrl)), '..', '..', 'bin', 'tgmux');
 }
 
 /** PostToolUse can run after every shell call, so enter before loading the full CLI. */
@@ -225,17 +221,9 @@ export function statuslineHookCommand(
   bunRuntime: boolean = 'Bun' in globalThis,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  let parts: string[];
-  if (standalone) {
-    parts = [shellQuote(process.execPath), 'statusline'];
-  } else {
-    const entryUrl = new URL(moduleUrl.endsWith('.ts') ? '../statusline-entry.ts' : '../statusline-entry.js', moduleUrl);
-    const entry = fileURLToPath(entryUrl);
-    const runtime = moduleUrl.endsWith('.ts') && !bunRuntime
-      ? [process.execPath, '--import', require.resolve('tsx'), entry]
-      : [process.execPath, entry];
-    parts = runtime.map(shellQuote);
-  }
+  // tgmux: `bin/tgmux statusline` (no separate light entry point).
+  void standalone;
+  const parts: string[] = [shellQuote(tgmuxLauncher(moduleUrl)), 'statusline'];
   if (platform === 'win32') return parts.join(' ');
   const envPrefix = bunRuntime
     ? Object.entries(STATUSLINE_BUN_THREAD_ENV).map(([k, v]) => `${k}=${v}`)

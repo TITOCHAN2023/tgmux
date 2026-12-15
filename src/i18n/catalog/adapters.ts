@@ -1,0 +1,28 @@
+/** Message catalog: adapters (src/adapters/glue/, botmux worker notices). zh-TW is the source of truth; en must have the same keys and placeholders. */
+export const zhTW = {
+  // ---- startup blockers (botmux worker.startup_blocked.*)
+  'adapters.blocked.folder_trust': '⚠️ {cli} 卡在資料夾信任確認：{folder}。它在等人確認是否信任這個資料夾，這則訊息還沒開始處理。請用 /screen 或 tmux attach 選擇信任，確認後會自動接著處理。',
+  'adapters.blocked.login': '⚠️ {cli} 卡在登入：它在等人完成登入，這則訊息還沒開始處理。請在本機（或 tmux attach）依提示登入，登入後會接著處理。',
+  'adapters.blocked.update': '⚠️ {cli} 卡在升級確認：它在等人選擇是否升級，這則訊息還沒開始處理。請 tmux attach 做出選擇，之後會接著處理。',
+  'adapters.blocked.terms': '⚠️ {cli} 卡在條款確認：它在等人接受新的使用條款，這則訊息還沒開始處理。請 tmux attach 確認後繼續。',
+  'adapters.blocked.api_key': '⚠️ {cli} 卡在 API key 確認：它在環境變數裡發現一個 API key，在等人選擇是否用它登入（選「Yes」改用這個 key，選「No」繼續用原本的登入方式）。這則訊息還沒開始處理，tgmux 不會替你選。請 tmux attach 做出選擇，之後會接著處理。',
+  'adapters.blocked.permission_mode': '⚠️ {cli} 卡在預設權限模式確認：它在問是否把 auto mode 設為預設權限模式（選「Yes」會改動本機 {cli} 的預設設定；選「No」維持現狀）。這則訊息還沒開始處理，tgmux 不會替你選。請 tmux attach 做出選擇，之後會接著處理。',
+  'adapters.blocked.folderUnknown': '目前資料夾',
+  // ---- input submission (botmux worker.submit_unconfirmed)
+  'adapters.submitUnconfirmed': '⚠️ 無法確認 {cli} 已收到這則訊息。它可能仍在執行或已經執行過；請用 /screen 查看輸入框與執行狀態，確認沒有執行後再重送。',
+  'adapters.submitFailed': '⚠️ {cli} 無法送出這則訊息：{reason}',
+  'adapters.unknownCli': '未知的 CLI 適配器：{cli}',
+};
+
+export const en: Record<keyof typeof zhTW, string> = {
+  'adapters.blocked.folder_trust': '⚠️ {cli} is stuck on a folder trust confirmation for {folder}. It is waiting for someone to decide whether to trust this folder, so this message has not been processed yet. Choose to trust it with /screen or tmux attach; processing continues automatically afterwards.',
+  'adapters.blocked.login': '⚠️ {cli} is stuck at sign-in: it is waiting for someone to finish logging in, so this message has not been processed yet. Sign in on this machine (or with tmux attach); processing continues afterwards.',
+  'adapters.blocked.update': '⚠️ {cli} is stuck on an update prompt: it is waiting for someone to choose whether to update, so this message has not been processed yet. Make the choice with tmux attach to continue.',
+  'adapters.blocked.terms': '⚠️ {cli} is stuck on a terms confirmation: it is waiting for someone to accept updated terms, so this message has not been processed yet. Confirm it with tmux attach to continue.',
+  'adapters.blocked.api_key': '⚠️ {cli} is stuck on an API key confirmation: it found an API key in its environment and is waiting for someone to choose whether to sign in with it ("Yes" switches to that key, "No" keeps the current sign-in). This message has not been processed yet, and tgmux will not choose for you. Make the choice with tmux attach to continue.',
+  'adapters.blocked.permission_mode': '⚠️ {cli} is stuck on a default permission mode question: it asks whether to make auto mode the default permission mode ("Yes" changes the default setting of {cli} on this machine; "No" keeps things as they are). This message has not been processed yet, and tgmux will not choose for you. Make the choice with tmux attach to continue.',
+  'adapters.blocked.folderUnknown': 'the current folder',
+  'adapters.submitUnconfirmed': '⚠️ Could not confirm that {cli} received this message. It may still be running or may already have run; check its composer and run state with /screen, and resend only after confirming it did not run.',
+  'adapters.submitFailed': '⚠️ {cli} could not submit this message: {reason}',
+  'adapters.unknownCli': 'unknown CLI adapter: {cli}',
+};
