@@ -48,6 +48,7 @@ export const zhTW = {
     --skip-verify              不呼叫 Telegram getMe 驗證 token
     --no-pair                  不產生配對碼
     --start                    完成後在背景啟動 daemon
+    --service / --no-service   安裝（或不裝）開機服務：tgmux service install，並把 PATH、proxy 寫進 ~/.tgmux/env
     --workspace-chat <id>      /g 工作區：開啟話題的群組 id（-100…；bot 要是可管理話題的管理員）
 
 新增另一個 bot（同一個 daemon 跑多個 bot，各自的會話、偏好和紀錄分開）：
@@ -114,10 +115,12 @@ export const zhTW = {
   'cli.setup.configWritten': '✓ 已寫入 {file}',
   'cli.setup.pairing': `
 ═══ 配對 ═══
-配對碼：{code}（{minutes} 分鐘內有效，只能用一次，到 {until}）
-daemon 啟動後，用你自己的 Telegram 帳號私訊 bot：
-  /pair {code}
-配對成功後你會被加進 allowedUsers 並成為管理者。過期的話執行 tgmux pair 重新產生。`,
+配對碼 {minutes} 分鐘內有效（到 {until}），只能用一次。第一個配對的人會成為管理者；過期的話執行 tgmux pair 重新產生。
+
+👉 用你自己的 Telegram 帳號私訊 {bot}，傳送：  /pair {code}`,
+  'cli.setup.yourBot': '你的 bot',
+  'cli.setup.pairLater': 'daemon 啟動後，執行 tgmux pair 取得配對碼。',
+  'cli.setup.askService': '開機時自動啟動 tgmux、當掉自動重啟嗎？（tgmux service install）',
   'cli.setup.langQuestion': '語言 / Language',
   'cli.setup.langNameZh': '繁體中文 (zh-TW)',
   'cli.setup.langAuto': 'auto：跟隨每位 Telegram 使用者的 App 語言',
@@ -139,9 +142,16 @@ daemon 啟動後，用你自己的 Telegram 帳號私訊 bot：
   'cli.setup.askMoreBots': '要再加一個 bot 嗎？（同一個 daemon 跑多個 bot，例如一個 Claude、一個 Codex）',
   'cli.setup.daemonRunning': 'daemon 正在執行，執行 tgmux restart 讓新設定生效。',
   'cli.setup.askStart': '現在在背景啟動 tgmux 嗎？',
-  'cli.setup.afterStart': `要開機或當掉後自動啟動：tgmux service install
-檢查環境：tgmux doctor`,
+  'cli.setup.afterStart': '隨時可以用 tgmux doctor 檢查環境。',
   'cli.setup.laterStart': '之後用 tgmux start -d 啟動，tgmux service install 安裝保活，tgmux doctor 檢查環境。',
+  // ---- src/update.ts
+  'cli.update.checkNoGit': '這份 tgmux 不是 git checkout（例如 npm install -g 安裝的），沒辦法檢查；直接執行 tgmux update 重新安裝最新版。',
+  'cli.update.behind': '落後上游 {n} 個 commit；執行 tgmux update 更新',
+  'cli.update.upToDate': '已是最新',
+  'cli.update.checkFailed': '檢查失敗：{error}',
+  'cli.update.stepFailed': '失敗：{cmd}（daemon 沒有動，還在跑舊版）',
+  'cli.update.doneNotRunning': '更新完成。daemon 沒在跑；用 tgmux start -d 啟動。',
+  'cli.update.restarting': '更新完成，重新啟動 daemon…',
   // ---- src/doctor.ts
   'cli.doctor.lineDetail': '{icon} {title}：{detail}',
   'cli.doctor.listSep': '、',
@@ -252,7 +262,8 @@ daemon 啟動後，用你自己的 Telegram 帳號私訊 bot：
   'cli.service.noCron': '找不到 crontab 指令，也沒有 systemd --user，無法安裝保活。可以自行用 scripts/run.sh 搭配其他排程工具。',
   'cli.service.crontabWriteFailed': '寫入 crontab 失敗',
   'cli.service.cronAdded': '✓ 已加入 crontab：每 5 分鐘檢查一次，沒在跑就用 scripts/run.sh 拉起',
-  'cli.service.cronEnv': 'cron 的環境很精簡：PATH（node、claude 等）和 HTTPS_PROXY 請寫在 {file}（KEY=VALUE，每行一個）',
+  'cli.service.cronEnv': 'cron 的環境很精簡，它會讀 {file}（KEY=VALUE，每行一個）；PATH 或 proxy 變了就改這個檔',
+  'cli.service.envWritten': '✓ 已把 {keys} 寫進 {file}（權限 600），服務才找得到 node、AI CLI 和 proxy',
   'cli.service.wouldRemove': '會移除 {file}',
   'cli.service.removedUnit': '已移除 {file}（daemon 也一併停止）',
   'cli.service.wouldRemoveCron': '會從 crontab 移除 tgmux 那一行',
@@ -316,6 +327,7 @@ Scripted use (no questions):
     --skip-verify              don't verify the token with Telegram getMe
     --no-pair                  don't create a pairing code
     --start                    start the daemon in the background when done
+    --service / --no-service   install (or skip) the boot service: tgmux service install, which also saves PATH and the proxy to ~/.tgmux/env
     --workspace-chat <id>      /g workspace: the group id where topics are opened (-100…; the bot must be an admin that can manage topics)
 
 Add another bot (one daemon runs several bots, each with its own sessions, preferences and history):
@@ -382,10 +394,12 @@ One daemon can run several bots (e.g. one on Claude, one on Codex), each with it
   'cli.setup.configWritten': '✓ Wrote {file}',
   'cli.setup.pairing': `
 ═══ Pairing ═══
-Pairing code: {code} (valid for {minutes} min, single use, until {until})
-Once the daemon is running, DM the bot from your own Telegram account:
-  /pair {code}
-After pairing you are added to allowedUsers and become an admin. If it expires, run tgmux pair for a new one.`,
+The code is valid for {minutes} min (until {until}) and works once. The first person to pair becomes an admin; run tgmux pair for a new code.
+
+👉 From your own Telegram account, send this to {bot}:  /pair {code}`,
+  'cli.setup.yourBot': 'your bot',
+  'cli.setup.pairLater': 'Once the daemon is running, run tgmux pair for a pairing code.',
+  'cli.setup.askService': 'Start tgmux on boot and restart it after a crash? (tgmux service install)',
   'cli.setup.langQuestion': 'Language',
   'cli.setup.langNameZh': '繁體中文 (zh-TW)',
   'cli.setup.langAuto': 'auto: follow each Telegram user\'s app language',
@@ -407,9 +421,16 @@ After pairing you are added to allowedUsers and become an admin. If it expires, 
   'cli.setup.askMoreBots': 'Add another bot? (one daemon can run several bots, e.g. one Claude, one Codex)',
   'cli.setup.daemonRunning': 'The daemon is running; run tgmux restart to apply the new settings.',
   'cli.setup.askStart': 'Start tgmux in the background now?',
-  'cli.setup.afterStart': `To start on boot and after crashes: tgmux service install
-Check the environment: tgmux doctor`,
+  'cli.setup.afterStart': 'Check the environment any time with tgmux doctor.',
   'cli.setup.laterStart': 'Later: start with tgmux start -d, keep it running with tgmux service install, check the environment with tgmux doctor.',
+  // ---- src/update.ts
+  'cli.update.checkNoGit': 'This copy of tgmux is not a git checkout (e.g. installed with npm install -g), so it cannot be checked; run tgmux update to reinstall the latest version.',
+  'cli.update.behind': '{n, plural, one {# commit} other {# commits}} behind upstream; run tgmux update',
+  'cli.update.upToDate': 'Up to date',
+  'cli.update.checkFailed': 'Check failed: {error}',
+  'cli.update.stepFailed': 'Failed: {cmd} (the daemon was not touched and still runs the old version)',
+  'cli.update.doneNotRunning': 'Update complete. The daemon is not running; start it with tgmux start -d.',
+  'cli.update.restarting': 'Update complete, restarting the daemon…',
   // ---- src/doctor.ts
   'cli.doctor.lineDetail': '{icon} {title}: {detail}',
   'cli.doctor.listSep': ', ',
@@ -520,7 +541,8 @@ Check the environment: tgmux doctor`,
   'cli.service.noCron': 'No crontab command and no systemd --user, so keep-alive can\'t be installed. Use scripts/run.sh with another scheduler instead.',
   'cli.service.crontabWriteFailed': 'Writing the crontab failed',
   'cli.service.cronAdded': '✓ Added to crontab: checks every 5 minutes and starts it with scripts/run.sh if it isn\'t running',
-  'cli.service.cronEnv': 'cron runs with a minimal environment: put PATH (node, claude, …) and HTTPS_PROXY in {file} (KEY=VALUE, one per line)',
+  'cli.service.cronEnv': 'cron runs with a minimal environment and reads {file} (KEY=VALUE, one per line); edit it when PATH or the proxy changes',
+  'cli.service.envWritten': '✓ Wrote {keys} to {file} (mode 600) so the service finds node, your AI CLIs and the proxy',
   'cli.service.wouldRemove': 'Would remove {file}',
   'cli.service.removedUnit': 'Removed {file} (the daemon was stopped too)',
   'cli.service.wouldRemoveCron': 'Would remove the tgmux line from the crontab',

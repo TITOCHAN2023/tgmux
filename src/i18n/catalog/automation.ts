@@ -359,19 +359,19 @@ Telegram bot 不能自己建群組。登入你自己的 Telegram 帳號後，/g 
   'automation.group.mt.loginError': '登入錯誤：{error}（請再試一次）',
   'automation.group.mt.noSession': '登入沒有產生 session',
   // ---- src/group/setup.ts
-  'automation.group.setup.steps': `/g（一個需求一個專屬空間）需要一個開啟話題的群組當「工作區」：
+  'automation.group.setup.steps': `/g（一個需求一個專屬空間）預設不用設定：bot 在私聊給你一個按鈕，你用 Telegram 的選擇器建立新群組。
+只有話題模式（/g --topic，或 group.backend: "topic"）需要一個開啟話題的群組當「工作區」：
   1. 在 Telegram 建一個群組 → 群組設定 → 開啟「話題（Topics）」
   2. 把 bot 加進去並設為管理員，至少勾選「管理話題」
-  3. 在那個群組傳 /workspace（tgmux 管理者），或在這裡填群組 id（-100 開頭）
-不設定也可以：在 Forum 群組裡直接傳 /g，或在私聊用話題（BotFather 開 Threaded Mode）。`,
+  3. 在那個群組傳 /workspace（tgmux 管理者），或在這裡填群組 id（-100 開頭）`,
   'automation.group.setup.badId': '工作區群組 id 應該是 -100 開頭的數字（把群組訊息轉給 @userinfobot 之類的 bot 可以查到，或直接在群組裡傳 /workspace）',
-  'automation.group.setup.heading': '/g 工作區（選用）',
+  'automation.group.setup.heading': '/g 話題工作區（選用）',
   'automation.group.setup.change': '目前工作區 {cur}，要更改嗎？',
   'automation.group.setup.setNow': '現在設定工作區群組 id 嗎？',
   'automation.group.setup.askId': '工作區群組 id（留空略過）',
   'automation.group.doctor.ws': '/g 工作區',
-  'automation.group.doctor.wsUnset': '未設定：/g 只能在 Forum 群組或私聊話題裡用',
-  'automation.group.doctor.wsUnsetHint': '建一個開啟話題的群組、把 bot 設為管理員（管理話題），在群組裡傳 /workspace',
+  'automation.group.doctor.wsUnset': '未設定（只有 /g --topic 需要；預設的 /g 用 Telegram 選擇器建群組）',
+  'automation.group.doctor.wsUnsetHint': '要用話題模式的話：建一個開啟話題的群組、把 bot 設為管理員（管理話題），在群組裡傳 /workspace',
   'automation.group.doctor.wsOffline': '{ws}（未連線檢查）',
   'automation.group.doctor.wsError': '{ws}：{error}',
   'automation.group.doctor.wsErrorHint': '確認 bot 在那個群組裡，且 workspaceChatId 正確（-100 開頭）',
@@ -894,19 +894,19 @@ Risk: this session has full access to your account; Telegram rate-limits group c
   'automation.group.mt.loginError': 'Login error: {error} (please try again)',
   'automation.group.mt.noSession': 'Login did not produce a session',
   // ---- src/group/setup.ts
-  'automation.group.setup.steps': `/g (one dedicated space per request) needs a group with Topics turned on as its "workspace":
+  'automation.group.setup.steps': `/g (one dedicated space per request) needs no setup by default: the bot sends you a button in your private chat and you create the group with Telegram's picker.
+Only topic mode (/g --topic, or group.backend: "topic") needs a group with Topics turned on as its "workspace":
   1. Create a group in Telegram → group settings → turn on "Topics"
   2. Add the bot and make it an admin with at least "Manage topics"
-  3. Send /workspace in that group (tgmux admin), or enter the group id here (starts with -100)
-This is optional: you can send /g directly in a forum group, or use topics in a private chat (turn on Threaded Mode in BotFather).`,
+  3. Send /workspace in that group (tgmux admin), or enter the group id here (starts with -100)`,
   'automation.group.setup.badId': 'The workspace group id must be a number starting with -100 (forward a group message to a bot like @userinfobot to find it, or just send /workspace in the group)',
-  'automation.group.setup.heading': '/g workspace (optional)',
+  'automation.group.setup.heading': '/g topic workspace (optional)',
   'automation.group.setup.change': 'Current workspace is {cur}. Change it?',
   'automation.group.setup.setNow': 'Set the workspace group id now?',
   'automation.group.setup.askId': 'Workspace group id (leave blank to skip)',
   'automation.group.doctor.ws': '/g workspace',
-  'automation.group.doctor.wsUnset': 'not set: /g only works in forum groups or private chat topics',
-  'automation.group.doctor.wsUnsetHint': 'Create a group with Topics, make the bot an admin (Manage topics), and send /workspace in the group',
+  'automation.group.doctor.wsUnset': 'not set (only /g --topic needs one; the default /g creates a group with Telegram\'s picker)',
+  'automation.group.doctor.wsUnsetHint': 'For topic mode: create a group with Topics, make the bot an admin (Manage topics), and send /workspace in the group',
   'automation.group.doctor.wsOffline': '{ws} (not checked online)',
   'automation.group.doctor.wsError': '{ws}: {error}',
   'automation.group.doctor.wsErrorHint': 'Check that the bot is in that group and workspaceChatId is correct (starts with -100)',

@@ -69,7 +69,7 @@ export async function groupChecks(cfg: Config, opts: { token?: string; offline?:
     else if (!r.canManageTopics) out.push({ status: 'fail', title: t('automation.group.doctor.ws'), detail: t('automation.group.doctor.wsNoRights', { title: r.title ?? ws }), hint: t('automation.group.doctor.wsNoRightsHint') });
     else out.push({ status: 'ok', title: t('automation.group.doctor.ws'), detail: t('automation.group.doctor.wsOk', { title: r.title ?? ws }) });
   }
-  const backend = g.backend ?? 'topic';
+  const backend = g.backend ?? 'request_chat';
   // request_chat needs no account; only mtproto / auto use the MTProto library.
   const mt = (b?: string) => b === 'mtproto' || b === 'auto';
   const wants = mt(backend) || cfg.bots?.some((b) => mt(b.groupCreation?.backend));

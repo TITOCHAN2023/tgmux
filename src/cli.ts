@@ -43,7 +43,8 @@ import { boundTelegramCalls, runTelegram } from './tg.js';
 import { becomePrimary } from './hub/primary.js';
 import { registerHubApi } from './hub/dashboard.js';
 // ---- integrations (src/api/, src/hooks/, src/voice/, src/skills/)
-import { apiCmd, hooksCmd, promptCmd, sessionCmd, skillsCmd, upgradeCmd, voiceCmd, webhookCmd } from './api/cli.js';
+import { apiCmd, hooksCmd, promptCmd, sessionCmd, skillsCmd, voiceCmd, webhookCmd } from './api/cli.js';
+import { updateCmd } from './update.js';
 import { createIntegrations, virtualSink } from './api/index.js';
 import { NullTransport } from './api/virtual.js';
 import { isHostCaller, readHostToken } from './api/tokens.js';
@@ -80,7 +81,7 @@ import { decideCmd } from './decide/cli.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = path.join(ROOT, 'bin');
 
-const USAGE = `tgmux — Telegram ↔ Claude Code bridge
+const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
 
   tgmux setup                interactive setup: bot token, default agent, workdir, pairing (--help for flags)
   tgmux pair [--ttl MIN]     mint a one-time pairing code; DM the bot "/pair <code>" to get allowed
@@ -133,7 +134,7 @@ const USAGE = `tgmux — Telegram ↔ Claude Code bridge
   tgmux voice status|tts|asr|disable|test-tts|test-asr   speech to text / voice summaries
   tgmux skills add|list|update|rm|show     install agent skills (claude / codex / agents)
   tgmux prompt show|set|reset|history      override the built-in system prompt
-  tgmux upgrade [--check] [--dry-run]      update tgmux (then: tgmux restart)
+  tgmux update [--check] [--dry-run] [--force]   pull, rebuild and restart the daemon (waits for running turns)
   tgmux plugin list|install|enable|disable|remove|service|skill ...   plugins (tgmux plugin --help)
   tgmux model-proxy status|key set <upstream>   local model API proxy for opted-in agents
   tgmux decide ask|list|cancel|answer ...  (inside a session) ask the owner to decide; answers come back as a message
@@ -233,8 +234,9 @@ async function main(argv: string[]): Promise<number> {
       return voiceCmd(rest);
     case 'prompt':
       return promptCmd(rest);
+    case 'update':
     case 'upgrade':
-      return upgradeCmd(rest, path.resolve(BIN_DIR, '..'));
+      return updateCmd(rest, ROOT);
     case 'group':
       return groupCmd(rest);
     // ---- chat features (package B)
