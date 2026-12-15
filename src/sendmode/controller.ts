@@ -13,8 +13,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { escapeHtml, mdToHtml } from '../render.js';
-import { ReplyStream, splitBody } from '../reply.js';
-import { fmtElapsed } from '../status.js';
+import { ReplyStream, sendReplyFiles, splitBody } from '../reply.js';
 import { footerText, type UsageTotals } from '../usage/ledger.js';
 import { tmux } from '../runners/tmux.js';
 import { log, warn } from '../log.js';
@@ -110,6 +109,8 @@ export interface InboundInfo {
   messageId?: number;
   automated?: boolean;
   silent?: boolean;
+  /** ---- chatcore: spoken to directly (private chat, @bot, reply to the bot). */
+  direct?: boolean;
 }
 
 /** Card for send mode: status only, the answer comes as its own message. */
@@ -138,7 +139,7 @@ export class SendModeController {
   private introduced = new WeakSet<Runner>();
   private sentinelBase = new Map<string, Promise<number>>();
   /** Newest final message per session: keeps 🔁 / 📸 until the next turn starts. */
-  private lastFinal = new Map<string, { target: Target; id: number; html: string; keep?: Button[][] }>();
+  private lastFinal = new Map<string, { target: Target; id: number; html: string; keep?: Button[][]; reply?: ReplyStream }>();
   private buttonSets = new Map<string, ButtonSet>();
   private progressN = 0;
   /** ---- runners: observe mode, sessions whose running turn already sent a `final` via `tgmux send`. */
@@ -199,7 +200,7 @@ export class SendModeController {
     }
     const slash = /^\/[\w:-]+(\s|$)/.test(m.text.trim());
     const expectReply = !slash && !m.silent;
-    const info = { sender: m.sender, replyTo: m.messageId, automated: m.automated };
+    const info = { sender: m.sender, replyTo: m.messageId, automated: m.automated, ...(m.direct ? { direct: true } : {}) };
     const t = this.turn(live.rec.id);
     if (joining && t.open) t.followup(info, expectReply);
     else {
@@ -218,6 +219,7 @@ export class SendModeController {
     const f = this.lastFinal.get(rec.id);
     if (!f) return;
     this.lastFinal.delete(rec.id);
+    if (f.reply) return f.reply.clearButtons(); // ---- chatcore: a standalone final is a finished reply too
     void this.host.tx.edit(f.target, f.id, f.html, f.keep ? { buttons: f.keep } : {}).catch(() => {});
   }
 
@@ -258,12 +260,21 @@ export class SendModeController {
         await this.host.endTurn(live, 'done');
         return true;
       case 'silent': {
-        // botmux: deliberate silence posts nothing. The card is closed and removed where Telegram allows.
+        // ---- chatcore (botmux 「本轮已结束（AI 判断无需回复）」): spoken to directly (private chat, @bot,
+        // reply to the bot) the card stays as a small 「完成 · 無需回覆」 without buttons; any other
+        // group message gets a reaction instead and the card is removed.
         t.close();
-        if (card) card.bodyHint = tr('integrations.sendmode.card.nothingToReply');
-        await this.host.endTurn(live, 'done');
-        const del = this.host.tx.deleteMessage?.bind(this.host.tx);
-        if (card && del) for (const id of card.snapshot().msgIds) await del(live.rec.target, id).catch(() => {});
+        const direct = !!t.info.direct || !t.info.replyTo || !card;
+        if (card) {
+          card.bodyHint = '';
+          card.noButtons = true;
+        }
+        await this.host.endTurn(live, 'done', tr('turn.silent.note'));
+        if (!direct && card) {
+          const del = this.host.tx.deleteMessage?.bind(this.host.tx);
+          if (del) for (const id of card.snapshot().msgIds) await del(live.rec.target, id).catch(() => {});
+          await this.host.tx.react(live.rec.target, t.info.replyTo!, '👌').catch(() => {});
+        }
         return true;
       }
       case 'fallback': {
@@ -406,7 +417,8 @@ export class SendModeController {
       await this.host.finishCard(live, card);
       ids.push(...card.snapshot().msgIds);
       if (ids.length) this.host.onFinal?.(rec, ids[ids.length - 1]);
-      for (const f of files) await this.host.tx.sendFile(target, f);
+      // ---- chatcore: the final's files reply to it (images as an album)
+      await sendReplyFiles(this.host.tx, target, files, ids[ids.length - 1] ?? t.info.replyTo);
     } else if (card && kind === 'progress' && !files.length && !userRows.length && !mentions.length) {
       card.breakText();
       card.text(text);
@@ -420,7 +432,8 @@ export class SendModeController {
       const r = tracked ? t.record(kind, text) : { hint: (this.send ? 'standalone' : kind) as AfterSendHintKey, advanced: false };
       hintKey = r.hint;
       if (tracked) this.persist(live);
-      const open = live.reply?.running ? live.reply : undefined;
+      // ---- chatcore: a final (of an earlier message of this turn) is an answer, not a step of the running card
+      const open = live.reply?.running && kind !== 'final' ? live.reply : undefined;
       if (open) {
         const id = `send-${++this.progressN}`;
         const what = tr(kind === 'final' ? 'integrations.sendmode.card.kindFinal' : kind === 'auxiliary' ? 'integrations.sendmode.card.kindAuxiliary' : 'integrations.sendmode.card.kindMessage');
@@ -442,62 +455,83 @@ export class SendModeController {
     };
   }
 
-  /** A send as its own Telegram message(s): Markdown → HTML, chunked; a tracked final gets footer and 🔁 / 📸. */
+  /**
+   * A send as its own Telegram message(s). A tracked final is rendered like the status card's final
+   * (same renderer: rich in private chats, header, footer, 🔁 / 📸); anything else is Markdown → HTML,
+   * chunked. Files reply to the message they belong to; one file with a short text carries it as its caption.
+   */
   private async standalone(
     live: SendLive,
     t: SendTurn,
     o: { kind: ResponseKind; text: string; files: string[]; target: Target; mentions: Mention[]; userRows: Button[][]; tracked: boolean; dm: boolean; source: 'agent' | 'fallback' },
   ): Promise<number[]> {
-    const rec = live.rec;
-    const finalTurn = o.kind === 'final' && o.tracked && !o.dm;
-    let footer = '';
-    let finalButtons: Button[] | undefined;
-    const extras = finalTurn ? this.host.finalExtras?.(rec) : undefined;
-    const keepRows = [...o.userRows, ...(extras?.rows ?? [])];
-    if (finalTurn) {
-      const parts = [`✅ ${rec.agent}`, fmtElapsed(this.now() - t.startedAt)];
-      const u = this.host.showUsage() ? footerText(live.turnUsage, live.turnCtx) : '';
-      if (u) parts.push(u);
-      if (o.source === 'fallback') parts.push(tr('integrations.sendmode.footer.protocolFinal'));
-      if (extras?.footer) parts.push(extras.footer);
-      footer = `<i>${escapeHtml(parts.join(' · '))}</i>`;
-      finalButtons = [{ text: tr('integrations.sendmode.btn.retry'), data: `retry:${rec.id}` }];
-      if (this.host.isTmux(rec)) finalButtons.push({ text: tr('integrations.sendmode.btn.shot'), data: `shot:${rec.id}` });
-    }
+    if (o.kind === 'final' && o.tracked && !o.dm) return this.standaloneFinal(live, t, o);
     const mentionHtml = o.mentions.map((m) => m.html).join(' ');
     const replyTo = o.kind === 'final' && !o.dm ? t.info.replyTo : undefined;
     const ids: number[] = [];
-    let lastHtml = '';
-    const tailRows = [...keepRows, ...(finalButtons ? [finalButtons] : [])];
     const chunks = o.text.trim() ? splitBody(o.text) : [];
+    const firstHtml = chunks.length === 1 ? [mentionHtml, mdToHtml(chunks[0])].filter(Boolean).join('\n') : '';
+    // ---- chatcore: one file + a short text: the text is the file's caption (Telegram caption ≤ 1024)
+    if (o.files.length === 1 && chunks.length <= 1 && !o.userRows.length && firstHtml.length <= 1000) {
+      await this.host.tx.sendFile(o.target, o.files[0], firstHtml || undefined, { ...(replyTo ? { replyTo } : {}), ...(firstHtml ? { html: true } : {}) });
+      return ids;
+    }
     if (!chunks.length && (mentionHtml || !o.files.length)) chunks.push('');
     for (let i = 0; i < chunks.length; i++) {
       const lastChunk = i === chunks.length - 1;
       let html = chunks[i] ? mdToHtml(chunks[i]) : '';
       if (i === 0 && mentionHtml) html = html ? `${mentionHtml}\n${html}` : mentionHtml;
-      if (lastChunk && footer && !o.files.length) html = html ? `${html}\n\n${footer}` : footer;
       if (!html) continue;
-      const rows = lastChunk ? (o.files.length ? o.userRows : tailRows) : [];
-      const id = await this.host.tx.send(o.target, html, {
-        plain: chunks[i] || undefined,
-        ...(rows.length ? { buttons: rows } : {}),
-        ...(i === 0 && replyTo ? { replyTo } : {}),
-      });
-      ids.push(id);
-      lastHtml = html;
+      const rows = lastChunk && !o.files.length ? o.userRows : [];
+      ids.push(
+        await this.host.tx.send(o.target, html, {
+          plain: chunks[i] || undefined,
+          ...(rows.length ? { buttons: rows } : {}),
+          ...(i === 0 && replyTo ? { replyTo } : {}),
+        }),
+      );
     }
-    for (const f of o.files) await this.host.tx.sendFile(o.target, f);
-    if (o.files.length && (footer || (!ids.length && o.userRows.length))) {
-      const html = footer || '📎';
-      const rows = [...(ids.length ? extras?.rows ?? [] : keepRows), ...(finalButtons ? [finalButtons] : [])];
-      ids.push(await this.host.tx.send(o.target, html, rows.length ? { buttons: rows } : {}));
-      lastHtml = html;
-    }
-    if (finalTurn && ids.length) {
+    await sendReplyFiles(this.host.tx, o.target, o.files, ids[ids.length - 1] ?? replyTo);
+    if (o.files.length && o.userRows.length) ids.push(await this.host.tx.send(o.target, '📎', { buttons: o.userRows, ...(ids.length ? { replyTo: ids[ids.length - 1] } : {}) }));
+    return ids;
+  }
+
+  /** ---- chatcore: a tracked final outside the card: a finished reply in the card's own format. */
+  private async standaloneFinal(
+    live: SendLive,
+    t: SendTurn,
+    o: { text: string; files: string[]; target: Target; mentions: Mention[]; userRows: Button[][]; source: 'agent' | 'fallback' },
+  ): Promise<number[]> {
+    const rec = live.rec;
+    const extras = this.host.finalExtras?.(rec);
+    const tmuxed = this.host.isTmux(rec);
+    const reply = new ReplyStream(this.host.tx, o.target, {
+      intervalMs: 0,
+      tickMs: 0,
+      agent: rec.agent,
+      retryData: `retry:${rec.id}`,
+      ...(tmuxed ? { shotData: `shot:${rec.id}` } : {}),
+      replyTo: t.info.replyTo,
+      rich: live.reply ? live.reply.rich : o.target.chatId > 0,
+      resume: { startedAt: t.startedAt || this.now(), msgIds: [] },
+    });
+    const body = [o.mentions.map((m) => m.md).join(' '), o.text.trim() ? o.text : o.files.length ? tr('integrations.sendmode.card.attachmentsBelow') : ''].filter(Boolean).join('\n');
+    reply.replaceText(body);
+    const keepRows = [...o.userRows, ...(extras?.rows ?? [])];
+    if (keepRows.length) reply.extraButtons = keepRows;
+    const sig = [o.source === 'fallback' ? tr('integrations.sendmode.footer.protocolFinal') : '', extras?.footer ?? ''].filter(Boolean).join(' · ');
+    if (sig) reply.signature = sig;
+    const u = this.host.showUsage() ? footerText(live.turnUsage, live.turnCtx) : '';
+    if (u) reply.setUsage(u);
+    await reply.finish('done');
+    reply.dispose();
+    const ids = reply.snapshot().msgIds;
+    const last = ids[ids.length - 1];
+    await sendReplyFiles(this.host.tx, o.target, o.files, last ?? t.info.replyTo);
+    if (last !== undefined) {
       this.onNewCard(rec); // an older standalone final loses its buttons
-      const keep = o.files.length ? extras?.rows ?? [] : keepRows;
-      this.lastFinal.set(rec.id, { target: o.target, id: ids[ids.length - 1], html: lastHtml, ...(keep.length ? { keep } : {}) });
-      this.host.onFinal?.(rec, ids[ids.length - 1]);
+      this.lastFinal.set(rec.id, { target: o.target, id: last, html: '', reply });
+      this.host.onFinal?.(rec, last);
     }
     return ids;
   }

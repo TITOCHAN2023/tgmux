@@ -84,6 +84,27 @@ test('hook perm-claude: deny', async () => {
   assert.equal(JSON.parse(h.out()).hookSpecificOutput.decision.behavior, 'deny');
 });
 
+test('hook perm-claude: a text reply while the card is open denies with that text as the reason (botmux)', async () => {
+  const payload = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/claude-permission-request.json'), 'utf8'));
+  const h = runHook('perm-claude', { ...payload, tool_name: 'Edit', permission_suggestions: [] });
+  const m = await waitFor(/要求權限：Edit/);
+  const reacted: string[] = [];
+  const react = tx.react;
+  tx.react = async (_t: unknown, _id: number, e: string) => void reacted.push(e);
+  try {
+    await mgr.onMessage({ target: { chatId: 77 }, text: 'do not touch that file', messageId: 555, fromId: 1 } as any);
+    await h.exit;
+  } finally {
+    tx.react = react;
+  }
+  const d = JSON.parse(h.out()).hookSpecificOutput.decision;
+  assert.equal(d.behavior, 'deny');
+  assert.match(d.message, /do not touch that file/);
+  assert.deepEqual(reacted, ['✍']);
+  const closed = [...msgs.values()].find((x) => x.html.startsWith(m.html.split('\n')[0]) && /已拒絕：do not touch that file/.test(x.html));
+  assert.ok(closed, 'the card says what was said');
+});
+
 test('hook ask-opencode: answers directive for the plugin', async () => {
   const h = runHook('ask-opencode', {
     hook_event_name: 'question.asked',

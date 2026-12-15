@@ -1,13 +1,21 @@
 import { chatBudget, type ChatBudget } from './chat-budget.js';
-import { chunkMarkdown, escapeHtml, mdToHtml } from './render.js';
+import { chunkMarkdown, escapeHtml, markdownImagePaths, mdToHtml } from './render.js';
 import { isRichUnsupported, panelToRich, RICH_BODY_CHUNK, RICH_MAX, richSafeMarkdown, richState } from './rich.js';
 import { isRunning, isStalled, STALL_MS, statusPanel, type Phase, type StatusModel, type ToolEntry } from './status.js';
 import type { Target } from './store.js';
 import type { Button, Transport } from './transport.js';
 import { log, warn } from './log.js';
-import { t } from './i18n/index.js';
+import { t, tDyn } from './i18n/index.js';
+// ---- chatcore: failure card (botmux classification), long replies as answer.md
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { failureCauseKey, turnRetryOffer, type FailureInfo, type TurnRetryOffer } from './error-classify.js';
 
-export type EndState = 'done' | 'error' | 'interrupted';
+export type EndState = 'done' | 'error' | 'interrupted' | 'limited';
+
+/** ---- chatcore: HTML mode, past this many pages the finished reply folds the rest and attaches answer.md. */
+export const LONG_REPLY_PAGES = 3;
 
 /** Telegram's message limit; HTML length is an upper bound of the parsed length. */
 const TG_MAX = 4096;
@@ -56,6 +64,20 @@ export interface ReplyOpts {
   budget?: ChatBudget;
   /** Never posted (silent automated turn): nothing to persist or resume. */
   silent?: boolean;
+  // ---- chatcore
+  /** The CLI is still booting: the card opens as 「啟動中」 until started() or the first event. */
+  starting?: boolean;
+  /** Time zone for clock times on the card (limit reset). Default: host. */
+  timeZone?: string;
+  /** Local images the answer shows as ![alt](/path) are sent after it when this allows the file. */
+  allowFile?: (file: string) => boolean;
+}
+
+/** ---- chatcore: what finish() can say about how the turn ended. */
+export interface FinishOpts {
+  repost?: boolean;
+  /** A failed turn, classified (src/error-classify.ts): human reason in the header, raw error collapsed. */
+  failure?: FailureInfo;
 }
 
 /** What survives a daemon restart: where the reply lives and when the turn started. */
@@ -121,6 +143,14 @@ export class ReplyStream {
   private richFailed = false;
   private repostPending = false;
   private budget: ChatBudget;
+  // ---- chatcore
+  private failure?: FailureInfo;
+  private retryOffer?: TurnRetryOffer;
+  private retryTimer?: NodeJS.Timeout;
+  private answerDocSent = false;
+  private imagesSent = false;
+  /** Finished without any buttons (botmux 「AI 判斷無需回覆」 card). */
+  noButtons = false;
 
   constructor(
     private tx: Transport,
@@ -129,6 +159,7 @@ export class ReplyStream {
   ) {
     this.startedAt = this.lastProgress = this.now();
     this.budget = opts.budget ?? chatBudget;
+    if (opts.starting) this.phase = 'starting'; // ---- chatcore
     if (opts.resume) {
       this.startedAt = opts.resume.startedAt;
       this.msgIds = [...opts.resume.msgIds];
@@ -197,6 +228,14 @@ export class ReplyStream {
   /** Send the placeholder right away so the user sees the turn started. */
   begin(): Promise<void> {
     return this.enqueue();
+  }
+
+  /** ---- chatcore: the CLI is up (cold start over): 「啟動中」 → 「思考中」. */
+  started(): void {
+    if (this.phase !== 'starting') return;
+    this.phase = 'thinking';
+    this.progress();
+    this.schedule();
   }
 
   text(delta: string): void {
@@ -277,7 +316,7 @@ export class ReplyStream {
   }
 
   private setPhase(p: Phase): void {
-    if (this.phase === 'waiting') this.beforeWait = p;
+    if (this.phase === 'waiting') this.beforeWait = p === 'starting' ? 'thinking' : p;
     else this.phase = p;
   }
 
@@ -285,14 +324,53 @@ export class ReplyStream {
    * End the turn. `repost`: the reply's messages are re-sent below everything posted since
    * (live screenshots) and the old ones deleted, so the final answer is the last message.
    */
-  async finish(state: EndState, note?: string, opts?: { repost?: boolean }): Promise<void> {
+  async finish(state: EndState, note?: string, opts?: FinishOpts): Promise<void> {
     if (!this.running) return;
     if (opts?.repost && this.msgIds.length && this.tx.deleteMessage) this.repostPending = true;
     this.phase = state;
     this.endedAt = this.now();
     this.note = note;
+    // ---- chatcore: a classified failure (botmux failure card): reason, retry offer, reset time
+    const f = opts?.failure;
+    if (f && state !== 'interrupted') {
+      this.failure = f;
+      this.phase = f.state === 'limited' ? 'limited' : 'error';
+      this.retryOffer = turnRetryOffer(f);
+      const reason = tDyn(failureCauseKey(f.code));
+      const at = f.retryAtMs !== undefined ? this.clock(f.retryAtMs) : '';
+      this.note = [reason, at ? t('turn.failure.retryAt', { at }) : f.state === 'limited' ? t('turn.failure.limitNoTime') : ''].filter(Boolean).join(' · ');
+      if (f.state === 'limited' && f.retryAtMs !== undefined) {
+        const wait = Math.max(0, f.retryAtMs - this.now());
+        this.retryTimer = setTimeout(() => this.markRetryReady(), Math.min(wait, 2 ** 31 - 1));
+        this.retryTimer.unref?.();
+      }
+    }
     this.stopTimers();
     await this.enqueue();
+  }
+
+  /** ---- chatcore: limit reset time reached: 限額已達 → 可重試 (the 🔁 appears). */
+  markRetryReady(): void {
+    if (this.phase !== 'limited') return;
+    this.phase = 'retryReady';
+    this.note = t('turn.failure.retryReadyNote');
+    void this.enqueue();
+  }
+
+  /** Classified failure of the finished turn (tests / status). */
+  get failureInfo(): FailureInfo | undefined {
+    return this.failure;
+  }
+
+  private clock(ms: number): string {
+    const tz = this.opts.timeZone;
+    const o: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hour12: false, ...(tz ? { timeZone: tz } : {}) };
+    if (ms - this.now() > 20 * 3_600_000) Object.assign(o, { month: '2-digit', day: '2-digit' });
+    try {
+      return new Intl.DateTimeFormat('en-GB', o).format(new Date(ms));
+    } catch {
+      return new Date(ms).toISOString().slice(11, 16);
+    }
   }
 
   /** Token / context usage shown in the final footer. May arrive after finish(); then the footer is edited once more. */
@@ -328,6 +406,7 @@ export class ReplyStream {
   /** Stop timers without touching the messages (daemon shutdown). */
   dispose(): void {
     this.stopTimers();
+    clearTimeout(this.retryTimer); // ---- chatcore
   }
 
   /** Daemon shutdown: push the current state out (pending throttled edit), then stop the timers. */
@@ -357,6 +436,7 @@ export class ReplyStream {
       thinking: this.thinking,
       note: this.note,
       ...(this.background ? { background: this.background } : {}),
+      ...(this.failure?.raw ? { detail: `<blockquote expandable>${escapeHtml(this.failure.raw.slice(0, 1500))}</blockquote>` } : {}), // ---- chatcore
       ...(stall > 0 && this.running && idle >= stall ? { stalledMs: Math.max(idle, STALL_MS), stallHint: this.stallHint() } : {}),
     };
   }
@@ -430,9 +510,11 @@ export class ReplyStream {
       if (o.restartData && isStalled(this.model())) rows.push([{ text: t('core.reply.btn.restart'), data: o.restartData }]);
       return rows.length ? rows : undefined;
     }
-    if (this.buttonsCleared) return this.extraButtons?.length ? this.extraButtons : undefined;
+    if (this.buttonsCleared || this.noButtons) return this.extraButtons?.length ? this.extraButtons : undefined;
     const row: Button[] = [];
-    if (o.retryData) row.push({ text: t('core.reply.btn.retry'), data: o.retryData });
+    // ---- chatcore: no 🔁 while a limit holds, nor when re-sending cannot help (auth, invalid request)
+    const retry = this.phase === 'limited' ? false : this.phase === 'error' && this.failure ? this.retryOffer !== 'none' : true;
+    if (o.retryData && retry) row.push({ text: t('core.reply.btn.retry'), data: o.retryData });
     if (o.shotData) row.push({ text: t('core.reply.btn.shot'), data: o.shotData });
     const rows = [...(this.extraButtons ?? []), ...(row.length ? [row] : [])];
     return rows.length ? rows : undefined;
@@ -448,6 +530,7 @@ export class ReplyStream {
   pages(): string[] {
     const raw = this.raw();
     const bodies = raw ? splitBody(raw) : [''];
+    if (!this.running && bodies.length > LONG_REPLY_PAGES) return this.longPages(bodies); // ---- chatcore
     const footer = this.footer();
     const lastBody = bodies[bodies.length - 1];
     const lastHtml = lastBody ? mdToHtml(lastBody) : this.running ? '' : t('core.reply.noTextHtml');
@@ -456,6 +539,57 @@ export class ReplyStream {
     const panel = statusPanel(this.model(), budget);
     pages.push([panel, lastHtml, footer].filter(Boolean).join('\n\n'));
     return pages;
+  }
+
+  /**
+   * ---- chatcore: a finished reply longer than LONG_REPLY_PAGES (botmux: over the card limit the answer
+   * becomes a Markdown attachment): page 1 as usual, the rest folded into an expandable quote on the
+   * last message (as much as fits), and the whole answer as answer.md (sent once, replying to it).
+   */
+  private longPages(bodies: string[]): string[] {
+    const footer = this.footer();
+    const panel = statusPanel(this.model(), 1200);
+    const note = `<i>${escapeHtml(t('turn.long.note', { pages: bodies.length }))}</i>`;
+    const room = TG_MAX - panel.length - footer.length - note.length - 80;
+    const rest = bodies.slice(1).join('\n\n');
+    // Cut on the escaped length (entities make HTML longer than the text), at a word boundary.
+    let html = escapeHtml(rest);
+    if (html.length > room) {
+      let cut = Math.max(0, room - 1);
+      for (;;) {
+        html = escapeHtml(rest.slice(0, cut).replace(/\s+\S*$/, '')) + '…';
+        if (html.length <= room || cut <= 0) break;
+        cut = Math.floor((cut * room) / html.length) - 1;
+      }
+    }
+    const quote = `<blockquote expandable>${html}</blockquote>`;
+    return [mdToHtml(bodies[0]), [panel, quote, note, footer].filter(Boolean).join('\n\n')];
+  }
+
+  /** ---- chatcore: the long answer as answer.md, replying to the reply's last message. */
+  private async sendAnswerDoc(): Promise<void> {
+    if (this.answerDocSent || this.running || this.rich || !this.msgIds.length) return;
+    const raw = this.raw();
+    if (!raw || splitBody(raw).length <= LONG_REPLY_PAGES) return;
+    this.answerDocSent = true;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-answer-'));
+    const file = path.join(dir, 'answer.md');
+    try {
+      fs.writeFileSync(file, raw + '\n', { mode: 0o600 });
+      await this.tx.sendFile(this.target, file, undefined, { replyTo: this.msgIds[this.msgIds.length - 1] });
+    } catch (e: any) {
+      warn('send answer.md', e?.description || e?.message || e);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** ---- chatcore: local images of the answer (![alt](/path)) as photos replying to it; several as an album. */
+  private async sendImages(): Promise<void> {
+    if (this.imagesSent || this.running || !this.opts.allowFile || !this.msgIds.length) return;
+    this.imagesSent = true;
+    const files = markdownImagePaths(this.raw()).filter((f) => this.opts.allowFile!(f)).slice(0, 20);
+    await sendReplyFiles(this.tx, this.target, files, this.msgIds[this.msgIds.length - 1]).catch((e) => warn('send answer images', e?.description || e?.message || e));
   }
 
   /** Rich messages in use for this reply (asked for, supported by the transport, not refused). */
@@ -528,6 +662,8 @@ export class ReplyStream {
     }
     for (const id of stale) await this.tx.deleteMessage?.(this.target, id).catch((e) => warn('delete old reply message', e?.description || e?.message || e));
     if (changed || stale.length) this.opts.onState?.(this.snapshot());
+    if (!rich && !this.running) await this.sendAnswerDoc(); // ---- chatcore
+    if (!this.running) await this.sendImages(); // ---- chatcore
   }
 
   /** Native draft content: status header, tool steps, thinking and the tail of the reply text. */
@@ -584,6 +720,45 @@ export class ReplyStream {
       this.opts.onState?.(this.snapshot());
       return false;
     }
+  }
+}
+
+/**
+ * ---- chatcore: files that belong to a reply, replying to it (botmux embeds a final's images in its card):
+ * photos as albums of up to 10 (one photo alone), other files as documents.
+ */
+export async function sendReplyFiles(tx: Transport, target: Target, files: string[], replyTo: number | undefined, captionHtml?: string): Promise<void> {
+  const isImage = (f: string) => /\.(png|jpe?g|webp)$/i.test(f) && safeSize(f) < 10 * 1024 * 1024;
+  const images = files.filter(isImage);
+  const docs = files.filter((f) => !isImage(f));
+  let caption = captionHtml;
+  const take = () => {
+    const c = caption;
+    caption = undefined;
+    return c;
+  };
+  for (let i = 0; i < images.length; i += 10) {
+    const group = images.slice(i, i + 10);
+    if (group.length >= 2 && tx.sendMediaGroup) {
+      const c = take();
+      await tx.sendMediaGroup(target, group, { replyTo, ...(c ? { caption: c } : {}) });
+    } else
+      for (const f of group) {
+        const c = take();
+        await tx.sendFile(target, f, c, { replyTo, ...(c ? { html: true } : {}) });
+      }
+  }
+  for (const f of docs) {
+    const c = take();
+    await tx.sendFile(target, f, c, { replyTo, ...(c ? { html: true } : {}) });
+  }
+}
+
+function safeSize(f: string): number {
+  try {
+    return fs.statSync(f).size;
+  } catch {
+    return Infinity;
   }
 }
 

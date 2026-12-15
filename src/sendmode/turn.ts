@@ -31,6 +31,8 @@ export interface TurnInfo {
   sender?: SenderInfo;
   replyTo?: number;
   automated?: boolean;
+  /** ---- chatcore: the message spoke to the bot directly (private chat, @bot, reply to the bot). */
+  direct?: boolean;
 }
 
 /** What survives a daemon restart (store TurnState.send): the sends of the turn, not their text. */

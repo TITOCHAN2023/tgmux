@@ -16,15 +16,18 @@ import { escapeHtml } from './render.js';
 import { isRichUnsupported, richState } from './rich.js';
 import type { Target } from './store.js';
 import type { ReplyRef } from './history/types.js';
-import type { DraftOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
+import type { DraftOpts, FileOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
 import type { CommandMeta, RouteMessage } from './group/types.js';
 import type { ChatCmdCtx, ChatTgHooks, UserRef, Verdict } from './chatcmd/types.js';
 // ---- events (src/events.ts) / integrations (src/hooks/telegram.ts, src/voice/)
 import { onMyChatMember } from './hooks/telegram.js';
 import { getDefaultLocale, SUPPORTED_LOCALES, t, withLocale, type Locale } from './i18n/index.js';
 import { rememberLanguageCode } from './i18n/resolve.js';
+import { batchMarkdown, InboundCoalescer } from './inbound.js'; // ---- chatcore
 
 const MAX_DOWNLOAD = 20 * 1024 * 1024; // Bot API getFile limit
+
+type TgMessage = NonNullable<Context['message']>;
 
 /** Per-call limit for Telegram API calls once the daemon is shutting down. */
 export const SHUTDOWN_API_TIMEOUT_MS = 3000;
@@ -77,6 +80,15 @@ function isParseError(e: unknown): boolean {
   return e instanceof GrammyError && /can't parse entities|unsupported start tag|can't find end/i.test(e.description);
 }
 
+/** ---- chatcore: sent as a photo (album-capable) rather than a document. */
+export function isPhotoFile(file: string): boolean {
+  try {
+    return /\.(png|jpe?g|webp)$/i.test(file) && fs.statSync(file).size < 10 * 1024 * 1024;
+  } catch {
+    return false;
+  }
+}
+
 function isNotModified(e: unknown): boolean {
   return e instanceof GrammyError && /message is not modified/i.test(e.description);
 }
@@ -122,14 +134,37 @@ export class TelegramTransport implements Transport {
     }
   }
 
-  async sendFile(t: Target, file: string, caption?: string): Promise<void> {
-    const input = new InputFile(fs.createReadStream(file), path.basename(file));
-    const extra = { ...this.thread(t), ...(caption ? { caption: caption.slice(0, 1000) } : {}) };
-    if (/\.(png|jpe?g|webp|gif)$/i.test(file) && fs.statSync(file).size < 10 * 1024 * 1024) {
-      await this.bot.api.sendPhoto(t.chatId, input, extra);
-    } else {
-      await this.bot.api.sendDocument(t.chatId, input, extra);
+  async sendFile(t: Target, file: string, caption?: string, opts?: FileOpts): Promise<void> {
+    const extra = {
+      ...this.thread(t),
+      ...(caption ? { caption: caption.slice(0, 1024), ...(opts?.html ? { parse_mode: 'HTML' as const } : {}) } : {}),
+      ...(opts?.replyTo ? { reply_parameters: { message_id: opts.replyTo, allow_sending_without_reply: true } } : {}),
+    };
+    const go = async (x: typeof extra) => {
+      const input = new InputFile(fs.createReadStream(file), path.basename(file));
+      if (isPhotoFile(file)) await this.bot.api.sendPhoto(t.chatId, input, x);
+      else await this.bot.api.sendDocument(t.chatId, input, x);
+    };
+    try {
+      await go(extra);
+    } catch (e) {
+      // ---- chatcore: an HTML caption Telegram cannot parse goes out as plain text
+      if (!opts?.html || !isParseError(e)) throw e;
+      await go({ ...extra, caption: caption!.replace(/<[^>]+>/g, '').slice(0, 1024), parse_mode: undefined } as typeof extra);
     }
+  }
+
+  /** ---- chatcore: images of one answer as an album (2–10 per call). */
+  async sendMediaGroup(t: Target, files: string[], opts?: FileOpts & { caption?: string }): Promise<void> {
+    const media = files.slice(0, 10).map((f, i) => ({
+      type: 'photo' as const,
+      media: new InputFile(fs.createReadStream(f), path.basename(f)),
+      ...(i === 0 && opts?.caption ? { caption: opts.caption.slice(0, 1024), parse_mode: 'HTML' as const } : {}),
+    }));
+    await this.bot.api.sendMediaGroup(t.chatId, media, {
+      ...this.thread(t),
+      ...(opts?.replyTo ? { reply_parameters: { message_id: opts.replyTo, allow_sending_without_reply: true } } : {}),
+    });
   }
 
   async typing(t: Target): Promise<void> {
@@ -211,8 +246,7 @@ export class TelegramTransport implements Transport {
 }
 
 /** Where a message belongs: the chat, plus the topic if it was posted inside one. */
-function targetOf(ctx: Context, bot?: string): Target | undefined {
-  const msg = ctx.message;
+function targetOf(msg: Context['message'], bot?: string): Target | undefined {
   if (!msg) return undefined;
   const threadId = msg.is_topic_message ? msg.message_thread_id : undefined;
   return { chatId: msg.chat.id, threadId, ...(bot ? { bot } : {}) };
@@ -397,8 +431,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   const mentionRe = new RegExp(`@${me.username}\\b`, 'gi');
 
-  const addressed = (ctx: Context, text: string, target: Target): boolean => {
-    const msg = ctx.message!;
+  const addressed = (msg: TgMessage, text: string, target: Target): boolean => {
     if (msg.chat.type === 'private') return true;
     if (text.startsWith('/')) return true;
     if (mentionRe.test(text)) return true;
@@ -459,15 +492,35 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       await sendTermLink(bot, tx, manager, target, ctx.callbackQuery.message?.chat.type === 'private', ctx.from.id);
       return;
     }
-    return ctx.answerCallbackQuery({ text: await manager.onButton(data, ctx.from.id) });
+    return ctx.answerCallbackQuery({ text: await manager.onButton(data, ctx.from.id, [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || ctx.from.username) });
   });
+
+  // ---- chatcore: albums and bursts of forwards become one turn (src/inbound.ts)
+  const coalescer = new InboundCoalescer<TgMessage>((items) => {
+    const primary = items.find((m) => !m.forward_origin && (m.text ?? m.caption)) ?? items.find((m) => m.caption) ?? items[0];
+    void withLocale(localeOfMsg(primary), () => onIncoming(primary, items)).catch((e) => warn('telegram handler error', e?.message || e));
+  });
+  const localeOfMsg = (m: TgMessage): Locale => {
+    const code = m.from?.is_bot ? undefined : m.from?.language_code;
+    return typeof manager.localeFor === 'function' ? manager.localeFor({ chatId: m.chat.id, ...(hooks.bot?.name ? { bot: hooks.bot.name } : {}) }, code) : getDefaultLocale();
+  };
+  /** ---- chatcore: message ids that started or joined a turn (an edit may trigger the rest once; botmux triggered-message-store). */
+  const triggered = new BoundedIds();
 
   bot.on('message', async (ctx) => {
     const msg = ctx.message;
-    const target = targetOf(ctx, hooks.bot?.name);
+    if (!msg.from || (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id)))) return;
+    if (!(typeof msg.text === 'string' && msg.text.startsWith('/')) && coalescer.offer(msg)) return;
+    await onIncoming(msg);
+  });
+
+  /** One message (or a merged album / forward burst: `batch`, primary included) from a user. */
+  async function onIncoming(msg: TgMessage, batch?: TgMessage[]): Promise<void> {
+    const target = targetOf(msg, hooks.bot?.name);
     if (!target || !msg.from) return;
     // Bots of this daemon hand off in-process; other bots only if listed (Bot API 10.0 bot-to-bot).
     if (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id))) return;
+    const items = batch && batch.length > 1 ? batch : [msg];
     const raw = msg.text ?? msg.caption ?? '';
     // ---- chat features: blocked users are dropped silently; who is who for /grant @username
     const ch = hooks.chat;
@@ -482,7 +535,13 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     }
     // ---- data: quoted message (reply_to), recorded and offered to triggers / the prompt
     const replyTo = quotedRef(msg);
-    const fetchQuoted = replyTo?.attachments?.length ? () => downloadAttachments(bot, token, msg.reply_to_message as any, agent) : undefined;
+    const fetchQuoted = replyTo?.attachments?.length
+      ? () =>
+          downloadAttachments(bot, token, msg.reply_to_message as any, agent).then((r) => {
+            if (!r.files.length && r.failed.length) throw new Error(r.failed.map((f) => f.reason).join('; '));
+            return r.files;
+          })
+      : undefined;
     const record = (attachments?: string[]) => {
       try {
         hooks.onInbound?.({ target, messageId: msg.message_id, from: msg.from!, text: raw, attachments, ts: msg.date * 1000, replyTo, fetchQuoted });
@@ -491,8 +550,10 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       }
     };
     const mentioned = ch ? mentionsOf(msg, { id: me.id, username: me.username }) : undefined;
-    let isAddressed = addressed(ctx, raw, target);
+    let isAddressed = addressed(msg, raw, target);
     mentionRe.lastIndex = 0;
+    // ---- chatcore: spoken to directly (private chat, @bot, reply to the bot): a no-reply turn keeps its card
+    const direct = msg.chat.type === 'private' || new RegExp(`@${me.username}\\b`, 'i').test(raw) || msg.reply_to_message?.from?.id === me.id;
     // chat features: mention mode (always / topic / never / ambient), 1-person groups without @.
     let explicit = isAddressed;
     if (ch && msg.chat.type !== 'private') {
@@ -542,7 +603,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
             accessEvents.emit('admins');
           }
         }
-        await ctx.reply(pair.reply);
+        await bot.api.sendMessage(msg.chat.id, pair.reply);
         return;
       }
       log(`refused user ${msg.from.id} in chat ${msg.chat.id}`);
@@ -550,7 +611,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       if (msg.chat.type === 'private') {
         // chat features: grantRequestToOwnerDm sends the admins a request card.
         const req = ch ? await ch.request({ target, userId: msg.from.id, name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), username: msg.from.username, messageId: msg.message_id, text: raw, chatType: msg.chat.type }).catch(() => '') : '';
-        await ctx.reply(req ? t('chat.tg.refused.withRequest', { req: req.replace(/<[^>]+>/g, ''), id: msg.from.id }) : t('chat.tg.refused.plain', { id: msg.from.id }));
+        await bot.api.sendMessage(msg.chat.id, req ? t('chat.tg.refused.withRequest', { req: req.replace(/<[^>]+>/g, ''), id: msg.from.id }) : t('chat.tg.refused.plain', { id: msg.from.id }));
       }
       return;
     }
@@ -654,7 +715,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     if (cmd) {
       record(fileRefs(msg));
       try {
-        const out = await manager.command(target, cmd[1].toLowerCase(), cmd[2].trim());
+        const out = await manager.command(target, cmd[1].toLowerCase(), cmd[2].trim(), { id: msg.from.id, name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' ') || msg.from.username });
         if (out) await tx.send(target, out); // '' = the manager already replied
         if (out !== undefined || ['stop'].includes(cmd[1].toLowerCase())) return;
       } catch (e: any) {
@@ -669,14 +730,36 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       }
     }
 
+    // ---- chatcore: the prompt keeps hidden URLs, mentions and code (entities), forward origins and
+    // what file-less messages (location, contact, poll …) stand for; an album / burst is one prompt.
+    if (!cmd) text = batchMarkdown(items).replace(mentionRe, '').trim();
+    mentionRe.lastIndex = 0;
     let attachments: string[] = [];
-    try {
-      attachments = await downloadAttachments(bot, token, msg, agent);
-      // data: files of the quoted message come along ("what is in this picture?" as a reply).
-      if (fetchQuoted) attachments.push(...(await fetchQuoted()));
-    } catch (e: any) {
+    const failed: { name: string; reason: string }[] = [];
+    for (const it of items) {
+      const r = await downloadAttachments(bot, token, it, agent);
+      attachments.push(...r.files);
+      failed.push(...r.failed);
+    }
+    // data: files of the quoted message come along ("what is in this picture?" as a reply).
+    if (fetchQuoted) {
+      const r = await fetchQuoted().catch((e: any): string[] => (failed.push({ name: t('turn.inbound.quotedFiles'), reason: e?.message || String(e) }), []));
+      attachments.push(...r);
+    }
+    if (failed.length) {
+      // A failed download never drops the text: the agent is told which file is missing.
+      await tx.send(target, escapeHtml(t('chat.tg.attachFailed', { msg: failed.map((f) => `${f.name} (${f.reason})`).join('; ') })), { replyTo: msg.message_id }).catch(() => {});
+      if (!text && !attachments.length) {
+        record(fileRefs(msg));
+        return;
+      }
+      text = [text, ...failed.map((f) => t('turn.inbound.attachFailed', { name: f.name, reason: f.reason }))].filter(Boolean).join('\n');
+    }
+    if (!cmd && !text && !attachments.length && items.some((m) => m.story || 'paid_media' in m || 'checklist' in m)) {
+      // Content the agent cannot read (a story, paid media …): say so instead of dropping it silently.
       record(fileRefs(msg));
-      await tx.send(target, escapeHtml(t('chat.tg.attachFailed', { msg: e?.message || e })));
+      await tx.react(target, msg.message_id, '🤷').catch(() => {});
+      await tx.send(target, escapeHtml(t('turn.inbound.unsupported')), { replyTo: msg.message_id }).catch(() => {});
       return;
     }
     // ---- integrations: voice / audio → text (src/voice/asr.ts); the file path stays attached
@@ -706,7 +789,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     // sendmode: sender / chat for the <sender> and <chat> envelope
     const from = { id: msg.from.id, name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), username: msg.from.username, isBot: msg.from.is_bot };
     const chat = { type: msg.chat.type, title: 'title' in msg.chat ? msg.chat.title : undefined, topicId: target.threadId };
-    const deliver = () => void manager.onMessage({ target, text: prompt, messageId: msg.message_id, attachments, fromId: msg.from!.id, from, chat }).catch((e) => warn('onMessage', e?.message || e));
+    for (const it of items) triggered.add(`${it.chat.id}:${it.message_id}`);
+    const deliver = () => void manager.onMessage({ target, text: prompt, messageId: msg.message_id, attachments, fromId: msg.from!.id, from, chat, direct }).catch((e) => warn('onMessage', e?.message || e));
     if (ch) {
       if (!verdict.operator) ch.consume(target, msg.from.id, verdict);
       // Serial groups: wait for the running turn instead of joining it.
@@ -719,11 +803,21 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     deliver();
     // After onMessage's synchronous part, so a session created for this message is already active.
     if (!cmd) record(attachments.length ? attachments : undefined);
-  });
+  }
 
   // ---- data: edits replace the recorded text (Telegram sends no update when a message is deleted).
-  bot.on('edited_message', (ctx) => {
+  bot.on('edited_message', async (ctx) => {
     const msg = ctx.editedMessage;
+    // ---- chatcore (botmux im.message.updated_v1): an edit that now addresses the bot (adds @bot) is the
+    // delayed first trigger of a message that never triggered; a message that did is not re-run.
+    if (msg.from && !triggered.has(`${msg.chat.id}:${msg.message_id}`) && msg.chat.type !== 'private' && Date.now() / 1000 - msg.date < 8 * 3600) {
+      const raw = msg.text ?? msg.caption ?? '';
+      const tgt = targetOf(msg as TgMessage, hooks.bot?.name);
+      if (tgt && new RegExp(`@${me.username}\\b`, 'i').test(raw)) {
+        await onIncoming(msg as TgMessage);
+        return;
+      }
+    }
     if (!msg.from || !hooks.onInbound) return;
     if (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id))) return;
     if (msg.chat.type === 'private' && !allowed.has(msg.from.id)) return;
@@ -948,7 +1042,8 @@ async function sendTermLink(bot: Bot, tx: Transport, manager: Manager, target: T
   }
 }
 
-async function downloadAttachments(bot: Bot, token: string, msg: NonNullable<Context['message']>, agent?: HttpsProxyAgent<string>): Promise<string[]> {
+/** ---- chatcore: downloads every file of a message; one that fails is reported, not fatal. */
+async function downloadAttachments(bot: Bot, token: string, msg: NonNullable<Context['message']>, agent?: HttpsProxyAgent<string>): Promise<{ files: string[]; failed: { name: string; reason: string }[] }> {
   const files: { id: string; name: string; size?: number }[] = [];
   if (msg.photo?.length) {
     const p = msg.photo[msg.photo.length - 1];
@@ -958,20 +1053,47 @@ async function downloadAttachments(bot: Bot, token: string, msg: NonNullable<Con
   if (msg.video) files.push({ id: msg.video.file_id, name: msg.video.file_name || `video-${msg.message_id}.mp4`, size: msg.video.file_size });
   if (msg.audio) files.push({ id: msg.audio.file_id, name: msg.audio.file_name || `audio-${msg.message_id}.mp3`, size: msg.audio.file_size });
   if (msg.voice) files.push({ id: msg.voice.file_id, name: `voice-${msg.message_id}.ogg`, size: msg.voice.file_size });
+  // ---- chatcore: round videos and static stickers are files too (a GIF also carries `document`)
+  if (msg.video_note) files.push({ id: msg.video_note.file_id, name: `video-note-${msg.message_id}.mp4`, size: msg.video_note.file_size });
+  if (msg.animation && !msg.document) files.push({ id: msg.animation.file_id, name: msg.animation.file_name || `animation-${msg.message_id}.mp4`, size: msg.animation.file_size });
+  if (msg.sticker && !msg.sticker.is_animated && !msg.sticker.is_video) files.push({ id: msg.sticker.file_id, name: `sticker-${msg.message_id}.webp`, size: msg.sticker.file_size });
   const out: string[] = [];
+  const failed: { name: string; reason: string }[] = [];
   for (const f of files) {
-    if (f.size && f.size > MAX_DOWNLOAD) throw new Error(t('chat.tg.fileTooBig', { name: f.name }));
-    const info = await bot.api.getFile(f.id);
-    if (!info.file_path) throw new Error(`no file_path for ${f.name}`);
-    const dir = path.join(paths.attachments, String(msg.chat.id));
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const dest = path.join(dir, `${Date.now()}-${path.basename(f.name).replace(/[^\w.\-一-鿿]/g, '_')}`);
-    // ---- integrations: honour TGMUX_TELEGRAM_API for file downloads too (local Bot API server, tests)
-    const root = process.env.TGMUX_TELEGRAM_API?.replace(/\/+$/, '') || 'https://api.telegram.org';
-    await download(`${root}/file/bot${token}/${info.file_path}`, dest, root.startsWith('https:') ? agent : undefined);
-    out.push(dest);
+    try {
+      if (f.size && f.size > MAX_DOWNLOAD) throw new Error(t('chat.tg.fileTooBig', { name: f.name }));
+      const info = await bot.api.getFile(f.id);
+      if (!info.file_path) throw new Error(`no file_path for ${f.name}`);
+      const dir = path.join(paths.attachments, String(msg.chat.id));
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const dest = path.join(dir, `${Date.now()}-${path.basename(f.name).replace(/[^\w.\-一-鿿]/g, '_')}`);
+      // ---- integrations: honour TGMUX_TELEGRAM_API for file downloads too (local Bot API server, tests)
+      const root = process.env.TGMUX_TELEGRAM_API?.replace(/\/+$/, '') || 'https://api.telegram.org';
+      await download(`${root}/file/bot${token}/${info.file_path}`, dest, root.startsWith('https:') ? agent : undefined);
+      out.push(dest);
+    } catch (e: any) {
+      failed.push({ name: f.name, reason: e?.description || e?.message || String(e) });
+    }
   }
-  return out;
+  return { files: out, failed };
+}
+
+/** ---- chatcore: message ids seen as triggers (bounded, 8 h; botmux triggered-message-store). */
+class BoundedIds {
+  private m = new Map<string, number>();
+  add(k: string): void {
+    this.m.set(k, Date.now() + 8 * 3600_000);
+    if (this.m.size > 5000) this.m.delete(this.m.keys().next().value!);
+  }
+  has(k: string): boolean {
+    const exp = this.m.get(k);
+    if (exp === undefined) return false;
+    if (exp < Date.now()) {
+      this.m.delete(k);
+      return false;
+    }
+    return true;
+  }
 }
 
 function download(url: string, dest: string, agent?: HttpsProxyAgent<string>): Promise<void> {

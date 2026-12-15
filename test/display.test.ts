@@ -187,7 +187,8 @@ test('reply stream: long output splits under 4096 without losing text', async ()
   const words = Array.from({ length: 3000 }, (_, i) => `w${i}<&>`);
   r.text(words.join(' ') + '\n```\n' + '<tag>&\n'.repeat(400) + '```');
   r.think('t'.repeat(5000));
-  await r.finish('done');
+  await r.begin();
+  await settle();
   const all = [...tx.msgs.values()].map((m) => m.html);
   assert.ok(all.length > 3);
   for (const h of all) assert.ok(h.length <= 4096, `message of ${h.length}`);
@@ -196,6 +197,26 @@ test('reply stream: long output splits under 4096 without losing text', async ()
   assert.equal((joined.match(/&lt;tag&gt;&amp;/g) || []).length, 400);
   assert.match(all[all.length - 1], /…另外 \d+ 個工具/);
   for (const c of splitBody('x'.repeat(10_000))) assert.ok(c.length <= 2800);
+  // Finished (botmux: over the card limit the answer becomes a Markdown file): page 1, the rest folded,
+  // the extra pages deleted, and the whole text as answer.md replying to the last message.
+  const files: { name: string; text: string; replyTo?: number }[] = [];
+  tx.sendFile = async (_t: Target, f: string, _c?: string, o?: { replyTo?: number }) => void files.push({ name: path.basename(f), text: fs.readFileSync(f, 'utf8'), replyTo: o?.replyTo });
+  const deleted: number[] = [];
+  (tx as any).deleteMessage = async (_t: Target, id: number) => void deleted.push(id);
+  await r.finish('done');
+  const ids = r.snapshot().msgIds;
+  assert.equal(ids.length, 2);
+  assert.ok(deleted.length >= 2, `extra pages deleted: ${deleted}`);
+  const last = tx.msgs.get(ids[1])!.html;
+  assert.ok(last.length <= 4096);
+  assert.match(last, /^<b>🟢 完成<\/b>/);
+  assert.match(last, /<blockquote expandable>/);
+  assert.match(last, /answer\.md/);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].name, 'answer.md');
+  assert.equal(files[0].replyTo, ids[1]);
+  for (const i of [0, 1500, 2999]) assert.ok(files[0].text.includes(`w${i}<&>`), `answer.md lost w${i}`);
+  assert.equal((files[0].text.match(/<tag>&/g) || []).length, 400);
 });
 
 test('reply stream: /cot off hides tools and thinking but keeps the state', async () => {

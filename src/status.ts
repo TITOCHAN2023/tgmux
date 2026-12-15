@@ -6,14 +6,15 @@
 import { escapeHtml } from './render.js';
 import { t, type MessageKey } from './i18n/index.js';
 
-export type Phase = 'thinking' | 'tool' | 'writing' | 'waiting' | 'done' | 'error' | 'interrupted';
+// ---- chatcore: 'starting' (cold start), 'limited' / 'retryReady' (botmux 限额已达 → 可重试)
+export type Phase = 'starting' | 'thinking' | 'tool' | 'writing' | 'waiting' | 'done' | 'error' | 'interrupted' | 'limited' | 'retryReady';
 
 /**
  * Header colors follow botmux's stream-status palette (card-builder / stream-status-palette):
  * working blue, needs-you yellow, idle/done green, stalled/failed red, interrupted orange.
  * Telegram has no colored headers, so the color is the leading circle.
  */
-const PHASES: Phase[] = ['thinking', 'tool', 'writing', 'waiting', 'done', 'error', 'interrupted'];
+const PHASES: Phase[] = ['starting', 'thinking', 'tool', 'writing', 'waiting', 'done', 'error', 'interrupted', 'limited', 'retryReady'];
 
 /** Phase → header label, in the active locale (getters, read at render time). */
 export const PHASE_LABEL: Readonly<Record<Phase, string>> = Object.defineProperties(
@@ -59,6 +60,8 @@ export interface StatusModel {
   stallHint?: string;
   /** Background subtasks still running after the main turn ended (botmux 「主回合已結束 · 後台子任務運行中」). */
   background?: number;
+  /** ---- chatcore: HTML block right under the header (a failed turn's raw error, collapsed). */
+  detail?: string;
 }
 
 /** Sub-agent tool calls still in flight. */
@@ -88,7 +91,7 @@ export function toolText(s: string): string {
 }
 
 export function isRunning(p: Phase): boolean {
-  return p !== 'done' && p !== 'error' && p !== 'interrupted';
+  return p !== 'done' && p !== 'error' && p !== 'interrupted' && p !== 'limited' && p !== 'retryReady'; // ---- chatcore: + limited / retryReady
 }
 
 /** The main turn is over but background subtasks still run (shown instead of the done label). */
@@ -155,6 +158,7 @@ export function statusPanel(m: StatusModel, budget: number): string {
   for (const [tools, think, arg] of tries) {
     const parts = [statusHeader(m, arg)];
     if (isStalled(m) && m.stallHint && arg > 0) parts.push(`<i>${escapeHtml(m.stallHint)}</i>`);
+    if (m.detail && arg > 0) parts.push(m.detail); // ---- chatcore
     const tl = toolTimeline(m, tools);
     if (tl) parts.push(tl);
     // While the reply text streams, it speaks for itself.
