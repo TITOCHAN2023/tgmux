@@ -467,14 +467,23 @@ export class E2E {
     this.sock = path.join(this.home, 'd.sock');
     this.tmuxSocket = `tgmux-qa-${name}-${process.pid}`;
     this.fakeLog = path.join(this.home, 'fake.log');
+    this.writeLauncher();
   }
 
-  /** The tgmux command the fake agent runs (the TypeScript sources; no build needed). */
-  private writeFake(): string {
+  /** The tgmux command hooks and the fake agent run (the TypeScript sources; no build needed).
+   *  Written up front: a daemon started with spawn() alone (a hub standby) installs hooks too. */
+  private writeLauncher(): string {
     const dir = path.join(this.home, 'agent');
     fs.mkdirSync(dir, { recursive: true });
     const tg = path.join(dir, 'tgmux');
     fs.writeFileSync(tg, `#!/bin/sh\nexec "${process.execPath}" --import "${TSX}" "${path.join(ROOT, 'src', 'cli.ts')}" "$@"\n`, { mode: 0o755 });
+    return tg;
+  }
+
+  /** The fake claude, wired to this daemon's tgmux launcher and log. */
+  private writeFake(): string {
+    const dir = path.join(this.home, 'agent');
+    const tg = this.writeLauncher();
     const script = path.join(dir, 'claude');
     fs.copyFileSync(path.join(ROOT, 'test', 'fixtures', 'fake-claude.sh'), script);
     fs.chmodSync(script, 0o755);
@@ -494,7 +503,7 @@ export class E2E {
       admins: [OWNER],
       defaultCwd: this.work,
       defaultAgent: 'fake',
-      agents: { fake: { driver: 'claude-tmux', command: [fake], description: 'fake claude' } },
+      agents: { fake: { driver: 'adapter', cli: 'claude-code', command: [fake], description: 'fake claude' } },
       dashboard: { host: '127.0.0.1', port: this.dashPort },
       timezone: 'UTC',
       welcomeDm: false,
@@ -540,6 +549,8 @@ export class E2E {
       TGMUX_BOT_TOKEN: this.bot.token,
       TGMUX_MASTER_KEY: 'e2e-test-master-key-0123456789abcdef',
       TGMUX_TIMEZONE: 'UTC',
+      // Hook commands the adapters install run the test's tgmux (the sources), not a build.
+      TGMUX_LAUNCHER: path.join(this.home, 'agent', 'tgmux'),
       ...bots,
       ...(this.opts.env ?? {}),
     });

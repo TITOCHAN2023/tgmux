@@ -1,3 +1,4 @@
+import { driverKind } from '../config.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { audit } from '../audit.js';
@@ -36,8 +37,8 @@ type Candidate = { kind: 'pane'; pane: PaneInfo } | { kind: 'history'; item: His
 /** Which CLI family an agent belongs to (for matching panes / history). */
 export function cliFamily(spec: AgentSpec | undefined): string | undefined {
   if (!spec) return undefined;
-  if (spec.driver === 'claude-tmux' || spec.driver === 'claude-stream') return 'claude';
-  if (spec.driver === 'codex-tmux' || spec.driver === 'codex-app') return 'codex';
+  if (driverKind(spec) === 'claude-tmux' || spec.driver === 'claude-stream') return 'claude';
+  if (driverKind(spec) === 'codex-tmux' || spec.driver === 'codex-app') return 'codex';
   return path.basename(spec.command[0] ?? '');
 }
 

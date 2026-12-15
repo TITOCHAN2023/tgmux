@@ -1,0 +1,521 @@
+/**
+ * tgmux glue: runs a botmux CliAdapter (src/adapters/cli/) as a tgmux `Runner`.
+ *
+ * This is the part of botmux's worker.ts (a 64k-line process per session) that drives the CLI,
+ * cut down to what a tgmux session needs; everything that talks to the CLI is botmux's own code:
+ *
+ *  - launch: `adapter.buildArgs()` (flags, process-scoped `--settings`, system prompt, plugin dir),
+ *    `adapter.spawnEnv`, per-agent `env` (botmux per-bot `env`, sanitized by core/per-bot-env.ts),
+ *    the global hooks of `adapter.hookInstall` (hook-installer.ts), botmux's tmux backend
+ *    (backend/tmux-pipe-backend.ts: FIFO + pipe-pane output, send-keys / paste-buffer input);
+ *  - startup: botmux's trust-dialog auto-accept (Enter once, 400 ms later), the SessionStart
+ *    `session-ready` gate (when the hook is installed), the startup-blocker notices
+ *    (core/cli-startup-blocker.ts: login / update / terms / API key / permission mode, never answered);
+ *  - input: `adapter.writeInput()` (bracketed paste or chunked typing, submit key, transcript
+ *    confirmation with Enter retries, `recheck`);
+ *  - turn end: botmux's IdleDetector fed the raw pane bytes through the OSC 7501 framing parser,
+ *    with botmux's busy-marker deferral (`busyPattern` on the viewport holds the idle);
+ *  - interrupt: `adapter.interruptKey`; rename: `buildSessionRenameCommand` / `sessionAutoRenameCommand`;
+ *  - usage: the statusline snapshot `tgmux statusline` writes (services/statusline-*.ts).
+ *
+ * tgmux keeps its own reply path (`tgmux send`, routing prompt, per-session skills), CoT side channel
+ * (src/sendmode/cot.ts) and Telegram rendering. Screen dialogs (a permission menu with no hook) are
+ * reported as `prompt` like tgmux's other tmux runners.
+ */
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { createCliAdapterSync } from '../cli/registry.js';
+import type { CliAdapter, CliId } from '../cli/types.js';
+import { withTgmuxSystemPrompt } from '../cli/shared-hints.js';
+import { claudeJsonlPathForSession, DEFAULT_CLAUDE_DATA_DIR, resolveShadowedStatusLine } from '../cli/claude-code.js';
+import { TmuxPipeBackend } from '../backend/tmux-pipe-backend.js';
+import { IdleDetector, stripAnsiScreenText } from '../utils/idle-detector.js';
+import { ProgramStatusFramingStream } from '../utils/program-status-parser.js';
+import { busyProbeRegion } from '../utils/busy-probe.js';
+import { detectCliStartupBlocker, startupBlockerKey } from '../core/cli-startup-blocker.js';
+import { sanitizePerBotEnv } from '../core/per-bot-env.js';
+import { hasInstalledSessionReadyHook, installHook } from '../hook-installer.js';
+import { hookCommandFor } from '../hook-command.js';
+import { readStatuslineSnapshot } from '../services/statusline-snapshot.js';
+import { resolveBotmuxDataDir } from '../core/data-dir.js';
+import { lookupCliDisplayName } from '../cli/display-names.js';
+import { tmuxHasSession, TMUX_SOCKET } from '../../runners/tmux.js';
+import type { Runner, RunnerEvents, RunnerOptions, TurnEnd, UsageDelta } from '../../runners/types.js';
+import { claudeCot, type CotChannel } from '../../sendmode/cot.js';
+import { CLAUDE_ALLOWED, CLAUDE_BACKGROUND, CLAUDE_PROMPT } from '../../sendmode/runners.js';
+import { t } from '../../i18n/index.js';
+import { paths } from '../../config.js';
+import { log, warn } from '../../log.js';
+
+export interface AdapterRunnerOptions extends RunnerOptions {
+  sessionName: string;
+  /** botmux CLI id (`claude-code`, …). */
+  cli: string;
+  /** tgmux session id (statusline snapshot key; the pane's TGMUX_SESSION). */
+  sessionKey?: string;
+  /** `--plugin-dir` with tgmux's skills. */
+  pluginDir?: string;
+  /** Read the CoT side channel (bot option `cotEnabled`, default true). */
+  cot?: boolean;
+  /** Per-agent `env` (botmux per-bot `env`). */
+  agentEnv?: Record<string, unknown>;
+  /** Install the CLI's global hooks (default true). */
+  installHooks?: boolean;
+}
+
+/** botmux worker.ts TRUST_DIALOG_PATTERN. */
+const TRUST_DIALOG_PATTERN = /Yes, I trust this folder|Yes, continue|Trust and continue/;
+/** botmux worker.ts READY_SIGNAL_TIMEOUT_MS. */
+const READY_SIGNAL_TIMEOUT_MS = Number(process.env.TGMUX_TEST_READY_SIGNAL_TIMEOUT_MS) || 45_000;
+/** botmux worker IDLE_PROBE_INTERVAL_MS (busy-marker re-probe). */
+const IDLE_PROBE_INTERVAL_MS = 1000;
+const STARTUP_POLL_MS = 300;
+/** botmux worker SUBMIT_DEFERRED_RECHECK_MS. */
+const SUBMIT_DEFERRED_RECHECK_MS = Number(process.env.TGMUX_TEST_SUBMIT_DEFERRED_RECHECK_MS) || 20_000;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** tgmux-side screen knowledge per CLI: dialogs to forward as `prompt`, background-work footer. */
+const SCREEN_HINTS: Partial<Record<string, { dialog?: RegExp; background?: RegExp; allowedTools?: string[] }>> = {
+  'claude-code': { dialog: CLAUDE_PROMPT, background: CLAUDE_BACKGROUND, allowedTools: CLAUDE_ALLOWED },
+};
+const DEFAULT_DIALOG = /\b(Do you want|Allow|Approve|Proceed)\b.*\?|\(y\/n\)|\[Y\/n\]/i;
+
+export class AdapterRunner implements Runner {
+  readonly persistent = true;
+  readonly adapter: CliAdapter;
+  private backend: TmuxPipeBackend;
+  private detector: IdleDetector;
+  private framing = new ProgramStatusFramingStream();
+  private ready = false;
+  private dead = false;
+  private turn: 'idle' | 'open' = 'idle';
+  private submittedAt = 0;
+  private cliSessionId?: string;
+  private trustHandled = false;
+  private sessionReadySeen = false;
+  private expectReadyHook = false;
+  private spawnedAt = 0;
+  private lastDataAt = 0;
+  private needsPreamble = false;
+  private reportedBlockers = new Set<string>();
+  private prompted = false;
+  private lastScreen = '';
+  private dialogSince = 0;
+  private lastBackground = 0;
+  private timers: NodeJS.Timeout[] = [];
+  private busyProbe?: NodeJS.Timeout;
+  private cot?: CotChannel;
+  private readonly cliName: string;
+
+  constructor(private o: AdapterRunnerOptions, private ev: RunnerEvents) {
+    const bin = o.command[0];
+    this.adapter = createCliAdapterSync(o.cli as CliId, bin);
+    this.cliName = lookupCliDisplayName(o.cli) ?? o.cli;
+    this.backend = new TmuxPipeBackend(o.sessionName);
+    this.detector = new IdleDetector(this.adapter, () => this.backend.captureViewport());
+  }
+
+  private get hints() {
+    return SCREEN_HINTS[this.adapter.id] ?? {};
+  }
+
+  // ------------------------------------------------------------- launch
+
+  async start(): Promise<void> {
+    this.backend.onData((d) => this.onData(d));
+    this.backend.onExit(() => this.onDead());
+    if (tmuxHasSession(this.o.sessionName)) {
+      log(`adapter: reattach ${this.o.sessionName} (${this.adapter.id})`);
+      this.cliSessionId = this.o.resumeId;
+      this.pinTranscript();
+      this.backend.reattach();
+      this.ready = true;
+      this.detector.adoptPromptReady();
+    } else {
+      await this.spawn();
+    }
+    this.startCot();
+    this.every(1000, () => this.watchScreen());
+  }
+
+  private async spawn(): Promise<void> {
+    const a = this.adapter;
+    if (this.o.installHooks !== false && a.hookInstall) {
+      // botmux installs the CLI's hooks globally (idempotent); see docs/guide/agents.md.
+      installHook(a.id, a.hookInstall, hookCommandFor(a.id));
+    }
+    this.expectReadyHook = !!a.injectsReadyHook && !!a.hookInstall && hasInstalledSessionReadyHook(a.hookInstall);
+    const extra = [...this.o.extraArgs];
+    const forkSession = extra.includes('--fork-session');
+    const passArgs = extra.filter((x) => x !== '--fork-session');
+    const resume = !!this.o.resumeId;
+    const sessionId = resume ? this.o.resumeId! : crypto.randomUUID();
+    const disableCliBypass = this.o.permissionMode !== 'bypassPermissions';
+    const agentEnv = sanitizePerBotEnv(this.o.agentEnv ?? {});
+    const settingsFilePath = path.join(paths.run, `${this.o.sessionName}.claude-settings.json`);
+    const args = withTgmuxSystemPrompt(this.o.systemPrompt, () =>
+      a.buildArgs({
+        sessionId,
+        resume,
+        resumeSessionId: resume ? this.o.resumeId : undefined,
+        forkSession,
+        workingDir: this.o.cwd,
+        disableCliBypass,
+        skillPluginDir: this.o.pluginDir,
+        settingsEnv: Object.keys(agentEnv).length ? agentEnv : undefined,
+        settingsFilePath,
+      } as Parameters<CliAdapter['buildArgs']>[0]),
+    );
+    // tgmux: without bypass, keep tgmux's configured permission mode and let its own commands through.
+    if (disableCliBypass && this.hints.allowedTools) args.push('--permission-mode', this.o.permissionMode, '--allowedTools', ...this.hints.allowedTools);
+    args.push(...passArgs);
+    if (!resume || forkSession) {
+      if (!forkSession) this.cliSessionId = sessionId;
+    } else this.cliSessionId = sessionId;
+    this.pinTranscript(sessionId);
+    this.needsPreamble = !a.injectsSessionContext && !resume;
+    const inject: Record<string, string> = { ...agentEnv, ...(a.spawnEnv ?? {}) };
+    if (a.id === 'claude-code') {
+      // botmux: the process-scoped statusLine shadows the user's; `tgmux statusline` forwards to it.
+      const shadowed = resolveShadowedStatusLine({ workingDir: this.o.cwd, userSettingsPath: `${DEFAULT_CLAUDE_DATA_DIR}/settings.json` });
+      if (shadowed.command) inject.TGMUX_STATUSLINE_CHAIN = shadowed.command;
+    }
+    this.spawnedAt = Date.now();
+    await this.backend.spawn(a.resolvedBin, args, { cwd: this.o.cwd, env: this.o.env, cols: 200, rows: 50, sandbox: this.o.sandbox, injectEnv: inject });
+    this.backend.cliCwd = this.o.cwd;
+    const pid = this.backend.getChildPid();
+    if (pid) this.backend.cliPid = pid;
+    log(`adapter: started ${this.o.sessionName}: ${a.id} ${resume ? `--resume ${sessionId}` : sessionId}`);
+    if (this.cliSessionId) this.ev.init(this.cliSessionId);
+    void this.waitStartup();
+  }
+
+  /** botmux: the Claude bridge watches `<data>/projects/<cwd>/<sid>.jsonl` (worker.ts claudeJsonlPath). */
+  private pinTranscript(sid = this.cliSessionId): void {
+    if (!sid || this.adapter.id !== 'claude-code') return;
+    this.backend.claudeJsonlPath = claudeJsonlPathForSession(sid, this.o.cwd);
+  }
+
+  private startCot(): void {
+    if (this.o.cot === false || this.adapter.id !== 'claude-code') return;
+    try {
+      this.cot = claudeCot(
+        { cwd: this.o.cwd, env: this.o.env, sessionId: this.cliSessionId ?? this.o.resumeId, marker: `tgmux:${this.o.sessionName}`, startedAt: this.spawnedAt || Date.now() },
+        { thinking: (d) => this.ev.thinking?.(d), tool: (s, id) => this.ev.tool(s, id), toolResult: (id, ok) => this.ev.toolResult?.(id, ok) },
+      );
+    } catch (e: any) {
+      warn('cot side channel', e?.message);
+    }
+  }
+
+  private every(ms: number, fn: () => void): void {
+    const tm = setInterval(fn, ms);
+    tm.unref?.();
+    this.timers.push(tm);
+  }
+
+  // ------------------------------------------------------------- output stream
+
+  private onData(data: string): void {
+    this.lastDataAt = Date.now();
+    for (const part of this.framing.feed(data)) {
+      if (part.type === 'probe') {
+        // botmux: answer the program-status probe with the OSC 7501 handshake.
+        this.backend.write('\x1b]7501;?\x1b\\');
+      } else if (part.type === 'status') {
+        const ev = this.adapter.normalizeProgramStatusEvent ? this.adapter.normalizeProgramStatusEvent(part.event as any) : part.event;
+        if (ev) this.detector.observeProgramStatus(ev as any);
+      } else {
+        this.detector.feed(part.text);
+        if (!this.trustHandled && !this.ready) this.checkTrust(part.text);
+      }
+    }
+  }
+
+  /** botmux worker: trust dialog → Enter once per spawn, 400 ms later. */
+  private checkTrust(text: string): void {
+    const stripped = text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+    if (!TRUST_DIALOG_PATTERN.test(stripped)) return;
+    this.trustHandled = true;
+    log(`adapter: ${this.o.sessionName}: trust dialog detected, auto-accepting`);
+    setTimeout(() => {
+      if (this.dead) return;
+      this.detector.resetReadyEvidence();
+      this.backend.sendSpecialKeys('Enter');
+    }, 400);
+  }
+
+  /** Startup: wait for the ready hook (when installed) and a quiet composer; 45 s fallback. */
+  private async waitStartup(): Promise<void> {
+    const deadline = this.spawnedAt + READY_SIGNAL_TIMEOUT_MS;
+    while (!this.ready && !this.dead && Date.now() < deadline) {
+      await sleep(STARTUP_POLL_MS);
+      const screen = stripAnsiScreenText(this.backend.captureViewport());
+      if (!this.trustHandled && TRUST_DIALOG_PATTERN.test(screen)) {
+        this.checkTrust(screen);
+        continue;
+      }
+      if (this.expectReadyHook && !this.sessionReadySeen) continue;
+      const composer = !this.adapter.readyPattern || this.adapter.readyPattern.test(screen);
+      if (composer && Date.now() - this.lastDataAt > 800 && !detectCliStartupBlocker(screen)) this.markReady();
+    }
+    if (!this.ready && !this.dead) {
+      warn(`adapter: ${this.o.sessionName} not ready after ${Math.round(READY_SIGNAL_TIMEOUT_MS / 1000)}s; sending anyway`);
+      this.markReady();
+    }
+  }
+
+  private markReady(): void {
+    if (this.ready) return;
+    this.ready = true;
+    this.detector.seedReadyEvidence(true);
+  }
+
+  /** While a message waits for startup: tell the chat once per blocker (botmux startup_blocked notices). */
+  private reportBlocker(): void {
+    const b = detectCliStartupBlocker(this.backend.captureViewport());
+    if (!b) return;
+    const key = startupBlockerKey(b);
+    if (this.reportedBlockers.has(key)) return;
+    this.reportedBlockers.add(key);
+    this.ev.prompt?.(t(`adapters.blocked.${b.kind}` as any, { cli: this.cliName, folder: b.folder ?? t('adapters.blocked.folderUnknown') }));
+  }
+
+  // ------------------------------------------------------------- turns
+
+  async send(text: string): Promise<void> {
+    while (!this.ready && !this.dead) {
+      if (Date.now() - this.spawnedAt > 3000) this.reportBlocker();
+      await sleep(STARTUP_POLL_MS);
+    }
+    if (this.dead) throw new Error('CLI exited');
+    if (this.needsPreamble) {
+      text = `<tgmux_instructions tgmux:${this.o.sessionName}>\n${this.o.systemPrompt}\n</tgmux_instructions>\n\n${text}`;
+      this.needsPreamble = false;
+    }
+    try {
+      this.cot?.turnStart();
+    } catch {}
+    this.openTurn();
+    const res = await this.adapter.writeInput(this.backend, text);
+    if (!res) return;
+    if (res.cliSessionId && res.cliSessionId !== this.cliSessionId) {
+      this.cliSessionId = res.cliSessionId;
+      this.ev.init(res.cliSessionId, this.backend.claudeJsonlPath);
+    }
+    if (res.submitted) return;
+    if (res.failureReason) {
+      this.finishTurn({ ok: false, error: t('adapters.submitFailed', { cli: this.cliName, reason: res.failureReason }) });
+      return;
+    }
+    // botmux (queued-activation-receipts): an unconfirmed submit is rechecked every
+    // SUBMIT_DEFERRED_RECHECK_MS while its turn is current. It is never replayed and the
+    // user is not interrupted; the turn's own idle/turn-end settles it.
+    const recheck = res.recheck;
+    if (!recheck) return;
+    const turnAt = this.submittedAt;
+    const poll = async (): Promise<void> => {
+      if (this.dead || this.turn !== 'open' || this.submittedAt !== turnAt) return;
+      let ok: unknown = false;
+      try {
+        ok = await recheck();
+      } catch {}
+      if (typeof ok === 'object' && ok ? (ok as { submitted: boolean }).submitted : ok === true) return;
+      if (this.dead || this.turn !== 'open' || this.submittedAt !== turnAt) return;
+      log(`adapter: ${this.o.sessionName} submit not yet confirmed in the transcript`);
+      setTimeout(() => void poll(), SUBMIT_DEFERRED_RECHECK_MS).unref?.();
+    };
+    setTimeout(() => void poll(), SUBMIT_DEFERRED_RECHECK_MS).unref?.();
+  }
+
+  private openTurn(): void {
+    this.turn = 'open';
+    this.submittedAt = Date.now();
+    this.prompted = false;
+    this.detector.reset({ inputCycle: true });
+    this.detector.onIdle(() => this.onIdle());
+  }
+
+  /** A turn is in flight (a prompt was sent, or a daemon restart found one open). */
+  turnStarted(): void {
+    if (this.turn === 'open') return;
+    this.openTurn();
+  }
+
+  /** botmux deferPromptReadyWhileBusy: a busy marker on the viewport holds the idle edge. */
+  private onIdle(): void {
+    if (this.turn !== 'open' || this.dead) return;
+    if (this.viewportBusy()) {
+      this.detector.reset();
+      this.scheduleBusyProbe();
+      return;
+    }
+    this.finishTurn({ ok: true });
+  }
+
+  private viewportBusy(): boolean {
+    const p = this.adapter.busyPattern;
+    if (!p) return false;
+    const screen = this.backend.captureViewport();
+    return !!screen && p.test(busyProbeRegion(screen, this.adapter.id));
+  }
+
+  private scheduleBusyProbe(): void {
+    clearTimeout(this.busyProbe);
+    this.busyProbe = setTimeout(() => {
+      if (this.turn !== 'open' || this.dead) return;
+      if (this.viewportBusy()) return this.scheduleBusyProbe();
+      if (Date.now() - this.lastDataAt > 1500) this.finishTurn({ ok: true });
+      else this.scheduleBusyProbe();
+    }, IDLE_PROBE_INTERVAL_MS);
+  }
+
+  private finishTurn(info: TurnEnd): void {
+    if (this.turn !== 'open') return;
+    this.turn = 'idle';
+    this.prompted = false;
+    clearTimeout(this.busyProbe);
+    let usage: UsageDelta | undefined;
+    try {
+      this.cot?.drain();
+      usage = this.cot?.flushUsage?.();
+    } catch (e: any) {
+      warn('cot side channel', e?.message);
+    }
+    const sl = this.statusline();
+    if (sl) usage = { ...(usage ?? {}), ...sl };
+    if (usage) this.ev.usage?.(usage);
+    log(`adapter: ${this.o.sessionName} turn end after ${Math.round((Date.now() - this.submittedAt) / 1000)}s${info.ok ? '' : ` (${info.error})`}${usage?.model ? ` model ${usage.model}` : ''}`);
+    this.ev.turnEnd(info);
+  }
+
+  /** Context-window numbers from the statusline snapshot (Claude). */
+  private statusline(): UsageDelta | undefined {
+    if (!this.o.sessionKey) return undefined;
+    const snap = readStatuslineSnapshot(resolveBotmuxDataDir({ env: this.o.env }), this.o.sessionKey, { notBefore: this.spawnedAt || undefined });
+    if (!snap) return undefined;
+    const out: UsageDelta = {};
+    if (snap.contextUsedTokens !== undefined) out.contextUsed = snap.contextUsedTokens;
+    if (snap.contextWindowTokens !== undefined) out.contextWindow = snap.contextWindowTokens;
+    return Object.keys(out).length ? out : undefined;
+  }
+
+  /** Screen poll: dialogs waiting on the user (→ prompt) and the background-work footer. */
+  private watchScreen(): void {
+    if (this.dead || !this.ready) return;
+    const screen = stripAnsiScreenText(this.backend.captureViewport());
+    const tail = screen.replace(/\s+$/, '').split('\n');
+    if (this.hints.background) {
+      const m = tail.slice(-6).join('\n').match(this.hints.background);
+      const n = m ? Number(m[1]) || 0 : 0;
+      if (n !== this.lastBackground) {
+        this.lastBackground = n;
+        this.ev.background?.(n);
+      }
+    }
+    if (this.turn !== 'open') return;
+    const bottom = tail.slice(-15).join('\n');
+    const dialog = (this.hints.dialog ?? DEFAULT_DIALOG).test(bottom);
+    if (!dialog) {
+      this.dialogSince = 0;
+      this.prompted = false;
+      this.lastScreen = screen;
+      return;
+    }
+    if (!this.dialogSince) this.dialogSince = Date.now();
+    this.lastScreen = screen;
+    if (!this.prompted && Date.now() - this.dialogSince >= 1500 && Date.now() - this.submittedAt > 2500) {
+      this.prompted = true;
+      this.ev.prompt?.(t('core.runners.tui.waitingConfirm'));
+    }
+  }
+
+  async interrupt(): Promise<boolean> {
+    this.backend.sendSpecialKeys(this.adapter.interruptKey === 'esc' ? 'Escape' : 'C-c');
+    // The caller ends the turn (like tgmux's other screen runners).
+    this.turn = 'idle';
+    clearTimeout(this.busyProbe);
+    return false;
+  }
+
+  // ------------------------------------------------------------- hooks (tgmux hook clients → IPC)
+
+  onHook(event: string, payload: Record<string, unknown> = {}): void {
+    if (event === 'session-ready') {
+      this.sessionReadySeen = true;
+      const sid = typeof payload.session_id === 'string' ? payload.session_id : undefined;
+      if (sid && sid !== this.cliSessionId) {
+        this.cliSessionId = sid;
+        this.pinTranscript(sid);
+        this.ev.init(sid, this.backend.claudeJsonlPath);
+      }
+      return;
+    }
+    if (event === 'stop-failure') {
+      const msg = typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : typeof payload.error === 'string' ? payload.error : 'error';
+      this.finishTurn({ ok: false, error: msg });
+    }
+  }
+
+  // ------------------------------------------------------------- misc
+
+  async setName(name: string): Promise<boolean> {
+    const cmd = this.adapter.buildSessionRenameCommand?.(name);
+    if (!cmd || this.turn === 'open' || !this.ready) return false;
+    return this.typeCommand(cmd);
+  }
+
+  async renameSelf(): Promise<boolean> {
+    const cmd = this.adapter.sessionAutoRenameCommand;
+    if (!cmd || this.turn === 'open' || !this.ready) return false;
+    return this.typeCommand(cmd);
+  }
+
+  private async typeCommand(cmd: string): Promise<boolean> {
+    if (!this.backend.sendText(cmd)) return false;
+    await sleep(300);
+    return this.backend.sendSpecialKeys('Enter');
+  }
+
+  async capture(lines: number): Promise<string> {
+    const out = await this.backend.captureViewportAsync();
+    return out.replace(/\s+$/, '').split('\n').slice(-lines).join('\n');
+  }
+
+  async sendKeys(...keys: string[]): Promise<void> {
+    this.backend.sendSpecialKeys(...keys);
+  }
+
+  async stop(): Promise<void> {
+    this.cleanup();
+    this.backend.kill();
+  }
+
+  private onDead(): void {
+    if (this.dead) return;
+    this.cleanup();
+    if (this.turn === 'open') this.ev.turnEnd({ ok: false, error: 'CLI exited' });
+    this.turn = 'idle';
+    this.ev.exit(null, 'tmux session ended');
+  }
+
+  private cleanup(): void {
+    this.dead = true;
+    for (const tm of this.timers) clearInterval(tm);
+    this.timers = [];
+    clearTimeout(this.busyProbe);
+    try {
+      this.cot?.stop();
+    } catch {}
+    this.cot = undefined;
+    this.detector.dispose();
+  }
+
+  alive(): boolean {
+    return !this.dead && this.backend.isAlive();
+  }
+
+  attachCommand(): string {
+    return `tmux -L ${TMUX_SOCKET} attach -t ${this.o.sessionName}`;
+  }
+}

@@ -6,6 +6,7 @@
  * One instance per daemon (shared by every bot). tg.ts reaches it through `tgHooks(bot)`,
  * the Manager through `managerHooks()`; cli.ts wires IPC ops and dashboard routes.
  */
+import { driverKind } from '../config.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -507,13 +508,13 @@ export class ChatFeatures {
 
   modelsFor(spec?: AgentSpec): string[] {
     if (spec?.models?.length) return spec.models;
-    return isClaudeDriver(spec?.driver) ? CLAUDE_MODELS : [];
+    return isClaudeDriver(driverKind(spec)) ? CLAUDE_MODELS : [];
   }
 
   effortsFor(spec?: AgentSpec): string[] {
     if (spec?.efforts?.length) return spec.efforts;
-    if (isClaudeDriver(spec?.driver)) return CLAUDE_EFFORTS;
-    if (spec?.driver?.startsWith('codex')) return CODEX_EFFORTS;
+    if (isClaudeDriver(driverKind(spec))) return CLAUDE_EFFORTS;
+    if (driverKind(spec)?.startsWith('codex')) return CODEX_EFFORTS;
     return [];
   }
 
@@ -551,7 +552,7 @@ export class ChatFeatures {
     const label = which === 'model' ? tr('chat.f.model.labelModel') : tr('chat.f.model.labelEffort');
     if (!rec) return tr('chat.f.model.setNext', { label, v: escapeHtml(v ?? tr('chat.f.model.default')) });
     // Claude in tmux: its own /model switches in place, no restart (context kept, no resume needed).
-    if (which === 'model' && v && spec?.driver === 'claude-tmux' && this.d.manager.isRunning(rec.id) && !this.d.manager.isBusy(rec.id)) {
+    if (which === 'model' && v && driverKind(spec) === 'claude-tmux' && this.d.manager.isRunning(rec.id) && !this.d.manager.isBusy(rec.id)) {
       await this.d.manager.setModel(rec, { model: v }, false);
       await this.d.manager.sendRaw(rec.id, `/model ${v}`);
       return tr('chat.f.model.switchedNative', { v: escapeHtml(v) });

@@ -44,8 +44,30 @@ agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切
 | `claude-stream` | 無介面的 `claude -p`，搭配 stream-json |
 | `codex-app` | 無介面的 Codex app-server，走 stdio |
 | `acp` | 無介面的 Agent Client Protocol，走 stdio |
+| `adapter` | tmux 裡的 botmux CLI 適配器（`cli`：適配器 id，例如 `claude-code`），見 [botmux CLI 適配器](#botmux-cli-適配器driver-adapter) |
 
 每個 agent 的其他欄位：`description`、`models` 和 `efforts`（`/model`、`/effort` 選單用的清單）、`sandbox`（見下方）。`env`、`wrapper` 等選項說明在 [docs/integrations-api.md](../../integrations-api.md#recovery-resources-agents)。
+
+## botmux CLI 適配器（driver `adapter`）
+
+`"driver": "adapter"` 用移植自 [botmux](https://github.com/deepcoldy/botmux)（MIT，見 `THIRD_PARTY_NOTICES.md`）的程式碼來跑 CLI：啟動參數、啟動處理（自動接受資料夾信任、SessionStart 就緒訊號、登入／升級／條款／API key／預設權限模式等啟動阻擋提示，這些不會替你選）、提示的貼上方式與在 CLI transcript 裡確認已送出、回合結束判斷（botmux 的閒置偵測、OSC 7501 程式狀態、忙碌頁尾保持）與中斷鍵。回覆仍然來自 `tgmux send`；observe 模式沿用舊的 runner。
+
+```json
+{ "agents": { "claude": { "driver": "adapter", "cli": "claude-code", "command": ["claude"], "env": { "ANTHROPIC_BASE_URL": "https://example.invalid" } } } }
+```
+
+目前已移植：`claude-code`。`env` 就是 botmux 的 per-bot `env`：tgmux／botmux 變數、Claude 會話標記、`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等保留名稱會被丟掉。
+
+**會寫入的地方**（與 botmux 相同）：
+
+| 位置 | 內容 |
+|---|---|
+| `~/.claude/settings.json`（`hooks`） | `PreToolUse`（matcher `AskUserQuestion`）與 `PermissionRequest` → `<tgmux>/bin/tgmux hook claude-code`；`SessionStart` → `tgmux session-ready`；`UserPromptSubmit` → `tgmux user-prompt-hook`；`PreCompact` → `tgmux __claude-compaction-v1`；`StopFailure` → `tgmux __claude-stop-failure-v1`。會話啟動時寫入，可重複執行。條目以 `tgmux` 啟動器名稱辨識，同一台機器上 botmux 自己的條目（`cli.js`／`botmux`）不會被動到；不在 tgmux 會話裡時每個 hook 都不做任何事。 |
+| Claude 的行程 `--settings`（不落地） | `statusLine` → `tgmux statusline`（每 60 秒更新）；`permissionMode: "bypassPermissions"` 時另加 `skipDangerousModePermissionPrompt` 與 `permissions.defaultMode`。你自己的 statusline（專案或使用者設定）照常執行：`tgmux statusline` 會轉給它。 |
+| `$TGMUX_HOME/run/<session>.claude-settings.json`（0600） | 設了 `env` 時，同一份 `--settings` 改用檔案傳，值不會出現在 `ps` 裡。 |
+| `$TGMUX_HOME/statusline/<session>/latest.json` | 最後一次 statusline 資料（context window、5 小時／7 天額度），用量頁尾會讀它。 |
+
+沒有設 `bypassPermissions` 時，tgmux 會傳 `--permission-mode <permissionMode>`，並讓自己的指令（`tgmux send`、`history`、`skill`、`bots`）不必確認就能執行。
 
 ## 從畫面解析的 TUI
 

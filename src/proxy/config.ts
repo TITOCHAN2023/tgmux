@@ -15,6 +15,7 @@
  *   }
  *   "agents": { "claude": { ..., "options": { "modelProxy": true } } }
  */
+import { driverKind } from '../config.js';
 export type ProxyProtocol = 'anthropic' | 'openai';
 
 export interface ProxyUpstream {
@@ -108,7 +109,7 @@ export function agentProtocols(opt: unknown, driver: string | undefined, profile
 export function agentProxied(cfg: { modelProxy?: ModelProxyConfig; agents: Record<string, { driver?: string; options?: Record<string, unknown> }> }, agent: string): boolean {
   const spec = cfg.agents[agent];
   if (!spec || !cfg.modelProxy || cfg.modelProxy.enabled === false || cfg.modelProxy.accounting === 'off') return false;
-  return !!agentProtocols(spec.options?.modelProxy, spec.driver, spec.options?.profile as string | undefined)?.length;
+  return !!agentProtocols(spec.options?.modelProxy, driverKind(spec), spec.options?.profile as string | undefined)?.length;
 }
 
 /**
@@ -120,8 +121,8 @@ export function agentProxied(cfg: { modelProxy?: ModelProxyConfig; agents: Recor
 export function agentsWithoutUsage(cfg: { replyMode?: string; cotEnabled?: boolean; modelProxy?: ModelProxyConfig; agents: Record<string, { driver?: string; options?: Record<string, unknown> }> }): string[] {
   if (cfg.replyMode === 'observe') return [];
   const sideChannel = (s: { driver?: string; options?: Record<string, unknown> }) =>
-    cfg.cotEnabled !== false && (s.driver === 'claude-tmux' || (s.driver === 'tui' && ['agy', 'opencode'].includes(String(s.options?.profile ?? ''))));
+    cfg.cotEnabled !== false && (driverKind(s) === 'claude-tmux' || (driverKind(s) === 'tui' && ['agy', 'opencode'].includes(String(s.options?.profile ?? ''))));
   return Object.entries(cfg.agents)
-    .filter(([name, s]) => (s.driver === 'claude-tmux' || s.driver === 'tui') && !sideChannel(s) && !agentProxied(cfg, name))
+    .filter(([name, s]) => (driverKind(s) === 'claude-tmux' || driverKind(s) === 'tui') && !sideChannel(s) && !agentProxied(cfg, name))
     .map(([name]) => name);
 }

@@ -1,3 +1,6 @@
+import { AdapterRunner } from './adapters/glue/adapter-runner.js';
+import { hasCliAdapter } from './adapters/glue/available.js';
+import { driverKind } from './config.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -979,7 +982,7 @@ export class Manager {
     const spec = this.cfg.agents[rec.agent];
     const o = (spec?.options ?? {}) as Record<string, unknown>;
     const argModel = (() => {
-      if (!isClaudeDriver(spec?.driver)) return undefined;
+      if (!isClaudeDriver(driverKind(spec))) return undefined;
       const a = this.cfg.extraArgs ?? [];
       const i = a.indexOf('--model');
       return i >= 0 ? a[i + 1] : undefined;
@@ -1524,6 +1527,8 @@ export class Manager {
     // Footer: the open reply, or the one that just ended (usage may land right after turnEnd).
     let reply: ReplyStream | undefined;
     if (live.reply?.running) reply = live.reply;
+    // ---- adapters: send mode finishes the card at the final; the turn's usage (model) lands when the CLI goes idle after it
+    else if (live.reply && live.busy) reply = live.reply;
     else if (live.lastReply && live.lastReplyAt && Date.now() - live.lastReplyAt < 30_000) reply = live.lastReply;
     if (!reply) return;
     live.turnUsage = addTotals(live.turnUsage, deltaOf(u));
@@ -1809,6 +1814,7 @@ export class Manager {
     if (req.op === 'hook') {
       const live = this.live.get(rec.id);
       if (live?.runner instanceof TmuxRunner) live.runner.onHook(req.event, req.payload as any);
+      else if (live?.runner instanceof AdapterRunner) live.runner.onHook(req.event, req.payload as any);
       return {};
     }
     if (req.op === 'send') {
@@ -1905,7 +1911,7 @@ export class Manager {
     const turn = rec.turn!;
     const live = this.liveOf(rec);
     const snap: ReplySnapshot = { startedAt: turn.startedAt, msgIds: turn.msgIds ?? [], ...(turn.draftId ? { draftId: turn.draftId } : {}) };
-    const claude = this.cfg.agents[rec.agent]?.driver === 'claude-tmux';
+    const claude = driverKind(this.cfg.agents[rec.agent]) === 'claude-tmux';
     // ---- sendmode: no transcript to replay. A screen agent still running keeps its card and the
     // sends recorded in the turn; the turn ends on the next idle screen like any other.
     if (this.sendMode.send && alive && isScreenAgent(this.cfg.agents[rec.agent])) {
@@ -1920,7 +1926,7 @@ export class Manager {
       if (turn.send) this.sendMode.restoreTurn(live, turn.send);
       // Codex: the first turn of a fresh thread runs over the protocol (no TUI yet); the runner
       // needs to know a turn is open to rejoin it, or to report it lost (src/runners/codex.ts).
-      if (this.cfg.agents[rec.agent]?.driver === 'codex-tmux') live.resumeTurnAt = turn.startedAt;
+      if (driverKind(this.cfg.agents[rec.agent]) === 'codex-tmux') live.resumeTurnAt = turn.startedAt;
       try {
         const runner = await this.ensureRunner(live);
         runner.turnStarted?.();
@@ -1949,7 +1955,7 @@ export class Manager {
     // ---- runners: other tmux agents (agy, OpenCode, generic TUIs, Codex tmux) keep the open turn:
     // the reply binds to the same message, the TUI's screen / transcript / database (or Codex's thread
     // items) are read again from the turn's start, and the turn ends on the screen or protocol as usual.
-    const driver = this.cfg.agents[rec.agent]?.driver;
+    const driver = driverKind(this.cfg.agents[rec.agent]);
     if (alive && !this.sendMode.send && (driver === 'tui' || driver === 'codex-tmux')) {
       log(`resume: ${driver} turn in flight in ${rec.id.slice(0, 8)} (started ${Math.round((Date.now() - turn.startedAt) / 1000)}s ago)`);
       live.reply = this.newReply(live, turn.replyTo, snap);
@@ -2278,19 +2284,19 @@ export class Manager {
     env.PATH = `${this.binDir}${path.delimiter}${env.PATH ?? ''}`;
     // /fork: until the forked CLI reports its own id, launch from the parent's id.
     const fork = rec.forkOf?.native && !rec.cliSessionId ? rec.forkOf.cliSessionId : undefined;
-    const claudeFork = !!fork && isClaudeDriver(this.cfg.agents[rec.agent]?.driver);
+    const claudeFork = !!fork && isClaudeDriver(driverKind(this.cfg.agents[rec.agent]));
     // Per-session model (scheduled tasks with --model): agent option for most drivers, --model for Claude.
-    const modelArgs = rec.model && isClaudeDriver(this.cfg.agents[rec.agent]?.driver) ? ['--model', rec.model] : [];
+    const modelArgs = rec.model && isClaudeDriver(driverKind(this.cfg.agents[rec.agent])) ? ['--model', rec.model] : [];
     // Reasoning effort (scheduled task --reasoning-effort): Claude --effort; Codex reads agentOptions.reasoningEffort.
-    if (rec.effort && isClaudeDriver(this.cfg.agents[rec.agent]?.driver)) modelArgs.push('--effort', rec.effort);
+    if (rec.effort && isClaudeDriver(driverKind(this.cfg.agents[rec.agent]))) modelArgs.push('--effort', rec.effort);
     const baseArgs = [...this.cfg.extraArgs, ...modelArgs];
     // ---- sendmode: Claude gets tgmux's skills as a per-process plugin (no ~/.claude edits)
-    const pluginDir = this.sendMode.send && isClaudeDriver(this.cfg.agents[rec.agent]?.driver) ? this.claudePluginDir() : undefined;
+    const pluginDir = this.sendMode.send && isClaudeDriver(driverKind(this.cfg.agents[rec.agent])) ? this.claudePluginDir() : undefined;
     if (pluginDir && this.cfg.agents[rec.agent]?.driver === 'claude-stream') baseArgs.push('--plugin-dir', pluginDir);
     env.TGMUX_REPLY_MODE = this.sendMode.mode;
     // A login shell (/etc/profile) can rebuild PATH for Claude's Bash tool and drop tgmux's bin dir.
     // CLAUDE_ENV_FILE (documented, per process) is sourced before each Bash command and puts it back.
-    if (isClaudeDriver(this.cfg.agents[rec.agent]?.driver)) {
+    if (isClaudeDriver(driverKind(this.cfg.agents[rec.agent]))) {
       const envFile = this.claudeEnvFile();
       if (envFile) env.CLAUDE_ENV_FILE = envFile;
     }
@@ -2311,6 +2317,7 @@ export class Manager {
       systemPrompt: [this.sendMode.systemPrompt(SYSTEM_PROMPT), this.chat?.systemExtra?.(rec), ...ext.systemExtra].filter(Boolean).join('\n\n'),
       env,
       sessionName: tmuxName(rec),
+      sessionKey: rec.id,
       hookCommand: `${shq(process.execPath)} ${shq(path.join(this.binDir, '..', 'dist', 'cli.js'))} hook`,
       transcriptPath: rec.transcriptPath,
       resumeOffset: this.live.get(rec.id)?.resumeOffset,
@@ -2387,7 +2394,7 @@ export class Manager {
 
   /** OpenCode TUI: load tgmux's ask plugin for this process only (src/runners/opencode-ask.ts). */
   private opencodeAskEnv(spec: AgentSpec, env: NodeJS.ProcessEnv): void {
-    if (spec.driver !== 'tui' || (spec.options as any)?.profile !== 'opencode' || (spec.options as any)?.askPlugin === false) return;
+    if (driverKind(spec) !== 'tui' || (spec.options as any)?.profile !== 'opencode' || (spec.options as any)?.askPlugin === false) return;
     try {
       const file = installOpencodeAskPlugin(process.execPath, [path.join(this.binDir, '..', 'dist', 'cli.js'), 'hook', 'ask-opencode']);
       const content = opencodeConfigContent(file, env.OPENCODE_CONFIG_CONTENT);
@@ -2532,7 +2539,7 @@ export class Manager {
   private applyExtenders(rec: SessionRec, baseArgs: string[], env: NodeJS.ProcessEnv): { systemExtra: string[]; sandboxRo: string[] } {
     const out = { systemExtra: [] as string[], sandboxRo: [] as string[] };
     const spec = this.cfg.agents[rec.agent];
-    const claude = isClaudeDriver(spec?.driver);
+    const claude = isClaudeDriver(driverKind(spec));
     const paneKeys = new Set((env.TGMUX_PANE_ENV ?? '').split(',').filter(Boolean));
     for (const fn of this.extenders) {
       try {
@@ -2624,7 +2631,7 @@ export class Manager {
 
   /** Driver of a session's agent. */
   driverOf(rec: SessionRec): string | undefined {
-    return this.cfg.agents[rec.agent]?.driver;
+    return driverKind(this.cfg.agents[rec.agent]);
   }
 
   /** Terminal keys into a tmux-backed session (control row, /keys). */
@@ -2700,8 +2707,8 @@ export class UserError extends Error {}
 export function resumeCommand(spec: AgentSpec | undefined, cliSessionId: string | undefined): string | undefined {
   if (!spec || !cliSessionId) return undefined;
   const bin = path.basename(spec.command?.[0] || '');
-  if (isClaudeDriver(spec.driver)) return `${bin || 'claude'} --resume ${cliSessionId}`;
-  if (spec.driver === 'codex-tmux' || spec.driver === 'codex-app') return `${bin || 'codex'} resume ${cliSessionId}`;
+  if (isClaudeDriver(driverKind(spec))) return `${bin || 'claude'} --resume ${cliSessionId}`;
+  if (driverKind(spec) === 'codex-tmux' || spec.driver === 'codex-app') return `${bin || 'codex'} resume ${cliSessionId}`;
   return undefined;
 }
 
@@ -2779,12 +2786,20 @@ function noScreenText(agent: string): string {
 }
 
 function isTmuxAgent(spec: AgentSpec | undefined): boolean {
-  return !!spec && (spec.driver === 'claude-tmux' || spec.driver === 'codex-tmux' || spec.driver === 'tui');
+  const d = driverKind(spec);
+  return d === 'claude-tmux' || d === 'codex-tmux' || d === 'tui';
 }
 
 export type RunnerLaunchOptions = ReturnType<Manager['runnerOptsPublic']>;
 
 function makeRunner(spec: AgentSpec, opts: RunnerLaunchOptions, ev: RunnerEvents): Runner {
+  // ---- adapters: botmux CLI adapters (src/adapters/). Observe mode still reads the transcript with the old runners.
+  if (spec.driver === 'adapter') {
+    if (!spec.cli || !hasCliAdapter(spec.cli)) throw new UserError(t('adapters.unknownCli', { cli: String(spec.cli) }));
+    if (opts.replyMode === 'send') return new AdapterRunner({ ...opts, cli: spec.cli, agentEnv: spec.env }, ev);
+    const legacy: AgentSpec = { ...spec, driver: driverKind(spec)! };
+    return makeRunner(legacy, opts, ev);
+  }
   // ---- sendmode: tmux agents without hooks / transcript / database readers
   if (opts.replyMode === 'send') {
     const r = sendModeRunner(spec, opts, ev);
@@ -2814,7 +2829,8 @@ function makeRunner(spec: AgentSpec, opts: RunnerLaunchOptions, ev: RunnerEvents
 /** sendmode: the agent's turn and screen live in a tmux TUI (as opposed to a protocol stream). */
 function isScreenAgent(spec: AgentSpec | undefined): boolean {
   // codex-tmux: send mode types into the `codex --remote` TUI and ends turns on its screen (CodexSendRunner).
-  return !!spec && (spec.driver === 'claude-tmux' || spec.driver === 'tui' || spec.driver === 'codex-tmux');
+  const d = driverKind(spec);
+  return d === 'claude-tmux' || d === 'tui' || d === 'codex-tmux';
 }
 
 function tmuxName(rec: SessionRec): string {
@@ -2831,7 +2847,8 @@ export function isClaudeDriver(d: string | undefined): boolean {
 
 /** Drivers whose CLI can fork a conversation itself (Claude --fork-session, Codex thread/fork). */
 function canForkNatively(spec: AgentSpec): boolean {
-  return isClaudeDriver(spec.driver) || spec.driver === 'codex-tmux' || spec.driver === 'codex-app';
+  const d = driverKind(spec);
+  return isClaudeDriver(d) || d === 'codex-tmux' || d === 'codex-app';
 }
 
 function snippet(s: string | undefined, n: number): string {

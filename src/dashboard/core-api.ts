@@ -5,6 +5,7 @@
  *
  * Shapes are documented in docs/dashboard-api.md.
  */
+import { driverKind } from '../config.js';
 import { audit } from '../audit.js';
 import type { Config } from '../config.js';
 import { applyConfigPatch, configSchema, configValues, ConfigValidationError, readRawConfig } from '../config-writer.js';
@@ -145,7 +146,7 @@ export function reproCommand(cfg: Config, s: SessionView): string {
   const spec = cfg.agents[s.agent];
   if (!spec) return t('dashboard.repro.agentGone', { agent: s.agent });
   const argv = [...spec.command];
-  if (spec.driver === 'claude-tmux' || spec.driver === 'claude-stream') argv.push('--permission-mode', cfg.permissionMode, ...cfg.extraArgs);
+  if (driverKind(spec) === 'claude-tmux' || spec.driver === 'claude-stream') argv.push('--permission-mode', cfg.permissionMode, ...cfg.extraArgs);
   const masked = argv.map((x, i) => {
     if (/^--?[\w-]+=/.test(x) && SECRET_FLAG.test(x.split('=')[0])) return `${x.split('=')[0]}=••••••`;
     const prev = argv[i - 1];

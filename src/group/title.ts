@@ -1,3 +1,4 @@
+import { driverKind } from '../config.js';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,10 +52,10 @@ export function oneShotCommand(spec: AgentSpec | undefined): string[] | undefine
   if (!spec) return undefined;
   const bin = spec.command[0];
   const base = path.basename(bin);
-  if (spec.driver === 'claude-tmux' || spec.driver === 'claude-stream' || base === 'claude') {
+  if (driverKind(spec) === 'claude-tmux' || spec.driver === 'claude-stream' || base === 'claude') {
     return [bin, '-p', '--model', 'haiku', '--permission-mode', 'dontAsk', '--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands', '--tools', '', '--'];
   }
-  if (spec.driver === 'codex-tmux' || spec.driver === 'codex-app' || base === 'codex') return [bin, 'exec', '--skip-git-repo-check'];
+  if (driverKind(spec) === 'codex-tmux' || spec.driver === 'codex-app' || base === 'codex') return [bin, 'exec', '--skip-git-repo-check'];
   if (base === 'agy') return [bin, '-p'];
   if (base === 'opencode') return [bin, 'run'];
   if (base === 'gemini') return [bin, '-p'];

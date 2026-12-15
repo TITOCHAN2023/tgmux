@@ -1,4 +1,5 @@
 /** Daemon side of the model proxy: start it, point opted-in sessions at it, dashboard status. */
+import { driverKind } from '../config.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { Config } from '../config.js';
@@ -66,7 +67,7 @@ export function makeProxyWiring(d: ProxyWiringDeps) {
 
   const extender: SessionExtender = ({ rec, spec }) => {
     if (!proxy.listening) return undefined;
-    const protocols = agentProtocols(spec?.options?.modelProxy, spec?.driver, (spec?.options as any)?.profile);
+    const protocols = agentProtocols(spec?.options?.modelProxy, driverKind(spec), (spec?.options as any)?.profile);
     if (!protocols?.length) return undefined;
     const env: Record<string, string> = {};
     const clientToken = typeof spec?.options?.modelProxy === 'object' && (spec.options.modelProxy as any).clientToken === true;

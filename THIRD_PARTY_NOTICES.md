@@ -10,12 +10,92 @@ code and botmux daemon globals were removed; the parsing logic is kept.
 - `src/botmux/antigravity-cot.ts` ← `src/services/antigravity-cot.ts`
 - `src/botmux/antigravity-transcript.ts` ← `src/services/antigravity-transcript.ts`
 - `src/botmux/antigravity-usage.ts` ← `src/services/antigravity-usage.ts` (subset)
-- `src/botmux/claude-transcript.ts` ← `src/services/claude-transcript.ts` (subset)
+- `src/botmux/claude-transcript.ts` ← `src/services/claude-transcript.ts` (subset: CoT reader, serving model, submit-fingerprint search)
 - `src/botmux/codex-app-cot.ts` ← `src/services/codex-app-cot.ts`
 - `src/botmux/cot-subject.ts` ← `src/services/cot-subject.ts`
 - `src/botmux/jsonl-cursor.ts` ← `src/services/jsonl-cursor.ts`
 - `src/botmux/md-card.ts` ← `src/im/lark/md-card.ts` (subset)
 - `src/botmux/types.ts` ← `src/types.ts` (subset)
+
+### CLI adapters (`src/adapters/`)
+
+The downstream layer that drives the agent CLIs (adapters, tmux backend, idle / turn detection,
+startup blockers, launch environment, hooks and statusline) is ported from botmux with botmux's
+file names, mirrored under `src/adapters/` (botmux `src/X` → `src/adapters/X`). Each file starts
+with a header naming its source. "stub" files keep only the types and functions the ported code
+needs from botmux modules that are not ported (Lark, the daemon, vendor-internal services);
+`src/adapters/glue/` is tgmux's own code mapping the adapters onto tgmux runners.
+
+- `src/adapters/backend/tmux-pipe-backend.ts` ← `src/adapters/backend/tmux-pipe-backend.ts` (partial)
+- `src/adapters/backend/types.ts` ← `src/adapters/backend/types.ts` (stub)
+- `src/adapters/cli/backend-liveness.ts` ← `src/adapters/cli/backend-liveness.ts`
+- `src/adapters/cli/claude-code.ts` ← `src/adapters/cli/claude-code.ts`
+- `src/adapters/cli/claude-model-catalog.ts` ← `src/adapters/cli/claude-model-catalog.ts`
+- `src/adapters/cli/display-names.ts` ← `src/adapters/cli/display-names.ts`
+- `src/adapters/cli/model-catalog-json.ts` ← `src/adapters/cli/model-catalog-json.ts`
+- `src/adapters/cli/model-choices.ts` ← `src/adapters/cli/model-choices.ts`
+- `src/adapters/cli/registry.ts` ← `src/adapters/cli/registry.ts`
+- `src/adapters/cli/runner-input.ts` ← `src/adapters/cli/runner-input.ts`
+- `src/adapters/cli/shared-hints.ts` ← `src/adapters/cli/shared-hints.ts` (adapted: tgmux's routing prompt)
+- `src/adapters/cli/tui-input.ts` ← `src/adapters/cli/tui-input.ts`
+- `src/adapters/cli/types.ts` ← `src/adapters/cli/types.ts`
+- `src/adapters/core/assistant-mode.ts` ← `src/core/assistant-mode.ts`
+- `src/adapters/core/botmux-wrapper.ts` ← `src/core/botmux-wrapper.ts` (stub)
+- `src/adapters/core/cli-config-dir.ts` ← `src/core/cli-config-dir.ts`
+- `src/adapters/core/cli-launch-mode.ts` ← `src/core/cli-launch-mode.ts` (stub)
+- `src/adapters/core/cli-startup-blocker.ts` ← `src/core/cli-startup-blocker.ts`
+- `src/adapters/core/codex-browser-config.ts` ← `src/core/codex-browser-config.ts` (stub)
+- `src/adapters/core/data-dir.ts` ← `src/core/data-dir.ts` (stub)
+- `src/adapters/core/decision-board/model.ts` ← `src/core/decision-board/model.ts` (stub)
+- `src/adapters/core/per-bot-env.ts` ← `src/core/per-bot-env.ts`
+- `src/adapters/core/plugins/mcp/gateway-installer.ts` ← `src/core/plugins/mcp/gateway-installer.ts` (stub)
+- `src/adapters/core/program-status-gate.ts` ← `src/core/program-status-gate.ts`
+- `src/adapters/core/self-spawn.ts` ← `src/core/self-spawn.ts` (stub)
+- `src/adapters/hook-command.ts` ← `src/adapters/hook-command.ts`
+- `src/adapters/hook-installer.ts` ← `src/adapters/hook-installer.ts`
+- `src/adapters/i18n/index.ts` ← `src/i18n/index.ts` (stub)
+- `src/adapters/im/lark/streaming-card-buttons.ts` ← `src/im/lark/streaming-card-buttons.ts` (partial)
+- `src/adapters/services/claude-advisor-session.ts` ← `src/services/claude-advisor-session.ts`
+- `src/adapters/services/claude-mcp-isolation-policy.ts` ← `src/services/claude-mcp-isolation-policy.ts`
+- `src/adapters/services/claude-native-wake.ts` ← `src/services/claude-native-wake.ts`
+- `src/adapters/services/claude-transcript.ts` → re-exports `src/botmux/claude-transcript.ts`
+- `src/adapters/services/cli-credential-source.ts` ← `src/services/cli-credential-source.ts`
+- `src/adapters/services/codex-reasoning-effort.ts` ← `src/services/codex-reasoning-effort.ts`
+- `src/adapters/services/codex-service-tier.ts` ← `src/services/codex-service-tier.ts`
+- `src/adapters/services/codex-transcript.ts` ← `src/services/codex-transcript.ts` (stub)
+- `src/adapters/services/cursor-transcript.ts` ← `src/services/cursor-transcript.ts` (stub)
+- `src/adapters/services/native-goal-state.ts` ← `src/services/native-goal-state.ts` (stub)
+- `src/adapters/services/prompt-cache-policy.ts` ← `src/services/prompt-cache-policy.ts` (stub)
+- `src/adapters/services/qoder-model-catalog.ts` ← `src/services/qoder-model-catalog.ts`
+- `src/adapters/services/resumable-session-discovery.ts` ← `src/services/resumable-session-discovery.ts` (stub)
+- `src/adapters/services/statusline-command.ts` ← `src/services/statusline-command.ts`
+- `src/adapters/services/statusline-snapshot.ts` ← `src/services/statusline-snapshot.ts`
+- `src/adapters/services/trigger-user-auth.ts` ← `src/services/trigger-user-auth.ts` (stub)
+- `src/adapters/skills/claude-wake-mod.ts` ← `src/skills/claude-wake-mod.ts` (stub)
+- `src/adapters/skills/injection-mode.ts` ← `src/skills/injection-mode.ts` (stub)
+- `src/adapters/skills/lead-only-guard.ts` ← `src/skills/lead-only-guard.ts` (stub)
+- `src/adapters/skills/workflow-node-plugin-dir.ts` ← `src/skills/workflow-node-plugin-dir.ts` (stub)
+- `src/adapters/types.ts` ← `src/types.ts` (stub)
+- `src/adapters/utils/atomic-write.ts` ← `src/utils/atomic-write.ts`
+- `src/adapters/utils/busy-probe.ts` ← `src/utils/busy-probe.ts`
+- `src/adapters/utils/claude-prompt-suggestion.ts` ← `src/utils/claude-prompt-suggestion.ts`
+- `src/adapters/utils/claude-switch-confirm.ts` ← `src/utils/claude-switch-confirm.ts`
+- `src/adapters/utils/crash-log.ts` ← `src/utils/crash-log.ts`
+- `src/adapters/utils/executable.ts` ← `src/utils/executable.ts`
+- `src/adapters/utils/file-lock.ts` ← `src/utils/file-lock.ts` (stub)
+- `src/adapters/utils/idle-detector.ts` ← `src/utils/idle-detector.ts`
+- `src/adapters/utils/logger.ts` ← `src/utils/logger.ts` (stub)
+- `src/adapters/utils/process-alive.ts` ← `src/utils/process-alive.ts`
+- `src/adapters/utils/program-status-parser.ts` ← `src/utils/program-status-parser.ts`
+- `src/adapters/utils/prompt-display-strip.ts` ← `src/utils/prompt-display-strip.ts`
+- `src/adapters/utils/stuck-detector.ts` ← `src/utils/stuck-detector.ts` (stub)
+- `src/adapters/utils/terminal-cells.ts` ← `src/utils/terminal-cells.ts`
+- `src/adapters/utils/timing.ts` ← `src/utils/timing.ts`
+- `src/adapters/utils/working-dir.ts` ← `src/utils/working-dir.ts`
+- `src/adapters/workflows/v3/contract.ts` ← `src/workflows/v3/contract.ts` (stub)
+- `test/adapters-cli-startup-blocker.test.ts` ← `test/cli-startup-blocker.test.ts`
+- `test/adapters-program-status-parser.test.ts` ← `test/program-status-parser.test.ts`
+- `test/fixtures/startup-blockers/` ← `test/fixtures/startup-blockers/` (a folder name replaced)
 
 ```
 MIT License

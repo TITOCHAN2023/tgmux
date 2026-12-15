@@ -15,10 +15,29 @@ export type Driver =
   | 'tui' // any TUI in tmux (profile: agy | opencode | cursor | kimi | copilot | gemini | generic)
   | 'claude-stream' // headless: claude -p stream-json
   | 'codex-app' // headless: codex app-server over stdio
-  | 'acp'; // headless: Agent Client Protocol over stdio
+  | 'acp' // headless: Agent Client Protocol over stdio
+  | 'adapter'; // botmux CLI adapter in tmux (src/adapters/): `cli` names the adapter
+
+/** The tmux driver an agent behaves like (an `adapter` agent classifies by its CLI). */
+export function driverKind(spec: { driver?: string; cli?: string } | undefined): Driver | undefined {
+  if (!spec?.driver) return undefined;
+  if (spec.driver !== 'adapter') return spec.driver as Driver;
+  if (spec.cli === 'claude-code') return 'claude-tmux';
+  if (spec.cli === 'codex') return 'codex-tmux';
+  return 'tui';
+}
 
 export interface AgentSpec {
   driver: Driver;
+  /** driver "adapter": the botmux CLI adapter id (`claude-code`, …). */
+  cli?: string;
+  /**
+   * Extra environment for the CLI (botmux per-bot `env`), e.g. ANTHROPIC_BASE_URL. Reserved names
+   * (tgmux / botmux variables, Claude session markers, CLAUDE_CONFIG_DIR, CODEX_HOME …) are dropped.
+   * Claude gets them through its process `--settings` file too, so ~/.claude/settings.json `env`
+   * cannot override them.
+   */
+  env?: Record<string, string>;
   /** Executable plus leading args. */
   command: string[];
   /** Driver-specific options (e.g. codex sandbox/approvalPolicy, model). */

@@ -31,7 +31,10 @@ test('send mode: thinking and tool steps from the transcript reach the rich draf
   assert.ok(!drafts().some((d) => d.includes('TRANSCRIPT_NARRATION')), 'narration is not shown in the CoT either');
   // The finished card keeps the thinking (folded) and names the model the transcript reported.
   assert.match(final.text, /💭 FAKE(&#95;|_)THINKING pondering alpha-42/);
-  assert.match(final.text, /claude-opus-4-5-20251101/);
+  // The model arrives with the turn's usage, when the CLI goes idle after its final: the card is
+  // edited then (like botmux's live runtime header).
+  const withModel = await waitFor(() => e.visible().find((m) => m.id === final.id && /claude-opus-4-5-20251101/.test(m.text)), 20000, 'the observed model on the card');
+  assert.ok(withModel);
   assert.match(final.text, /Bash: ls -la fake(&#95;|_)dir/);
 });
 

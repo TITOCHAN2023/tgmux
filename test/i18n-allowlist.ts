@@ -36,4 +36,7 @@ export const ALLOW: Allow[] = [
   { file: 'src/group/title.ts', pattern: /^(?:[^　-〿㐀-鿿＀-￯]|[。「」『』标標題题！：？])*$/, reason: 'cleans AI title output: strips a "標題:" prefix and CJK quotes / punctuation (input parsing)' },
   { file: 'src/workflow/commands.ts', pattern: /^'(列表|執行|执行|新增|狀態|紀錄|取消)'$/, reason: '/workflow Chinese subcommand aliases (input parsing)' },
   { file: 'src/workflow/commands.ts', pattern: /「\(\[\^」\]\*\)」/, reason: '/workflow argument parser accepts 「」-quoted values (input parsing)' },
+  { file: 'src/adapters/cli/claude-code.ts', pattern: /用户引用了消息\|User quoted a message/, reason: 'ported botmux parser: strips botmux envelope markers (zh or en) from Claude input (input parsing)' },
+  { file: 'src/adapters/utils/claude-prompt-suggestion.ts', pattern: /（\[\^（）\]\*）/, reason: 'ported botmux parser: full-width parentheses in prompt suggestions (input parsing)' },
+  { file: 'src/adapters/hook-installer.ts', pattern: /^`⏎?\/\/ (本机 loopback|botmux-ask opencode)|^`\n\/\/ (本机 loopback|botmux-ask opencode)/, reason: 'ported botmux OpenCode plugin source: comments inside the generated plugin file, never shown in chat' },
 ];
