@@ -58,7 +58,7 @@ import { botmuxGatewayServerConfig } from '../core/plugins/mcp/gateway-installer
  *  already realpath'd via getcwd(3) — so its on-disk project hash always reflects
  *  the realpath, not the symlink we may have spawned it under. We must mirror
  *  that here, otherwise a deployment whose `workingDir` is a symlink (e.g.
- *  `/home/user` → `/data00/home/user`) computes the wrong project dir, the
+ *  `/home/user` → `/mnt/data/home/user`) computes the wrong project dir, the
  *  bridge watcher tails a non-existent file, submit-confirm never sees the
  *  user line, and the no-`botmux send` fallback never emits. realpathSync
  *  throws on non-existent paths — fall back to the raw cwd in that case so a
@@ -723,7 +723,7 @@ export function resolveJsonlFromPidState(pid: number, expectedCwd: string, dataD
   // original spawn, but Claude itself loads the session with its own cwd).
   // When procStart is unavailable/unverifiable, fall back to cwd equality as
   // the only remaining sanity check. Realpath both sides so a symlinked
-  // workingDir (/home/x → /data00/home/x) still matches Claude's canonical
+  // workingDir (/home/x → /mnt/data/home/x) still matches Claude's canonical
   // cwd from getcwd(3).
   let procStartVerified = false;
   if (typeof parsed.procStart === 'string') {
