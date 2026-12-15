@@ -9,7 +9,9 @@
 #
 # Options (with curl: ... | bash -s -- --no-setup):
 #   --no-setup        install only; do not run `tgmux setup`
-#   --with-optional   also install optional packages (PNG terminal screenshots, MTProto)
+#   --with-mtproto    also keep the optional MTProto package (`telegram`, /g real groups)
+#   --with-optional   keep every optional package (same as --with-mtproto today)
+#   --no-screenshots  drop @napi-rs/canvas: terminal screenshots are sent as text, not PNG
 #   --uninstall       stop tgmux, remove the boot service, the command link and $TGMUX_DIR
 #                     (settings and history in $TGMUX_HOME are kept)
 #   -h, --help        show this help
@@ -32,9 +34,11 @@ export TGMUX_HOME
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--no-setup] [--with-optional] [--uninstall]
+Usage: install.sh [--no-setup] [--with-mtproto|--with-optional] [--no-screenshots] [--uninstall]
   --no-setup        install only; do not run `tgmux setup`
-  --with-optional   also install optional packages (PNG terminal screenshots, MTProto)
+  --with-mtproto    also keep the optional MTProto package (`telegram`, /g real groups)
+  --with-optional   keep every optional package
+  --no-screenshots  drop @napi-rs/canvas (terminal screenshots as text instead of PNG)
   --uninstall       stop tgmux, remove the boot service, the command link and $TGMUX_DIR
 Environment: TGMUX_HOME (~/.tgmux), TGMUX_DIR ($TGMUX_HOME/app), TGMUX_REF (main),
              TGMUX_REPO (git URL), TGMUX_BIN_DIR (~/.local/bin), HTTPS_PROXY
@@ -42,12 +46,14 @@ EOF
 }
 
 SETUP=1
-OPTIONAL=0
+MTPROTO=0
+SCREENSHOTS=1
 ACTION=install
 for arg in "$@"; do
   case "$arg" in
     --no-setup) SETUP=0 ;;
-    --with-optional) OPTIONAL=1 ;;
+    --with-optional|--with-mtproto) MTPROTO=1 ;;
+    --no-screenshots) SCREENSHOTS=0 ;;
     --uninstall) ACTION=uninstall ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
@@ -169,19 +175,31 @@ fi
 say "  at $(git -C "$TGMUX_DIR" log -1 --format='%h %s')"
 
 step "Installing dependencies and building"
-# Keep optional packages that an earlier install (or --with-optional) put there.
-keep_optional=$OPTIONAL
-if [ -d "$TGMUX_DIR/node_modules/@napi-rs/canvas" ]; then keep_optional=1; fi
+# PNG screenshots (@napi-rs/canvas) are kept by default; the MTProto package (`telegram`) only with
+# --with-mtproto / --with-optional, or when an earlier install kept it.
+keep_mtproto=$MTPROTO
+if [ -d "$TGMUX_DIR/node_modules/telegram" ]; then keep_mtproto=1; fi
 # The TypeScript 7 compiler is itself an optional (native) package, so the build needs a full
-# `npm ci`; optional packages are pruned afterwards (same result as --omit=optional).
+# `npm ci`; unwanted optional packages are removed afterwards (--no-save: package files untouched).
 # --ignore-scripts: the build runs once, below, instead of again from "prepare".
 (cd "$TGMUX_DIR" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error)
 (cd "$TGMUX_DIR" && npm run --silent build)
 [ -f "$TGMUX_DIR/dist/cli.js" ] || die "build did not produce dist/cli.js"
-if [ "$keep_optional" = 0 ]; then
-  (cd "$TGMUX_DIR" && npm prune --omit=optional --no-audit --no-fund --loglevel=error >/dev/null)
-  say "  optional packages skipped (terminal screenshots are sent as text; rerun with --with-optional for PNG)"
+drop=""
+if [ "$keep_mtproto" = 0 ]; then drop="telegram"; fi
+if [ "$SCREENSHOTS" = 0 ]; then drop="$drop @napi-rs/canvas"; fi
+if [ -n "$drop" ]; then
+  # shellcheck disable=SC2086
+  (cd "$TGMUX_DIR" && npm uninstall --no-save --no-audit --no-fund --loglevel=error $drop >/dev/null)
 fi
+if [ "$SCREENSHOTS" = 0 ]; then
+  say "  screenshots: text snapshots (--no-screenshots)"
+elif [ -d "$TGMUX_DIR/node_modules/@napi-rs/canvas" ]; then
+  say "  screenshots: PNG (@napi-rs/canvas); \`tgmux doctor\` shows the fonts in use"
+else
+  warn "@napi-rs/canvas did not install: screenshots fall back to text (see \`tgmux doctor\`)"
+fi
+if [ "$keep_mtproto" = 0 ]; then say "  MTProto package skipped (rerun with --with-mtproto for /g real groups)"; fi
 
 # ------------------------------------------------------------------ command
 step "Linking the tgmux command"

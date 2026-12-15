@@ -167,6 +167,7 @@ export const BASE_FIELDS: ConfigField[] = (
   { path: 'streamMode', type: 'enum', values: ['auto', 'edit', 'draft', 'rich'], optional: true, group: 'messages', placeholder: 'auto', apply: 'live' },
   { path: 'editIntervalMs', type: 'int', min: 300, max: 60_000, group: 'messages', apply: 'live' },
   { path: 'showUsageInFooter', type: 'bool', optional: true, group: 'messages', placeholder: 'true', apply: 'live' },
+  { path: 'cotEnabled', type: 'bool', optional: true, group: 'messages', placeholder: 'true', apply: 'new-sessions' },
   { path: 'screenshot.intervalMs', type: 'int', min: 2000, max: 600_000, optional: true, group: 'messages', placeholder: '10000', apply: 'new-sessions' },
   // ---- groups
   { path: 'groupContext.enabled', type: 'bool', optional: true, group: 'groups', placeholder: 'true', apply: 'live' },

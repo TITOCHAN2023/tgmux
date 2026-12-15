@@ -6,14 +6,14 @@ agent 的答覆如何回到 Telegram。在 `config.json` 用 `"replyMode"` 設�
 
 | 模式 | 誰負責交付答覆 | 會動 CLI 嗎？ |
 |---|---|---|
-| `send`（預設） | agent 執行 `tgmux send --response-kind final` | 不會：不寫 hook、不讀 transcript、不改設定 |
+| `send`（預設） | agent 執行 `tgmux send --response-kind final` | 不會：不寫 hook、不改設定；答覆永遠不從 CLI 讀取（思考與工具進度只被動讀來顯示，見下文） |
 | `observe` | tgmux 讀 CLI 的輸出並串流出去 | 會：透過 `--settings` 加 hook，讀 transcript／資料庫／畫面 |
 
 ## `send`（預設）：agent 用 `tgmux send` 回覆
 
 和 botmux 的預設模式相同：使用者在 Telegram 裡看不到終端機，所以 agent 必須自己執行 `tgmux send` 來交付答覆。tgmux **不會介入 CLI**：
 
-- 它不寫 hook（不加 hook 的 `--settings`、不替 agy 裝全域 hook、不載入 OpenCode 插件），不讀 transcript 或 CLI 的資料庫來當作回覆，也不修改使用者或全域設定。
+- 它不寫 hook（不加 hook 的 `--settings`、不替 agy 裝全域 hook、不載入 OpenCode 插件），絕不從 transcript 或 CLI 的資料庫讀取答覆，也不修改使用者或全域設定。思考過程與工具進度只被動讀來顯示（[見下文](#思考過程旁路cot只用來顯示)），可以用 `/cot off` 關掉。
 - 它只使用 CLI 官方支援、且只作用於這個行程的旗標和環境變數：Claude 用 `--append-system-prompt`（路由規則）、`--plugin-dir`（tgmux 的技能，放在 `$TGMUX_HOME/plugins/claude`）、`--session-id`（tgmux 自己指派會話 id，重啟後用 `--resume` 接續，所以不需要 SessionStart hook）、`--allowedTools 'Bash(tgmux send:*)' …`，以及 `CLAUDE_ENV_FILE`（指向 `$TGMUX_HOME/run/claude-env.sh`，讓 Claude 的 Bash 工具在登入 shell 重設 PATH 之後仍找得到 `tgmux`）；agy 用 `AGY_CLI_OSC7501`（CLI 自己發出的狀態訊號）和 `--settings '{"permissions":{"allow":["command(tgmux send)", …]}}'`（agy 只把 `--settings` 套用在這個會話，也不會儲存；沒有它的話，agy 即使在 `auto` 模式也會在每次 `tgmux send` 之前詢問；允許清單涵蓋 `tgmux send|history|skill|bots`；用 agent 選項 `"allowTgmux": false` 可以省略，或在 `args` 傳你自己的 `--settings`，它就會取代這個設定）。
 
 ### `tgmux send`
@@ -55,9 +55,25 @@ tmux agent（沒有 Stop hook）：送出一則訊息就開始一個回合；結
 
 沒有終端的 agent（`claude-headless`、`codex`、`codex-headless`、ACP）：它們本來就是協定用戶端，所以這不算介入，工具和思考仍會依協定事件顯示在狀態卡上。回覆仍以 `tgmux send` 的 final 為準；如果 agent 沒送，就用協定自己的最終文字當備援（結尾標示「protocol final output」），只有協定也沒有文字時，才適用上面的提醒／說明流程。
 
+### 思考過程旁路（CoT，只用來顯示）
+
+答覆**永遠不會**從 CLI 讀取：答覆只有 agent 用 `tgmux send` 送出的內容。和 botmux 一樣，tgmux 會**被動讀取** CLI 的思考過程與工具進度，**只用來顯示**，讓狀態卡不會一直停在「思考中…」：
+
+| CLI | 讀什麼（唯讀） |
+|---|---|
+| Claude（tmux） | 它自己的會話 transcript `~/.claude/projects/<目錄>/<會話 id>.jsonl`（會遵守 `$CLAUDE_CONFIG_DIR`）：thinking 區塊、工具呼叫與結果、模型、token 用量 |
+| agy | 它的對話紀錄 `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`（沒有時退回精簡版）：思考、工具呼叫與結果、token 數 |
+| Codex（tmux） | 它本來就會送出的 app-server 協定事件：公開的推理摘要與說明、工具項目 |
+| OpenCode | 它的 SQLite 資料庫（唯讀）：已完成的 reasoning 片段、工具片段、token 用量 |
+
+- 思考內容放進原生草稿（私聊）的 `<tg-thinking>` 區塊和狀態卡的 💭 部分；工具步驟進時間軸；觀察到的模型、effort、上下文用量，以及工作目錄與 git 分支，顯示在卡片標頭和最終答覆的頁尾。旁路暫時沒有資料時，草稿仍會顯示「思考中… 12s」，秒數持續增加；最終答覆送達後，思考內容會摺疊保留在答覆上方。
+- transcript 裡的敘述文字會被丟掉：不顯示，也絕不當成答覆。不寫任何東西：不加 hook、不改設定、不動 CLI 的檔案。解析程式移植自 botmux（`src/botmux/`，MIT）。
+- 盡力而為：找不到 transcript 時，卡片就維持原本的樣子。每一輪最多顯示 60,000 字的思考過程（之後顯示「…」）。
+- 聊天裡 `/cot off` 隱藏、`/cot on` 恢復、`/cot show` 臨時看一次（這一輪或下一輪）、`/cot` 查狀態。bot 選項 `cotEnabled: false`（全域或單一 bot）會完全關閉旁路：新會話完全不讀。
+
 ### 用量數字
 
-`send` 模式不讀 transcript，所以 Claude（tmux）和 agy 的 token 用量與上下文大小不會出現在結尾或用量帳本；協定型 agent（stream-json、Codex app-server、ACP）照常回報。
+Claude（tmux）、agy 和 OpenCode 的 token 用量與上下文大小透過上面的旁路回報（`cotEnabled: false` 時沒有）；協定型 agent（stream-json、Codex app-server、ACP）照常回報；其他 TUI 只能透過 [模型代理](plugins-proxy-decisions.md)。
 
 ### 重啟
 
@@ -73,7 +89,7 @@ tmux agent（沒有 Stop hook）：送出一則訊息就開始一個回合；結
 - **卡片**：Telegram 沒有互動式卡片，所以沒有 `--card-json`、`card patch`、`--diff` 可收合面板、`--attention` 看板和 `--urgent` 升級；最終答覆是單一的 Markdown（rich 或 HTML）訊息，Telegram 不支援的格式會被降級。
 - **`--buttons`**：botmux 用 `botmux ask` 阻塞到有人回答；tgmux 的按鈕不會阻塞，點擊會變成下一則訊息。
 - **回合結束**：botmux 的 Claude 依賴 Stop / UserPromptSubmit hook；tgmux 的 `send` 模式只看畫面和協定事件，所以每回合的提醒寫在信封裡（不是 hook 注入的 system-reminder）。
-- **沒有交付 final**：botmux 會退回 transcript 的最終文字；tgmux 對 tmux 類 agent 不讀 transcript，所以改成「提醒一次 → 說明加截圖」。只有協定型 agent 會退回協定文字。
+- **沒有交付 final**：botmux 會退回 transcript 的最終文字；tgmux 絕不從 transcript 取答覆（只讀來顯示思考過程），所以改成「提醒一次 → 說明加截圖」。只有協定型 agent 會退回協定文字。
 - **自動轉發最終回覆**：botmux 的 `replyDelivery: "transcript"` 對應 tgmux 的 `observe`，但 `observe` 串流的是所有輸出，不只是最後一則訊息，也還沒有靜默標記，以及「送出 final 之後就不再轉發」的處理。
 - **群組**：Telegram bot 不能建立群組，所以 `/g` 預設使用 Telegram 的聊天選擇器（或 forum 話題，或透過 MTProto 用你自己的帳號）；見[群組](groups.md)。
 - **主／備**：只有輪詢租約會在機器之間移動；botmux 還會透過外部儲存搬移會話、排程和管理後台登入。見[紀錄與 hub](history-and-hub.md#主備-daemon)。

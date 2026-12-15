@@ -134,7 +134,7 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
   tgmux voice status|tts|asr|disable|test-tts|test-asr   speech to text / voice summaries
   tgmux skills add|list|update|rm|show     install agent skills (claude / codex / agents)
   tgmux prompt show|set|reset|history      override the built-in system prompt
-  tgmux update [--check] [--dry-run] [--force]   pull, rebuild and restart the daemon (waits for running turns)
+  tgmux update [--check] [--dry-run] [--force] [--with-mtproto] [--no-screenshots]   pull, rebuild and restart the daemon (waits for running turns)
   tgmux plugin list|install|enable|disable|remove|service|skill ...   plugins (tgmux plugin --help)
   tgmux model-proxy status|key set <upstream>   local model API proxy for opted-in agents
   tgmux decide ask|list|cancel|answer ...  (inside a session) ask the owner to decide; answers come back as a message

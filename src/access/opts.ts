@@ -17,3 +17,12 @@ export function opt<K extends keyof ChatOptions>(cfg: OptCfg, bot: string | unde
 export function idList(v: unknown): number[] {
   return (Array.isArray(v) ? v : []).map(Number).filter((n) => Number.isSafeInteger(n));
 }
+
+/**
+ * A per-bot list counts only when it is a non-empty array (botmux bot-allowlist: "configured" =
+ * length > 0). `[]` or a missing list means the bot shares the daemon's global list, so pairing
+ * with any bot of the daemon lets the user use every bot without an explicit list of its own.
+ */
+export function ownList(v: unknown): v is number[] {
+  return Array.isArray(v) && v.length > 0;
+}

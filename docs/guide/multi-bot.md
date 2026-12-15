@@ -12,7 +12,7 @@ One daemon can run multiple Telegram bots at the same time, each bound to a diff
 ```
 
 - Each bot's token is stored in an encrypted secret: the first bot keeps using `bot-token`, the others use `bot-token-<name>` (renamable with `tokenSecret`); write it with `tgmux secret set bot-token-codex`, or set the environment variable `TGMUX_BOT_TOKEN_CODEX`.
-- Each bot can have its own `allowedUsers` and `admins` (global ones are used if unset; see [Commands → Admin commands](commands.md#admin-commands-admin)).
+- Each bot can have its own `allowedUsers` and `admins` (the global ones are used when a bot's own list is unset or empty, as in botmux; pairing with any such bot therefore lets the user in on all of them; see [Commands → Admin commands](commands.md#admin-commands-admin)).
 - Sessions, preferences (`/cd`, `/agent`) and message history are all separated per bot: in the same topic, two bots each have their own session. The session key is `<bot>/<chatId>:<threadId>`; state from the old single-bot version is automatically assigned to the first bot at startup. When `bots` is not configured, the bot is named `main`, so when going from a single bot to multiple bots, name the first bot `main` so that existing sessions still connect.
 - `/sessions`, `/resume` and `/fork` only see and restore sessions of the current bot; `/cot` and `/usage` are also computed per bot.
 - Without a `bots` field, behavior is the same as before.

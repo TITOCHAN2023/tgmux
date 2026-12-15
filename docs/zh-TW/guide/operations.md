@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/TITOCHAN2023/tgmux/main/install.sh 
 
 1. 檢查 Node.js 20+、npm 和 git（缺少時會印出如何用 nvm 或套件管理員取得 Node；它自己絕不安裝系統套件），缺少 tmux 時會警告。
 2. 把儲存庫 clone 到 `~/.tgmux/app`，已經在那裡的話就用 `git pull` 更新。
-3. 執行 `npm ci` 並建置 `dist/`，然後移除選用套件（見下方）。
+3. 執行 `npm ci` 並建置 `dist/`，然後移除選用的 MTProto 套件 `telegram`（除非有指定，見下方）。`@napi-rs/canvas`（PNG 截圖）會保留。
 4. 連結 `~/.local/bin/tgmux`，若 `~/.local/bin` 不在 `PATH` 上會告訴你。
 5. 有終端機可以提問時執行 `tgmux setup`（用 curl 管線傳入時也可以），否則印出下一步要執行的指令。如果 tgmux 已經設定過，就保留你的設定，改為重啟執行中的 daemon。
 
@@ -27,7 +27,8 @@ curl -fsSL https://raw.githubusercontent.com/TITOCHAN2023/tgmux/main/install.sh 
 | 選項／變數 | 作用 |
 |---|---|
 | `--no-setup` | 只安裝；之後自己執行 `tgmux setup` |
-| `--with-optional` | 保留選用套件：`@napi-rs/canvas`（PNG 終端截圖）和 `telegram`（gramjs，用於 `/g` 真群組）。不加的話，截圖會以文字傳送 |
+| `--with-mtproto`（別名 `--with-optional`） | 另外保留 `telegram`（gramjs，用於 `/g` 真群組）。已經裝了的話本來就會保留 |
+| `--no-screenshots` | 移除 `@napi-rs/canvas`：終端截圖改以文字傳送。預設會保留，截圖是 PNG；缺少時 `tgmux doctor` 會警告並印出一行修復指令 |
 | `--uninstall` | 移除 tgmux（見[解除安裝](#解除安裝)） |
 | `TGMUX_HOME` | 資料目錄（預設 `~/.tgmux`） |
 | `TGMUX_DIR` | 程式碼目錄（預設 `$TGMUX_HOME/app`） |
@@ -117,7 +118,7 @@ tgmux update --dry-run  # 印出步驟
 對於 git checkout（安裝程式的 `~/.tgmux/app`），`tgmux update` 會：
 
 1. 等執行中的回合結束（最多 60 秒，和 `tgmux restart` 一樣；`--force` 跳過這一步），
-2. 執行 `git pull --ff-only`、`npm ci` 和 `npm run build`，然後移除選用套件（除非原本就裝了），
+2. 執行 `git pull --ff-only`、`npm ci` 和 `npm run build`，然後移除 `telegram`（除非原本就裝了或加了 `--with-mtproto`；`--no-screenshots` 也會移除 `@napi-rs/canvas`），
 3. 如果 daemon 原本在跑，就重啟它（對建置期間開始的回合再等一次）。
 
 任何一步失敗時，daemon 會繼續跑舊版本。重新執行安裝程式效果相同（不含一開始的等待）。

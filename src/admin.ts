@@ -9,6 +9,9 @@ import { audit } from './audit.js';
 import type { Config } from './config.js';
 import type { SessionView } from './manager.js';
 import { formatCode, mintPairingCode, PAIR_TTL_MS, updateConfigFile } from './pairing.js';
+import { ownList } from './access/opts.js';
+
+export { ownList };
 import { escapeHtml } from './render.js';
 import { t } from './i18n/index.js';
 import type { Target } from './store.js';
@@ -51,20 +54,26 @@ function botEntry(cfg: { bots?: Config['bots'] }, bot?: string) {
   return cfg.bots?.find((b) => String(b.name).toLowerCase() === bot.toLowerCase());
 }
 
-/** The bot has its own admin list (`bots[].admins`); otherwise the global `admins` apply. */
+/** The bot has its own admin list (non-empty `bots[].admins`); otherwise the global `admins` apply. */
 export function hasOwnAdmins(cfg: { bots?: Config['bots'] }, bot?: string): boolean {
-  return Array.isArray(botEntry(cfg, bot)?.admins);
+  return ownList(botEntry(cfg, bot)?.admins);
 }
 
-/** Live admin list of a bot: `bots[].admins` when set, else the global `admins`. */
+/** The bot has its own allow-list (non-empty `bots[].allowedUsers`); otherwise the global list applies. */
+export function hasOwnUsers(cfg: { bots?: Config['bots'] }, bot?: string): boolean {
+  return ownList(botEntry(cfg, bot)?.allowedUsers);
+}
+
+/** Live admin list of a bot: its own non-empty `bots[].admins`, else the global `admins`. */
 export function adminsFor(cfg: Pick<Config, 'admins'> & { bots?: Config['bots'] }, bot?: string): number[] {
   const own = botEntry(cfg, bot)?.admins;
-  return Array.isArray(own) ? own : cfg.admins;
+  return ownList(own) ? own : cfg.admins;
 }
 
-/** Live allow-list of a bot: `bots[].allowedUsers` when set, else the global list. */
+/** Live allow-list of a bot: its own non-empty `bots[].allowedUsers`, else the global list. */
 export function allowedFor(cfg: AccessCfg, bot?: string): number[] {
-  return botEntry(cfg, bot)?.allowedUsers ?? cfg.allowedUsers;
+  const own = botEntry(cfg, bot)?.allowedUsers;
+  return ownList(own) ? own : cfg.allowedUsers;
 }
 
 export function isAdmin(cfg: Pick<Config, 'admins'> & { bots?: Config['bots'] }, userId: number, bot?: string): boolean {
@@ -102,7 +111,7 @@ export async function adminCommand(deps: AdminDeps, who: AdminCaller, arg: strin
       audit('admin.users', { userId: who.userId });
       const allowed = allowedFor(cfg, bot);
       const admins = adminsFor(cfg, bot);
-      const lines = [t('chat.admin.users.title', { n: allowed.length, bot: scoped || botEntry(cfg, bot)?.allowedUsers ? ` · bot <code>${escapeHtml(bot!)}</code>` : '' })];
+      const lines = [t('chat.admin.users.title', { n: allowed.length, bot: scoped || hasOwnUsers(cfg, bot) ? ` · bot <code>${escapeHtml(bot!)}</code>` : '' })];
       for (const u of allowed) lines.push(`${admins.includes(u) ? '★' : '•'} <code>${u}</code>${admins.includes(u) ? t('chat.admin.users.admin') : ''}${u === who.userId ? t('chat.admin.users.you') : ''}`);
       const strays = admins.filter((a) => !allowed.includes(a));
       if (strays.length) lines.push(t('chat.admin.users.strays', { ids: strays.join(', ') }));

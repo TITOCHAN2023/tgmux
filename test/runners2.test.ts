@@ -317,10 +317,13 @@ test('status card: 「主回合已結束 · 後台子任務運行中（N）」 a
 });
 
 test('send-mode usage: TUIs without the model proxy are listed (doctor, /usage); proxied ones and observe mode are not', () => {
+  // Claude tmux / agy report usage through the CoT side channel unless it is off (cotEnabled: false).
+  assert.deepEqual(agentsWithoutUsage({ agents: { c: { driver: 'claude-tmux' }, g: { driver: 'tui', options: { profile: 'agy' } } } }), []);
   const agents: any = { c: { driver: 'claude-tmux' }, g: { driver: 'tui', options: { profile: 'agy' } }, x: { driver: 'codex-tmux' }, s: { driver: 'claude-stream' } };
-  assert.deepEqual(agentsWithoutUsage({ agents }), ['c', 'g']);
+  const off = { cotEnabled: false };
+  assert.deepEqual(agentsWithoutUsage({ ...off, agents }), ['c', 'g']);
   assert.deepEqual(agentsWithoutUsage({ agents, replyMode: 'observe' }), []);
-  const proxied = { agents: { ...agents, c: { driver: 'claude-tmux', options: { modelProxy: true } } }, modelProxy: { enabled: true } };
+  const proxied = { ...off, agents: { ...agents, c: { driver: 'claude-tmux', options: { modelProxy: true } } }, modelProxy: { enabled: true } };
   assert.ok(agentProxied(proxied, 'c'));
   assert.deepEqual(agentsWithoutUsage(proxied), ['g']);
   assert.deepEqual(agentsWithoutUsage({ ...proxied, modelProxy: { enabled: false } }), ['c', 'g']);

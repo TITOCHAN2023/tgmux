@@ -156,6 +156,7 @@ function registerDashboard(d: ChatWiringDeps, f: ChatFeatures): void {
     { path: 'bots.*.defaultModel', type: 'string', optional: true, group: 'common', apply: 'new-sessions', maxLen: 80 },
     { path: 'bots.*.defaultEffort', type: 'string', optional: true, group: 'common', apply: 'new-sessions', maxLen: 20 },
     { path: 'bots.*.pinStreamingCard', type: 'bool', optional: true, group: 'messages', placeholder: 'false', apply: 'live' },
+    { path: 'bots.*.cotEnabled', type: 'bool', optional: true, group: 'messages', placeholder: 'true', apply: 'new-sessions' },
     { path: 'bots.*.cardCommandButtons', type: 'json', optional: true, group: 'messages', apply: 'live' },
     { path: 'bots.*.longTaskReminderMinutes', type: 'int', optional: true, min: 0, max: 1440, group: 'messages', apply: 'live' },
     { path: 'bots.*.footerSignature', type: 'string', optional: true, group: 'messages', apply: 'live', maxLen: 80 },

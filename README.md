@@ -100,6 +100,7 @@ API references: [dashboard](docs/dashboard-api.md), [integrations](docs/integrat
 - Telegram instead of Lark / Feishu: no interactive cards, so replies are Markdown messages with inline buttons; buttons do not block the agent (a click becomes the next message).
 - A bot cannot create Telegram groups, so `/g` lets you create the group with Telegram's chat picker (or uses a forum topic, or your own account through MTProto).
 - `send` mode detects the end of a turn from the screen or the protocol, not from hooks; without a final reply, tmux agents get one reminder, then the chat gets an explanation and a screenshot.
+- Replies are never read from the CLI. Like botmux, thinking and tool progress are read passively from the CLI's transcript / protocol for display only (status card, `<tg-thinking>` draft); `/cot off` hides it, `cotEnabled: false` stops reading. See [Reply modes → Thinking side channel](docs/guide/reply-modes.md#thinking-side-channel-cot-display-only).
 - Primary / standby daemons share a lease through the hub; sessions do not move between machines.
 
 Details: [Reply modes → Differences from botmux](docs/guide/reply-modes.md#differences-from-botmux).
@@ -110,4 +111,4 @@ The bot runs commands on your machine, so treat it like a remote shell: keep `al
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Parts ported from botmux (MIT): see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
