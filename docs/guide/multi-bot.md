@@ -38,7 +38,7 @@ MSG
 
 ## Bots on other machines (hub roster)
 
-: a daemon with `hub` configured registers its bots (name, username, default agent, `capabilities`, `description`) with the hub after startup and every 10 minutes; `tgmux bots` and `/bots` then list an extra "Other machines" section, with entries not updated for 30 minutes marked "offline". You only see bots within the scope of the hub token (`--bot`); the roster is self-reported by each daemon and only lets people and agents know who can be called, not an authorization basis. `tgmux bots --local` lists only the local machine.
+A daemon with `hub` configured registers its bots (name, username, default agent, `capabilities`, `description`) with the hub after startup and every 10 minutes; `tgmux bots` and `/bots` then list an extra "Other machines" section, with entries not updated for 30 minutes marked "offline". You only see bots within the scope of the hub token (`--bot`); the roster is self-reported by each daemon and only lets people and agents know who can be called, not an authorization basis. `tgmux bots --local` lists only the local machine.
 
 ```jsonc
 "bots": [{ "name": "main", "capabilities": ["review", "ops"], "description": "Reviews PRs, watches monitoring" }],
@@ -47,4 +47,4 @@ MSG
 
 ## Bots across daemons
 
-by default, a Telegram bot cannot see messages from other bots. Starting with Bot API 10.0 (May 2026), you can enable bot-to-bot communication for a bot in @BotFather (both sides must enable it). Once enabled, add the other bot's user id to this bot's `allowedBots`, and when the other bot @-mentions your bot or replies to its messages, they are handled as ordinary requests. Bots within the same daemon do not need this setting: their handoffs go through internal delivery, and messages they receive from each other via Telegram are always ignored so nothing is processed twice.
+By default, a Telegram bot cannot see messages from other bots. Starting with Bot API 10.0 (May 2026), you can enable bot-to-bot communication for a bot in @BotFather (both sides must enable it). Once enabled, add the other bot's user id to this bot's `allowedBots`, and when the other bot @-mentions your bot or replies to its messages, they are handled as ordinary requests. Bots within the same daemon do not need this setting: their handoffs go through internal delivery, and messages they receive from each other via Telegram are always ignored so nothing is processed twice.

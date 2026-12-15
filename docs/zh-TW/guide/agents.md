@@ -1,0 +1,95 @@
+# Agent（支援的 CLI）
+
+[← README](../../../README.zh-TW.md)
+
+agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切換，用 `defaultAgent` 設定預設值。tmux agent 可以用 `/attach` 或 `/term` 看到真正的 TUI；沒有終端的 agent 使用結構化協定。
+
+## 內建 agent
+
+| id | 方式 | 輸出來源 | 狀態 |
+|---|---|---|---|
+| `claude` | tmux TUI | `send`：`tgmux send` + 依畫面判斷回合結束；`observe`：transcript + hook | 已測試 |
+| `codex` | app-server + tmux TUI | JSON-RPC | 已測試 |
+| `agy` | tmux TUI | `send`：`tgmux send` + OSC 7501；`observe`：transcript + OSC 7501 | 已測試（observe） |
+| `opencode` | tmux TUI | OpenCode 的 SQLite（`opencode.db`）；缺少 `sqlite3` 或 `python3` 時退回畫面差異比對 | 已測試（SQLite 路徑，透過 python3） |
+| `cursor` | tmux TUI（`cursor-agent --trust`） | 畫面差異比對（工具 ✓ / ✗、思考：通用規則） | 未測試 |
+| `kimi` | tmux TUI（`PI_PROGRAM_STATUS=1`、OSC 7501） | 畫面差異比對 | 未測試 |
+| `copilot` | tmux TUI | 畫面差異比對 | 未測試 |
+| `gemini` | tmux TUI | 畫面差異比對（工具 ✓ / ✗、思考：Gemini 規則） | 未測試（用畫面樣本測過） |
+| `grok`（profile `grok`） | tmux TUI | `send`：`tgmux send`；畫面差異比對 | 已測試（一段簡短對話） |
+| `pi` / `codebuddy` / `kiro` / `qwen`（同名 profile） | tmux TUI | 畫面差異比對 | 未測試（本機未安裝） |
+| `claude-headless` / `codex-headless` | stream-json / app-server stdio | 結構化事件 | 已測試 |
+| `agy-acp` / `opencode-acp` / `gemini-acp` / `qoder-acp` | ACP | 結構化事件 | agy 已測試 |
+
+有 profile 名稱的列（`grok`、`pi` 等）不在預設清單裡，要自己加（見下方）。
+
+## 新增或修改 agent
+
+`agents` 裡的項目會合併到內建設定之上：
+
+```json
+{
+  "agents": {
+    "grok": { "driver": "tui", "command": ["grok"], "options": { "profile": "grok" } },
+    "claude-fast": { "driver": "claude-tmux", "command": ["claude"], "options": { "model": "sonnet" } }
+  }
+}
+```
+
+| Driver | 執行的東西 |
+|---|---|
+| `claude-tmux` | tmux 裡的互動式 Claude Code |
+| `codex-tmux` | `codex app-server` 加上 tmux 裡的 `codex --remote` TUI |
+| `tui` | tmux 裡的任何 TUI；`options.profile` 選擇畫面規則（`agy`、`opencode`、`cursor`、`kimi`、`copilot`、`gemini`、`generic` 等） |
+| `claude-stream` | 無介面的 `claude -p`，搭配 stream-json |
+| `codex-app` | 無介面的 Codex app-server，走 stdio |
+| `acp` | 無介面的 Agent Client Protocol，走 stdio |
+
+每個 agent 的其他欄位：`description`、`models` 和 `efforts`（`/model`、`/effort` 選單用的清單）、`sandbox`（見下方）。`env`、`wrapper` 等選項說明在 [docs/integrations-api.md](../../integrations-api.md#recovery-resources-agents)。
+
+## 從畫面解析的 TUI
+
+**工具與思考**（`generic`、`cursor`、`gemini` profile）：沒有 transcript 可讀，所以只能從每秒一次的畫面差異盡力推測，規則刻意保守：一行必須同時有狀態符號和已知的工具名稱才算工具，例如 Gemini 的「✓ ReadFile package.json」和「x Shell npm test」（⊷ / o / ? 表示執行中，之後變成 ✓ 或 x 時再補上結果）；通用規則只認「✓ / ✗ + Read / Write / Edit / Bash / Shell / Grep…」。一般的「- 清單項目」和「x = 1」不會被當成工具。思考片段取自「⠏ topic (esc to cancel…)」和「Thinking: …」。這樣辨識出來的行不會再出現在回覆內文裡。你可以在 agent 的 `options` 加自己的規則：`toolPattern`（正規表示式，具名群組為 `status`、`name`、`args`；status 中 ✓ / ok / done 算成功，✗ / x / fail / error 算失敗，其他都算執行中）和 `thinkingPattern`（群組 `text`，或第一個群組）。
+
+## Agent 選項
+
+TUI agent 的 `options`：`model`（傳給 CLI 的模型旗標）、`args`（額外參數陣列；全域的 `extraArgs` 只套用在 Claude）、`readyPattern`（覆寫「輸入框已就緒」的畫面規則）。cursor 的 `force`、kimi 的 `auto`、copilot 的 `allowAllTools`、gemini 的 `yolo` 會開啟各自的「免審批」旗標，預設都是關的。Codex 的 `requestUserInput: true` 讓 app-server 即使在一般模式也能向使用者提問（`--enable default_mode_request_user_input`）。
+
+## 提問轉發（Ask）
+
+agent 提問時，聊天室會顯示提問訊息，一次一題：
+
+- 單選：點選項即送出；多選：點選項切換 ✅，再按「送出」
+- 「✏️ 其他」或純文字問題：傳一則文字訊息當答案（這段文字不會當成新訊息傳給 agent）
+- 「略過」，或 30 分鐘內沒有回答：agent 會收到「使用者沒有回答」
+
+協定型 agent（Claude stream-json、Codex、ACP）在兩種回覆模式下都用同樣方式轉發提問。tmux agent 在預設的 `send` 模式下不安裝任何 hook：權限確認和選單從畫面讀取，用數字按鈕顯示（[回覆方式](reply-modes.md#回合如何結束)）。下表的 hook 和插件列適用於 `observe` 模式。
+
+| CLI | 接法 |
+|---|---|
+| Claude（tmux） | tgmux 透過 `--settings` 加一個 `PreToolUse` hook（只攔截 `AskUserQuestion`）；hook 等 Telegram 的答案，並透過 `updatedInput.answers` 回傳；TUI 不再畫出選單 |
+| Claude（stream-json） | `can_use_tool` 控制請求，用 `allow` + `updatedInput.answers` 回應 |
+| Codex | app-server 的 `item/tool/requestUserInput` 請求，依問題 id 回答 |
+| Claude 權限確認（tmux） | 同一個 `--settings` 會加一個 `PermissionRequest` hook：Claude 要顯示權限對話框時，Telegram 會顯示「✅ 允許 / ✅ 一律允許（本會話） / ❌ 拒絕」，結果透過 hook 的 `decision` 回傳（在 2.1.346 驗證過）。「一律允許」會套用 Claude 自己提供的 `permission_suggestions`，但一律限制在本會話內（`destination: "session"`），不會寫入使用者或專案的設定檔；注意 Claude 的建議有時是「把本會話切到 acceptEdits 模式」。15 分鐘內沒有人按按鈕就視為拒絕。若 daemon 連不上或回合已結束，hook 不輸出任何東西，Claude 照常顯示終端對話框；原本的 Notification + 畫面選項按鈕仍是備援。要關閉，在該 agent 設 `"options": {"permissionHook": false}` |
+| OpenCode（tmux） | tgmux 產生插件 `~/.tgmux/run/opencode/tgmux-ask.js`，只透過這個 CLI 行程的 `OPENCODE_CONFIG_CONTENT` 載入（OpenCode 會把它和你的設定合併，插件清單相加，不會動 `~/.config/opencode`）。插件收到 `question.asked` 時呼叫 `tgmux hook ask-opencode`，答案透過 `/question/{id}/reply` 回傳，「略過」用 `/reject`。插件載入用 `opencode debug config`（1.19.4）驗證過；**實際的提問流程還沒有用真的模型完整跑過**（測試當時模型 API 失敗）。`"options": {"askPlugin": false}` 可關閉 |
+| Cursor、Kimi | 不支援。Cursor Agent 有 `preToolUse` hook 和 AskQuestion 工具，但本機的 `cursor-agent` 無法啟動（要先安裝 Cursor IDE），所以無法驗證；本機也沒有 Kimi CLI |
+| Antigravity | agy 只讀全域的 `~/.gemini/config/hooks.json`（`--settings` 不接受 hook），所以要手動執行一次 `tgmux agy-hook install`；它只會新增一個名為 `"tgmux"` 的項目，不動其他項目；`tgmux agy-hook uninstall` 只移除那個項目。在 tgmux 會話以外，這個 hook 什麼都不做 |
+
+daemon 連不上時，hook 不輸出任何東西，CLI 照常在終端裡提問。
+
+## 檔案沙箱（選用）
+
+在 agent 設定加上 `"sandbox": true`（或用 `{"rw": ["~/data"], "ro": ["~/refs"]}` 加入路徑），CLI 就會用 bubblewrap 啟動：
+
+- 根目錄是空的 tmpfs；`/usr`、`/etc` 等系統目錄為唯讀；`/tmp` 是共用的（所以 `tgmux send --file /tmp/...` 可用）
+- 家目錄換成 `~/.tgmux/sandbox/home`（持久的私有目錄）；真正的家目錄只掛載這些：工作目錄（可寫）、這個 CLI 自己的狀態目錄（可寫，例如 `~/.claude`、`~/.codex`、`~/.gemini`），以及 PATH 上的工具和 node（唯讀）
+- `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.tgmux` 等絕不掛載；工作目錄不能就是家目錄本身
+- Claude 的 `~/.claude.json` 第一次會複製一份到私有家目錄，之後兩份各自獨立
+- 只支援 Linux；需要 `bwrap` 和非特權 user namespace；缺少時，開啟會話會直接回報錯誤，`tgmux doctor` 也會檢查
+- 網路預設不限制。`"sandbox": {"net": false}` 會加上 `--unshare-net`（只剩 loopback，連 DNS 都無法解析）；tgmux 的 IPC 是 unix socket，不受影響。**多數 agent 需要網路才能呼叫模型 API，沒有網路就跑不起來**，所以這只適合本地模型或不需要網路的工具；因此預設不開，啟動時也會記一則警告
+- bwrap 裡的 Codex：Codex 自己的沙箱（`workspace-write`）可以巢狀執行，已在 Linux 5.4 上用 `codex sandbox`（0.163.0）驗證：工作目錄可寫，私有家目錄被 Codex 設為唯讀，並啟用 seccomp。巢狀需要主機允許再深一層的非特權 user namespace；若你的主機不允許，Codex 的指令會失敗，這時請在該 agent 設 `"options": {"sandbox": "danger-full-access"}`，改由 bwrap 負責檔案系統限制
+- macOS：使用 `sandbox-exec` 搭配產生的 profile（家目錄中只有工作目錄、CLI 狀態目錄和 PATH 上的工具可讀；寫入限於工作目錄、狀態目錄、暫存目錄和 tgmux 的 run 目錄；`~/.ssh` 等以及其他會話的憑證一律封鎖；`net: false` 會封鎖對外 IP）。**只有 profile 文字有單元測試，沒有在真的 Mac 上跑過**，而且 `sandbox-exec` 已被 Apple 標為棄用
+
+```json
+{ "agents": { "claude-box": { "driver": "claude-tmux", "command": ["claude"], "sandbox": true } } }
+```
