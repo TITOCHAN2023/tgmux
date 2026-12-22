@@ -497,6 +497,24 @@ test('manager (send mode): restart mid-turn resumes the card and the recorded se
   assert.equal(live.busy, false);
 });
 
+test('manager (send mode): restore() leaves alone a turn a message opened before it ran (no orphaned second card)', async () => {
+  const { m, store, tx } = mk();
+  (m as any).tmuxAlive = () => true;
+  const T: Target = { chatId: 9 };
+  // Pollers start before restore(): a message queued while the daemon was down lands first.
+  await m.onMessage({ target: T, text: '在嗎', messageId: 1, fromId: 1 });
+  await tick();
+  const rec = store.activeFor('main/9:0')!;
+  const live = (m as any).live.get(rec.id);
+  const card = live.reply;
+  assert.ok(store.get(rec.id)!.turn, 'the new turn is persisted');
+  const sentBefore = tx.msgs.size;
+  await m.restore();
+  await tick(60);
+  assert.equal(live.reply, card, 'the card the message opened is still the turn’s card');
+  assert.equal(tx.msgs.size, sentBefore, 'no second card');
+});
+
 test('manager (send mode): a message after the final waits for the CLI to go idle and runs as a new turn; commands see the turn as delivered', async () => {
   const { m, store, tx, runners } = mk();
   const T: Target = { chatId: 21 };
