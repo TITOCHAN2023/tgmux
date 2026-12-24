@@ -1884,6 +1884,13 @@ export class Manager {
   /** Reconnect to tmux sessions that survived a daemon restart, and pick up turns that were in flight. */
   async restore(): Promise<void> {
     for (const rec of this.store.listActive()) {
+      // Pollers start before restore() (multi-bot daemons start every bot first): a message that
+      // arrived in that window already opened a turn and a card. Its rec.turn is not a leftover,
+      // and resuming it would open a second card and orphan the first (stuck on 「長時間無進展」).
+      if (this.live.get(rec.id)?.busy) {
+        log(`restore: ${rec.id.slice(0, 8)} already started a new turn; not resuming`);
+        continue;
+      }
       const spec = this.cfg.agents[rec.agent];
       const alive = isTmuxAgent(spec) && this.tmuxAlive(rec);
       await withTargetLocale(rec.target, async () => {
