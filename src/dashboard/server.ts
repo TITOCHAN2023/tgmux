@@ -36,6 +36,7 @@ import {
   type UserRole,
 } from './auth.js';
 import { baseUrl, dashboardSettings, isLoopbackHost, miniAppSettings, type DashboardSettings } from './settings.js';
+import { INSTANCE, PING_PATH } from './public-url.js';
 // ---- dashboard2: route registry, roles, Mini App login
 import { adminsFor, allowedFor } from '../admin.js';
 import { ApiError, RouteRegistry, requiredRole, roleAtLeast, routes as sharedRoutes, type Principal, type Role } from './routes.js';
@@ -210,6 +211,12 @@ export class Dashboard {
     server.on('upgrade', (req, socket, head) => this.upgrade(req, socket as any, head));
     server.headersTimeout = 15_000;
     server.requestTimeout = 30_000;
+    this.server = server;
+    return this.listen();
+  }
+
+  private async listen(): Promise<number> {
+    const server = this.server!;
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(this.settings.port, this.settings.host, () => {
@@ -217,11 +224,34 @@ export class Dashboard {
         resolve();
       });
     });
-    this.server = server;
     this.port = (server.address() as any).port;
     log(`dashboard listening on ${this.settings.host}:${this.port}`);
     if (!isLoopbackHost(this.settings.host)) warn('dashboard is bound to a non-loopback address; anyone who can reach it only needs the token. Prefer 127.0.0.1 + SSH tunnel or a TLS reverse proxy.');
     return this.port;
+  }
+
+  /** Listen on another address without restarting the daemon; back on the old one if that fails. */
+  async rebind(host: string, port: number): Promise<void> {
+    const s = this.settings;
+    if (host === s.host && port === s.port) return;
+    const old = { host: s.host, port: s.port };
+    const move = async (to: { host: string; port: number }) => {
+      if (this.server!.listening) {
+        await new Promise<void>((r) => {
+          this.server!.close(() => r());
+          for (const c of this.wss.clients) c.terminate(); // web terminals reconnect
+          this.server!.closeAllConnections?.();
+        });
+      }
+      Object.assign(s, to);
+      await this.listen();
+    };
+    try {
+      await move({ host, port });
+    } catch (e) {
+      await move(old);
+      throw e;
+    }
   }
 
   async close(): Promise<void> {
@@ -319,6 +349,7 @@ export class Dashboard {
     if (this.backend.integrations?.pre && (await this.backend.integrations.pre(req, res, url, { remote: this.remote(req) }))) return;
 
     // Login: `?token=` (or botmux-style `?t=`) on any page.
+    if (p === PING_PATH && method === 'GET') return this.json(res, 200, { tgmux: INSTANCE });
     const presented = url.searchParams.get('token') ?? url.searchParams.get('t');
     if (presented !== null && (method === 'GET' || method === 'HEAD')) return this.login(req, res, url, presented);
 

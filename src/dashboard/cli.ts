@@ -1,13 +1,20 @@
-import { ensureHome, loadConfig } from '../config.js';
+import { readHostToken } from '../api/tokens.js';
+import { ensureHome, loadConfig, paths } from '../config.js';
+import { callIpc } from '../ipc.js';
+import { daemonPid } from '../service.js';
+import { webCommand } from './public-url.js';
 import { loadOrCreateToken, rotateToken, UnsafeTokenFileError } from './auth.js';
 import { baseUrl, dashboardSettings, isLoopbackHost } from './settings.js';
 import { t } from '../i18n/index.js';
 
-/** `tgmux dashboard [current|rotate]`. The first output line is always just the URL. */
-export function dashboardCommand(args: string[]): number {
+const USAGE = 'usage: tgmux dashboard [current|rotate|local [port]|public [port]|url [<domain|ip:port>|off]]';
+
+/** `tgmux dashboard [current|rotate|local|public|url]`. The first output line of current / rotate is always just the URL. */
+export async function dashboardCommand(args: string[]): Promise<number> {
   const sub = args[0] ?? 'current';
+  if (sub === 'local' || sub === 'public' || sub === 'url') return webCmd(args);
   if (sub !== 'current' && sub !== 'rotate') {
-    console.error('usage: tgmux dashboard [current|rotate]');
+    console.error(USAGE);
     return 1;
   }
   ensureHome();
@@ -30,4 +37,14 @@ export function dashboardCommand(args: string[]): number {
   }
   console.log(t('cli.dashboard.secret'));
   return 0;
+}
+
+/** The running daemon changes it itself (no restart); without one only the file is written. */
+async function webCmd(args: string[]): Promise<number> {
+  const value = args.join(' ');
+  const text = daemonPid()
+    ? await callIpc(paths.sock, { op: 'public-url', value, host: readHostToken(paths.run) } as any, 45_000)
+    : await webCommand(loadConfig(), value, 'cli');
+  console.log(text ?? USAGE);
+  return text ? 0 : 1;
 }

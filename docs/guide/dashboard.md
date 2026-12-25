@@ -14,6 +14,27 @@ tgmux dashboard          # prints http://127.0.0.1:7895/?token=…, open it in a
 - It only listens locally. To open it from another computer, use SSH forwarding: `ssh -L 7895:127.0.0.1:7895 <host>`; or put it behind a TLS reverse proxy and set `dashboard.publicUrl`.
 - The link is equivalent to the admin password, so don't paste it into a group. If it leaks, run `tgmux dashboard rotate`.
 
+## Listening mode and address
+
+| Mode | Listens on | For |
+|---|---|---|
+| Local (default) | `127.0.0.1:<port>` | You forward it yourself (Cloudflare Tunnel, reverse proxy, SSH). tgmux does not manage the tunnel |
+| Public | `0.0.0.0:<port>` | A machine that is reached directly |
+
+```
+/dash local [port]
+/dash public [port]
+/dash url dash.example.com      # optional: what links are built from (domain: https; ip:port: http)
+/dash url off
+/dash url                       # show mode and address, test again
+```
+
+On the host: `tgmux dashboard local|public|url …`. Changes apply at once, without restarting the daemon.
+
+Links (`/term`, `/dash`) use the custom address if there is one. Otherwise local mode gives `127.0.0.1`, and public mode gives the public IP if the host can reach the dashboard through it, else the LAN IP. When the network interface only has a private address, the public IP is looked up at `https://1.1.1.1/cdn-cgi/trace`.
+
+After each change tgmux opens the address itself and says whether it reached this dashboard, a login page in front of it, some other server, or nothing. The test runs on the host, so a cloud firewall may still block others. For a proxy, enable WebSocket. Public mode without TLS is plain http: the token and the terminal can be read on the way.
+
 ## Mini App and roles
 
 With an https `dashboard.publicUrl`, Telegram users can log in through a Mini App: `/dash` in a private chat answers with a button that opens the dashboard.

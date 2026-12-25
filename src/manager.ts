@@ -1,4 +1,5 @@
 import { AdapterRunner } from './adapters/glue/adapter-runner.js';
+import { loopbackHint } from './dashboard/public-url.js';
 import { hasCliAdapter } from './adapters/glue/available.js';
 import { adapterCliFor, driverKind } from './config.js';
 import crypto from 'node:crypto';
@@ -520,7 +521,7 @@ export class Manager {
       }
       case 'term': {
         const l = await this.termLink(target);
-        return t('core.manager.term.link', { n: l.minutes, url: escapeHtml(l.url) });
+        return t('core.manager.term.link', { n: l.minutes, url: escapeHtml(l.url) }) + loopbackHint(l.url);
       }
       case 'close': {
         if (!rec) return t('core.manager.noSessionHere');

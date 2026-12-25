@@ -26,6 +26,7 @@ import { HostTerminals } from './host-terminal.js';
 import { InsightsLedger, type ToolEvent } from './insights.js';
 import { SessionMeta } from './session-meta.js';
 import { miniAppSettings, dashboardSettings } from './settings.js';
+import { detectPublicIp, setRebind, webCommand } from './public-url.js';
 import type { Dashboard } from './server.js';
 
 export interface DashboardWiringDeps {
@@ -268,6 +269,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
   };
   /** Bot specs are copies of config.bots: keep the live-editable fields in step after a dashboard edit. */
   const onConfig = (e: ConfigChangeEvent) => {
+    if (e.paths.includes('dashboard.publicUrl')) for (const name of apis.keys()) void setMenu(name);
     for (const name of e.bots) {
       const sp = d.specs.find((x) => x.name === name);
       const raw = d.cfg.bots?.find((b) => String(b.name).toLowerCase() === name);
@@ -285,11 +287,12 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     for (const name of apis.keys()) void setMenu(name);
   };
 
-  const dash = async (target: Target, _arg: string, userId: number): Promise<string> => {
+  const dash = async (target: Target, arg: string, userId: number): Promise<string> => {
     const bot = botOf(target);
     const admin = adminsFor(d.cfg, bot).includes(userId) || d.cfg.admins.includes(userId);
     const viewer = miniAppSettings(d.cfg).viewers && (allowedFor(d.cfg, bot).includes(userId) || d.cfg.allowedUsers.includes(userId));
     if (!admin && !viewer) return t('dashboard.dash.adminsOnly');
+    if (arg.trim()) return admin ? escapeHtml((await webCommand(d.cfg, arg, `tg:${userId}`)) ?? t('dashboard.url.usage')) : t('dashboard.dash.adminsOnly');
     const url = miniAppUrl(d.cfg);
     if (!url) {
       return admin
@@ -316,6 +319,8 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     },
     attach(dashboard) {
       if (!dashboard) return;
+      setRebind((host, port) => dashboard.rebind(host, port));
+      void detectPublicIp(d.cfg).catch((e) => warn('dashboard public IP', e?.message));
       watcher.start();
       accessEvents.on('admins', onAdmins);
       configEvents.on('change', onConfig);
@@ -332,6 +337,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
       }
     },
     stop() {
+      setRebind(undefined);
       watcher.stop();
       accessEvents.off('admins', onAdmins);
       configEvents.off('change', onConfig);

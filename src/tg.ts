@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { loopbackHint } from './dashboard/public-url.js';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
@@ -1060,7 +1061,7 @@ async function sendTermLink(bot: Bot, tx: Transport, manager: Manager, target: T
     await tx.send(target, escapeHtml(e instanceof UserError ? e.message : t('chat.tg.error', { msg: e?.message || e })));
     return;
   }
-  const html = t('chat.tg.term.html', { minutes: link.minutes, url: escapeHtml(link.url) });
+  const html = t('chat.tg.term.html', { minutes: link.minutes, url: escapeHtml(link.url) }) + loopbackHint(link.url);
   if (isPrivate) {
     await tx.send(target, html);
     return;
