@@ -116,6 +116,7 @@ export async function webCommand(cfg: Config, args: string, by: string, d: WebDe
     const before = dashboardSettings(cfg);
     const port = value ? Number(value) : before.port;
     if (!Number.isInteger(port) || port < 1 || port > 65535) return t('dashboard.url.badPort');
+    if (process.env.TGMUX_DASHBOARD_PORT && port !== before.port) return t('dashboard.url.envPort', { port: before.port });
     // A deliberate bind address (one LAN interface) stays when the mode does not change.
     const same = isLoopbackHost(before.host) === (cmd === 'local');
     const host = same ? before.host : cmd === 'local' ? '127.0.0.1' : '0.0.0.0';
@@ -145,6 +146,8 @@ async function describe(cfg: Config, d: WebDeps): Promise<string> {
   const url = baseUrl(s);
   const lines = [t(local ? 'dashboard.url.modeLocal' : 'dashboard.url.modePublic', { host: s.host, port: s.port }), t(s.publicUrl ? 'dashboard.url.custom' : 'dashboard.url.auto', { url })];
   const host = new URL(url).hostname;
+  // Disabled, failed to start, or no daemon: nothing listens, so there is nothing to test.
+  if (!rebind) return [...lines, t('dashboard.url.savedOnly')].join('\n');
   if (local && !s.publicUrl) return [...lines, t('dashboard.url.localOnly')].join('\n');
   const state = await d.check(url);
   lines.push(t(`dashboard.url.check.${state}` as any, { local: `127.0.0.1:${s.port}` }));

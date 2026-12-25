@@ -283,7 +283,7 @@ export interface TelegramHooks {
   commands?: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>>;
   // ---- /g group creation (src/group/)
   /** Extra "is this message for me" rule (a /g topic or real group: every message goes to the session). */
-  addressed?: (target: Target, rawText: string) => boolean;
+  addressed?: (target: Target, rawText: string, from?: { id: number; is_bot?: boolean }) => boolean;
   /** Called before a non-command message reaches the Manager; true = consumed (private reply modes). Must not block. */
   route?: (m: RouteMessage) => boolean;
   /** An operator created a forum topic by hand (before `chat.topicCreated`). */
@@ -444,7 +444,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     if (mentionRe.test(text)) return true;
     mentionRe.lastIndex = 0;
     if (msg.reply_to_message?.from?.id === me.id) return true;
-    if (hooks.addressed?.(target, text)) return true; // /g: the whole topic / group is one session
+    if (hooks.addressed?.(target, text, msg.from)) return true; // /g: the whole topic / group is one session
     // Inside a forum topic that already has a session, every message continues it.
     return !!target.threadId && manager.hasSession(target);
   };
@@ -574,7 +574,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     let explicit = isAddressed;
     if (ch && msg.chat.type !== 'private') {
       const continues = !!target.threadId && manager.hasSession(target);
-      const strict = raw.startsWith('/') || new RegExp(`@${me.username}\\b`, 'i').test(raw) || msg.reply_to_message?.from?.id === me.id || !!hooks.addressed?.(target, raw);
+      const strict = raw.startsWith('/') || new RegExp(`@${me.username}\\b`, 'i').test(raw) || msg.reply_to_message?.from?.id === me.id || !!hooks.addressed?.(target, raw, msg.from);
       explicit = strict;
       isAddressed = strict || (await ch.implicit(target, { continues, mentionsOthers: !!mentioned?.others, chatType: msg.chat.type }));
     }

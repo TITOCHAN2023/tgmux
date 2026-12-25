@@ -609,3 +609,18 @@ test('/g defaults to the request_chat (real group) backend; topic stays opt-in',
   const a = harness({ cfg: { group: { backend: 'auto' } } });
   assert.equal(a.svc.formInfo().backend, 'request_chat');
 });
+
+test('workspace: shared by every bot, so an admin of one bot only cannot set it with /topics or /g --topic', async () => {
+  const h = harness({ cfg: { bots: [{ name: 'main', admins: [9] }], allowedUsers: [7, 9] } });
+  const cmds = h.svc.commands();
+  assert.match(await cmds.topics({ chatId: 9, bot: 'main' }, '', 9, { messageId: 1, chatType: 'private', rawText: '/topics' } as any), /只有 tgmux 管理者/);
+  await cmds.g({ chatId: -1001, bot: 'main' }, '需求', 9, GROUP as any);
+  await h.svc.idle();
+  assert.equal(h.groups.pendingFor('main', 9, h.clock.now), undefined, 'no picker offered');
+  // A picker from before the user lost the global role.
+  h.groups.addPending({ requestId: 77, bot: 'main', userId: 9, createdAt: h.clock.now, forum: {}, req: { origin: { chatId: 9, bot: 'main' }, args: { name: '', body: '', agents: [], autoStart: false }, via: 'g' } } as any);
+  h.svc.route({ target: { chatId: 9, bot: 'main' }, chatType: 'private', fromId: 9, text: '', messageId: 2, chatShared: { requestId: 77, chatId: -1009, title: 'x' } } as any);
+  await h.svc.idle();
+  assert.ok(!h.calls.some((c) => c.m === 'saveWorkspace'));
+  assert.equal(h.cfg.group.workspaceChatId, undefined);
+});

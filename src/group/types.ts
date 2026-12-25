@@ -85,6 +85,8 @@ export interface GroupRec {
   channel?: { id: string; accessHash: string };
   /** manual: a topic someone created by hand in Telegram, adopted by the bot. */
   via: 'g' | 't' | 'tw' | 'dm-topic' | 'dm-group' | 'manual';
+  /** manual: other people write here too, so messages are no longer all for the bot. */
+  shared?: boolean;
   /** Text the AI title is generated from (first 500 chars). */
   titleSource?: string;
   title: string;

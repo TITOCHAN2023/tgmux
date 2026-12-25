@@ -706,3 +706,18 @@ test('i18n: chat features speak English in an en context (role, project card, wh
   // zh-TW stays the default in tests
   assert.equal(GRANT_MINUTES[0].label, '1 小時');
 });
+
+test('/dismiss in a topic: sessions of a bot the caller may not operate stay, and so does the topic', async () => {
+  const bots = (admins: number[]) => [{ name: 'main' }, { name: 'b2', allowedUsers: admins, admins }];
+  for (const [admins, both] of [[[2], false], [[1], true]] as const) {
+    const h = mk({ bots: bots([...admins]) });
+    const closed: number[] = [];
+    for (const name of ['main', 'b2']) h.f.registerBot(name, { closeForumTopic: async (_c: number, th: number) => void closed.push(th) } as any, { id: 1, username: name });
+    const mine = h.store.create({ chatId: -300, threadId: 5, bot: 'main' }, home, 'ct');
+    const other = h.store.create({ chatId: -300, threadId: 5, bot: 'b2' }, home, 'ct');
+    await h.cmd({ chatId: -300, threadId: 5, bot: 'main' }, 'dismiss');
+    assert.equal(h.store.get(mine.id)!.status, 'closed');
+    assert.equal(h.store.get(other.id)!.status, both ? 'closed' : 'active');
+    assert.deepEqual(closed, both ? [5] : []);
+  }
+});

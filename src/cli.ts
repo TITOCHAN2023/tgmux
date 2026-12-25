@@ -675,7 +675,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
             onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), integ.registerBot(sp.name, info), chat.onBotReady(sp.name, info)),
             chat: chat.tgHooks(sp.name),
             ...ext.tgHooks(sp.name), // ---- extensions: plugin commands in the menu
-            addressed: (t, raw) => groupSvc.addressed(t, raw),
+            addressed: (t, raw, from) => groupSvc.addressed(t, raw, from),
             topicCreated: (tg, name, uid) => groupSvc.topicCreated(tg, name, uid),
             topicState: (tg, state) => groupSvc.topicState(tg, state),
             route: (m) => wf.route(m) || groupSvc.route(m), // ---- workflow: ✏️ edit replies first

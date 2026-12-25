@@ -54,6 +54,8 @@ export async function readUsageScreen(io: UsageScreenIo, cmd: string, maxMs = 12
       if (text === last && !LOADING.test(text)) break;
       last = text;
     }
+    // Enter was lost: take the command back out, or the next message would be typed behind it.
+    if (!shot) await io.key('C-u');
   } finally {
     // Esc only while a closable screen is up: on Claude's empty prompt a double Esc opens the rewind menu.
     for (let i = 0; i < 2; i++) {

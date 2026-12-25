@@ -20,7 +20,7 @@ import { callIpc } from './ipc.js';
 import { warn } from './log.js';
 import { updateConfigFile } from './pairing.js';
 import { isAlive } from './probe.js';
-import { daemonPid, systemdUserAvailable, unitName } from './service.js';
+import { daemonPid, managedBySystemd, stopMarker, unitName } from './service.js';
 import { t } from './i18n/index.js';
 import { updatePlan, type UpdateOpts } from './update.js';
 
@@ -29,7 +29,10 @@ const POLL_MS = 15_000;
 /** The worker gives up when the machine has not been quiet for this long. */
 const GIVE_UP_MS = 7 * 24 * 3600_000;
 
-export type QuietState = 'waiting' | 'applying' | 'done' | 'rolled-back' | 'failed' | 'cancelled';
+/** How long the daemon has to be gone before "not running" is believed (a restart is not a stop). */
+const ABSENT_MS = 2 * 60_000;
+
+export type QuietState = 'building' | 'waiting' | 'applying' | 'done' | 'rolled-back' | 'failed' | 'cancelled';
 export interface QuietStatus {
   state: QuietState;
   root: string;
@@ -71,7 +74,41 @@ function writeStatus(s: QuietStatus): void {
   fs.renameSync(tmp, statusFile());
 }
 
-const workerAlive = (s: QuietStatus | undefined) => !!s?.pid && (s.state === 'waiting' || s.state === 'applying') && isAlive(s.pid);
+/** Is `pid` one of our update processes? A saved pid may belong to something else after a reboot. */
+export function isUpdater(pid: number | undefined): boolean {
+  if (!pid || !isAlive(pid)) return false;
+  if (pid === process.pid) return true;
+  let cmd: string;
+  try {
+    cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
+  } catch {
+    cmd = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '';
+  }
+  return /\bupdate\b.*--(?:when-idle|quiet-worker)\b/.test(cmd);
+}
+
+const workerAlive = (s: QuietStatus | undefined) => !!s && ['building', 'waiting', 'applying'].includes(s.state) && isUpdater(s.pid);
+
+/** One process at a time builds in the stage directory or swaps it in. Undefined: somebody else does. */
+export function lockUpdate(): (() => void) | undefined {
+  const file = path.join(dir(), 'lock');
+  fs.mkdirSync(dir(), { recursive: true, mode: 0o700 });
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 });
+      return () => fs.rmSync(file, { force: true });
+    } catch (e: any) {
+      if (e?.code !== 'EEXIST') throw e;
+      let pid = 0;
+      try {
+        pid = Number(fs.readFileSync(file, 'utf8'));
+      } catch {}
+      if (isUpdater(pid)) return undefined;
+      fs.rmSync(file, { force: true }); // left by a killed process
+    }
+  }
+  return undefined;
+}
 
 /** `10m`, `90s`, `1h`; a bare number is minutes. */
 export function parseIdle(v: string | undefined): number | undefined {
@@ -106,11 +143,21 @@ export async function updateWhenIdle(root: string, o: UpdateOpts & { ref?: strin
     console.error(t('cli.update.quietNoGit'));
     return 1;
   }
-  const old = readQuietStatus();
-  if (old?.state === 'applying' && workerAlive(old)) {
+  const unlock = lockUpdate();
+  if (!unlock) {
     console.error(t('cli.update.quietApplying'));
     return 1;
   }
+  try {
+    return await stageAndWait(root, o);
+  } finally {
+    unlock();
+  }
+}
+
+async function stageAndWait(root: string, o: UpdateOpts & { ref?: string; idleMs?: number; auto?: boolean }): Promise<number> {
+  const old = readQuietStatus();
+  let mine: QuietStatus | undefined;
   const git = (...a: string[]) => run('git', ['-C', root, ...a]);
   try {
     if (!o.ref) git('fetch', '--quiet');
@@ -130,10 +177,11 @@ export async function updateWhenIdle(root: string, o: UpdateOpts & { ref?: strin
     if (git('status', '--porcelain', '--untracked-files=no')) throw new Error(t('cli.update.quietDirty', { root }));
     if (!ancestor(from, to)) throw new Error(t('cli.update.quietNotFf'));
 
-    cancelQuiet(); // a newer request replaces the one still waiting
+    // Replaces a request still waiting: its worker sees that the status is no longer its own and exits.
+    mine = { state: 'building', root, from, to, idleMs: o.idleMs ?? DEFAULT_IDLE_MS, at: Date.now(), pid: process.pid };
+    writeStatus(mine);
     const stage = stageDir();
     dropStage(root);
-    fs.mkdirSync(dir(), { recursive: true, mode: 0o700 });
     console.log(t('cli.update.quietBuilding', { to: to.slice(0, 7) }));
     git('worktree', 'add', '--detach', '--force', stage, to);
     const deps = !!git('diff', '--name-only', from, to, '--', 'package-lock.json');
@@ -143,9 +191,18 @@ export async function updateWhenIdle(root: string, o: UpdateOpts & { ref?: strin
       fs.symlinkSync(path.join(root, 'node_modules'), path.join(stage, 'node_modules'));
       run('npm', ['--prefix', stage, 'run', 'build'], stage);
     }
-    writeStatus({ state: 'waiting', root, from, to, idleMs: o.idleMs ?? DEFAULT_IDLE_MS, at: Date.now(), deps });
+    if (readQuietStatus()?.state === 'cancelled') {
+      console.log(t('cli.update.quietCancelled'));
+      return 1;
+    }
+    writeStatus({ ...mine, state: 'waiting', at: Date.now(), pid: undefined, deps });
     startWorker(path.join(stage, 'dist', 'cli.js'));
+    for (let i = 0; readQuietStatus()?.state === 'waiting' && !readQuietStatus()!.pid; i++) {
+      if (i === 100) throw new Error('the worker did not start');
+      await sleep(100);
+    }
   } catch (e: any) {
+    if (mine) writeStatus({ ...mine, state: 'failed', at: Date.now(), pid: undefined, error: String(e?.message || e) });
     console.error(t('cli.update.quietFailed', { error: e?.message || e }));
     return 1;
   }
@@ -164,13 +221,15 @@ function dropStage(root: string): void {
 }
 
 /**
- * The worker runs the staged code, which the swap does not touch. Under systemd it needs a unit of its
- * own: started from an agent's shell it would sit in tgmux.service's cgroup and die with the restart.
+ * The worker runs the staged code, which the swap does not touch. When systemd runs the daemon it needs
+ * a unit of its own: started from an agent's shell it would sit in tgmux.service's cgroup and die with
+ * the restart. A daemon without a unit is the other way round: the restarted one is a child of the
+ * worker, and would be killed with the worker's unit; there a plain detached process is right.
  */
 function startWorker(cli: string): void {
   fs.mkdirSync(paths.logs, { recursive: true });
   const args = [cli, 'update', '--quiet-worker'];
-  if (systemdUserAvailable()) {
+  if (managedBySystemd()) {
     const env = ['PATH', 'TGMUX_SOCK', 'TGMUX_NO_SYSTEMD', 'XDG_CONFIG_HOME', 'LANG'].filter((k) => process.env[k]).map((k) => `--setenv=${k}=${process.env[k]}`);
     const log = `append:${updateLog()}`;
     run('systemd-run', ['--user', '--quiet', '--collect', `--unit=${unitName().replace(/\.service$/, '')}-update-${Date.now()}`, `--property=StandardOutput=${log}`, `--property=StandardError=${log}`, `--setenv=TGMUX_HOME=${paths.home}`, ...env, process.execPath, ...args]);
@@ -181,11 +240,13 @@ function startWorker(cli: string): void {
   fs.closeSync(fd);
 }
 
-/** Stop a worker that is still waiting. False: there was none (or it is already swapping). */
+/**
+ * Call off an update that is being built or waits. Only the status changes: the build and the worker
+ * read it before their next step and stop by themselves. False: there was none (or it is swapping).
+ */
 export function cancelQuiet(): boolean {
   const s = readQuietStatus();
-  if (!s || s.state !== 'waiting' || !workerAlive(s)) return false;
-  process.kill(s.pid!, 'SIGTERM');
+  if (!s || (s.state !== 'waiting' && s.state !== 'building') || !workerAlive(s)) return false;
   writeStatus({ ...s, state: 'cancelled', at: Date.now(), pid: undefined });
   return true;
 }
@@ -194,7 +255,7 @@ export function printQuietStatus(): number {
   const s = readQuietStatus();
   if (!s) console.log(t('cli.update.quietNone'));
   else {
-    const state = s.state === 'waiting' && !workerAlive(s) ? 'failed' : s.state;
+    const state = ['building', 'waiting', 'applying'].includes(s.state) && !workerAlive(s) ? 'failed' : s.state;
     console.log(t(`cli.update.quietState.${state}` as any, { from: s.from.slice(0, 7), to: s.to.slice(0, 7), at: new Date(s.at).toLocaleString() }));
     if (s.error) console.log(s.error);
   }
@@ -263,15 +324,19 @@ export function startAutoUpdate(root: string): () => void {
 export interface WorkerDeps {
   rows: () => Promise<SessionRow[] | undefined>;
   running: () => boolean;
+  /** The user stopped the daemon on purpose (`tgmux stop`). */
+  stopped: () => boolean;
   /** Restart the daemon from `root` and tell whether it answers again. */
   restart: (root: string) => Promise<boolean>;
   pollMs: number;
+  absentMs: number;
   log: (s: string) => void;
 }
 
 const realDeps: WorkerDeps = {
   rows: sessionRows,
   running: () => !!daemonPid(),
+  stopped: () => fs.existsSync(stopMarker()),
   restart: async (root) => {
     spawnSync(process.execPath, [path.join(root, 'dist', 'cli.js'), 'restart', '--force'], { stdio: 'inherit' });
     // "Up" = answers on its socket, three times in a row (not just before a crash loop).
@@ -283,6 +348,7 @@ const realDeps: WorkerDeps = {
     return false;
   },
   pollMs: POLL_MS,
+  absentMs: ABSENT_MS,
   log: (s) => console.log(`${new Date().toISOString()} ${s}`),
 };
 
@@ -295,24 +361,52 @@ export async function quietWorker(d: WorkerDeps = realDeps): Promise<number> {
   const started = Date.now();
   // Unknown history: start counting now. Rows with `lastActive` can only make it later.
   let seenBusy = started;
-  while (d.running()) {
-    const rows = await d.rows();
-    if (!rows || rows.some(active)) seenBusy = Date.now();
-    else if (isQuiet(rows, seenBusy, Date.now(), s.idleMs)) break;
+  let seenUp = started;
+  let unlock: (() => void) | undefined;
+  for (;;) {
+    const now = readQuietStatus();
+    if (now?.state !== 'waiting' || now.pid !== process.pid) {
+      d.log('cancelled or replaced');
+      return 1;
+    }
+    let ready: boolean;
+    if (d.running()) {
+      seenUp = Date.now();
+      const rows = await d.rows();
+      if (!rows || rows.some(active)) seenBusy = Date.now();
+      ready = isQuiet(rows, seenBusy, Date.now(), s.idleMs);
+    } else {
+      // Gone for a moment is a restart or a crash, and what it was doing is unknown.
+      seenBusy = Date.now();
+      ready = Date.now() - seenUp >= d.absentMs;
+    }
+    if (ready && (unlock = lockUpdate())) break;
     if (Date.now() - started > GIVE_UP_MS) {
       save({ state: 'failed', error: 'never quiet', pid: undefined });
       return 1;
     }
     await sleep(d.pollMs);
   }
+  try {
+    const now = readQuietStatus(); // the last answer above may be some seconds old
+    if (now?.state !== 'waiting' || now.pid !== process.pid) return 1;
+    return await apply(s, d, save);
+  } finally {
+    unlock();
+  }
+}
+
+async function apply(s: QuietStatus, d: WorkerDeps, save: (patch: Partial<QuietStatus>) => void): Promise<number> {
   save({ state: 'applying' });
   let undo: (() => void) | undefined;
+  const wasRunning = d.running();
+  // Also when it came up during the swap: it may have loaded the old files. Not when the user stopped it.
+  const needsRestart = () => d.running() || (wasRunning && !d.stopped());
   try {
-    const wasRunning = d.running();
     undo = swap(s);
     // A message may have come in during the copy: let that turn finish before the restart.
-    while (wasRunning && d.running() && (await d.rows())?.some(active)) await sleep(d.pollMs);
-    if (wasRunning && !(await d.restart(s.root))) throw new Error('the daemon did not come back with the new version');
+    while (d.running() && (await d.rows())?.some(active)) await sleep(d.pollMs);
+    if (needsRestart() && !(await d.restart(s.root))) throw new Error('the daemon did not come back with the new version');
     save({ state: 'done', pid: undefined });
     d.log('done');
     return 0;
@@ -323,7 +417,7 @@ export async function quietWorker(d: WorkerDeps = realDeps): Promise<number> {
       return 1;
     }
     undo();
-    const back = await d.restart(s.root);
+    const back = !needsRestart() || (await d.restart(s.root));
     d.log(back ? 'old version is running again' : 'old version restored, but the daemon does not answer');
     save({ state: 'rolled-back', error: String(e?.message || e), pid: undefined });
     return 1;

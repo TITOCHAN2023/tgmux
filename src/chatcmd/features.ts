@@ -15,7 +15,7 @@ import { AccessGate, implicitlyAddressed, type TalkVerdict } from '../access/gat
 import { AccessCommands } from '../access/commands.js';
 import { mentionModeCommand, oncallCommand } from '../access/modes.js';
 import { opt } from '../access/opts.js';
-import { adminsFor, isAdmin } from '../admin.js';
+import { adminsFor, allowedFor, isAdmin } from '../admin.js';
 import { audit } from '../audit.js';
 import { events, whereOf } from '../events.js';
 import type { AgentSpec, Config } from '../config.js';
@@ -1077,12 +1077,21 @@ export class ChatFeatures {
 
   private async dismissTopic(t: Target & { bot: string }, threadId: number, c: ChatCmdCtx): Promise<string> {
     let n = 0;
+    let kept = 0;
     for (const bot of new Set([t.bot, ...this.apis.keys()])) {
+      // The caller was checked for t.bot only: other bots' sessions need their own permission.
+      const may = bot === t.bot || adminsFor(this.cfg, bot).includes(c.userId) || allowedFor(this.cfg, bot).includes(c.userId);
       for (const rec of this.d.store.listForChat(t.chatId, bot)) {
-        if (rec.status === 'active' && rec.target.threadId === threadId && (await this.d.manager.closeById(rec.id, '/dismiss').catch(() => false))) n++;
+        if (rec.status !== 'active' || rec.target.threadId !== threadId) continue;
+        if (!may) kept++;
+        else if ((await this.d.manager.closeById(rec.id, '/dismiss').catch(() => false))) n++;
       }
     }
     audit('chat.dismiss', { bot: t.bot, chatId: t.chatId, threadId, by: c.userId, closed: n });
+    if (kept) {
+      await this.d.tx.send(t, tr('automation.group.dismiss.topicKept', { n, kept })).catch(() => {});
+      return '';
+    }
     // Said before closing: a closed topic may refuse the message.
     await this.d.tx.send(t, tr('automation.group.dismiss.topicDone', { n })).catch(() => {});
     await this.apis.get(t.bot)?.api.closeForumTopic?.(t.chatId, threadId).catch((e) => warn('closeForumTopic', e?.message));

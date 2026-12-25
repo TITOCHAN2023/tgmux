@@ -71,7 +71,7 @@ function systemctl(...args: string[]) {
 }
 
 /** Installed unit that systemd can actually drive. */
-function managedBySystemd(): boolean {
+export function managedBySystemd(): boolean {
   return fs.existsSync(unitPath()) && systemdUserAvailable();
 }
 

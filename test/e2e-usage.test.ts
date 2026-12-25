@@ -55,3 +55,10 @@ test('usage screen: waits out loading, closes with one Escape, leaves other CLIs
   assert.equal(usageCommandOf({ driver: 'adapter', cli: 'opencode', options: { usageCommand: '/quota' } }), '/quota');
   assert.equal(usageCommandOf({ driver: 'adapter', cli: 'claude-code', options: { usageCommand: false } }), undefined);
 });
+
+test('usage screen: a lost Enter takes the typed command back out', async () => {
+  const keys: string[] = [];
+  const shot = await readUsageScreen({ capture: async () => ({ ansi: '> /usage', cols: 80, rows: 24 }), type: async () => {}, key: async (k) => void keys.push(k), sleep: async () => {} }, '/usage');
+  assert.equal(shot, undefined);
+  assert.deepEqual(keys, ['Enter', 'C-u']);
+});
