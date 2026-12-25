@@ -34,6 +34,23 @@ const plain = (s: PaneShot): string => s.ansi.replace(/\x1b\[[0-9;:?]*[A-Za-z]/g
 const CLOSABLE = /\besc(?:ape)?\b[^\n]{0,12}\b(?:close|cancel|exit|dismiss|back)\b/i;
 const LOADING = /\b(?:loading|fetching|refreshing)\b/i;
 
+/** The input box in the last lines of the screen: what stands before `cmd` where it was typed ("❯", ">", "›"). */
+function promptGlyph(typed: string, cmd: string): string | undefined {
+  const line = typed.split('\n').reverse().find((l) => l.trimEnd().endsWith(cmd));
+  return line?.trimEnd().slice(0, -cmd.length).trim() || undefined;
+}
+
+/**
+ * Is a screen up in place of the input box? Its "esc to close" line is not enough: a screen taller
+ * than the pane has that line cut off, and one left open swallows every later message.
+ */
+function screenOpen(text: string, glyph: string | undefined): boolean {
+  if (CLOSABLE.test(text)) return true;
+  if (!glyph) return false;
+  const tail = text.split('\n').filter((l) => l.trim()).slice(-10);
+  return !tail.some((l) => l.trimStart().replace(/^[│┃|]\s*/, '').startsWith(glyph));
+}
+
 /** Type `cmd`, wait until the screen stopped changing, capture it and close it. undefined = nothing opened. */
 export async function readUsageScreen(io: UsageScreenIo, cmd: string, maxMs = 12_000): Promise<PaneShot | undefined> {
   const sleep = io.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
@@ -41,6 +58,7 @@ export async function readUsageScreen(io: UsageScreenIo, cmd: string, maxMs = 12
   await io.type(cmd);
   await sleep(300);
   const typed = plain(await io.capture());
+  const glyph = promptGlyph(typed, cmd);
   await io.key('Enter');
   let shot: PaneShot | undefined;
   try {
@@ -57,9 +75,12 @@ export async function readUsageScreen(io: UsageScreenIo, cmd: string, maxMs = 12
     // Enter was lost: take the command back out, or the next message would be typed behind it.
     if (!shot) await io.key('C-u');
   } finally {
-    // Esc only while a closable screen is up: on Claude's empty prompt a double Esc opens the rewind menu.
-    for (let i = 0; i < 2; i++) {
-      if (!CLOSABLE.test(plain(await io.capture()))) break;
+    // Esc only while a screen is up: on Claude's empty prompt a double Esc opens the rewind menu.
+    let closed = '';
+    for (let i = 0; i < 3; i++) {
+      const text = plain(await io.capture());
+      if (!screenOpen(text, glyph) || (text === closed && !CLOSABLE.test(text))) break; // an Esc that changed nothing: not a screen
+      closed = text;
       await io.key('Escape');
       await sleep(400);
     }
