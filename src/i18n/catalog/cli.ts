@@ -40,6 +40,7 @@ export const zhTW = {
     --token-stdin              從 stdin 讀 bot token（建議；也可以用環境變數 TGMUX_BOT_TOKEN）
     --token <token>            直接給 token（會留在 shell 歷史，不建議）
     --keep-token               沿用已儲存的 token
+    --replace-bot              允許用另一個 bot 的 token 取代目前的主 bot（預設拒絕）
     --agent <名稱>             預設 agent（config.agents 的 key，例如 claude、codex）
     --cwd <路徑>               預設工作目錄（必須已存在）
     --permission-mode <模式>   default | acceptEdits | plan | bypassPermissions
@@ -53,7 +54,7 @@ export const zhTW = {
 
 新增另一個 bot（同一個 daemon 跑多個 bot，各自的會話、偏好和紀錄分開）：
   tgmux setup --add-bot [名稱]                         互動式
-  tgmux setup -y --add-bot <名稱> --token-stdin [--agent <id>] [--skip-verify]
+  tgmux setup -y --add-bot <名稱> --token-stdin [--agent <id>] [--cwd <dir>] [--skip-verify]
     token 存成加密的 secret「bot-token-<名稱>」，並把 { name, defaultAgent } 加到 config.json 的 bots
     （原本沒有 bots 時，現有的 bot 會記成第一個、名稱 main）。改完執行 tgmux restart。
 `,
@@ -90,7 +91,6 @@ export const zhTW = {
   'cli.setup.noAgent': '沒有這個 agent：{agent}（可用：{agents}）',
   'cli.setup.missingTokenAddBot': '缺少 token：用 --token-stdin',
   'cli.setup.badTokenFormat': 'token 格式不對（應該像 123456789:AAH...）',
-  'cli.setup.mainTokenReuse': '這是主 bot 的 token；每個 bot 要用自己的 token（到 @BotFather /newbot 再建一個）',
   'cli.setup.addBotIntro': `
 ═══ 新增另一個 bot ═══
 同一個 daemon 可以跑多個 bot（例如一個用 Claude、一個用 Codex），會話、偏好和紀錄各自分開。
@@ -101,7 +101,6 @@ export const zhTW = {
   'cli.setup.tooManyTries': '嘗試太多次，先結束。',
   'cli.setup.pasteBotToken': '貼上「{name}」的 bot token（輸入時不會顯示）',
   'cli.setup.badTokenRetry': '格式不對，token 應該像 123456789:AAH...',
-  'cli.setup.mainTokenReuseShort': '這是主 bot 的 token；每個 bot 要用自己的 token。',
   'cli.setup.verifying': '驗證中…',
   'cli.setup.saveUnverified': '無法驗證，仍要儲存這個 token 嗎？',
   'cli.setup.botAgentQuestion': '「{name}」預設用哪個 agent？',
@@ -124,7 +123,21 @@ export const zhTW = {
   'cli.setup.langQuestion': '語言 / Language',
   'cli.setup.langNameZh': '繁體中文 (zh-TW)',
   'cli.setup.langAuto': 'auto：跟隨每位 Telegram 使用者的 App 語言',
-  'cli.setup.keepToken': '已經有儲存的 token，要沿用嗎？',
+  'cli.setup.tokenTaken': '這是已有的 bot「{name}」的 token；每個 bot 要用自己的 token（到 @BotFather /newbot 再建一個）',
+  'cli.setup.otherBot': '⚠️ 這個 token 屬於另一個 bot（{id}），不是目前的「{name}」（id {old}）。取代後，{name} 會離線，它的 {groups} 個群組都連不上。',
+  'cli.setup.otherBotFlagHint': '沒有任何修改。要新增第二個 bot：tgmux setup -y --add-bot <名稱> --token-stdin\n確定要取代：再加上 --replace-bot',
+  'cli.setup.otherBotSecretHint': '沒有任何修改。要新增另一個 bot：tgmux setup --add-bot <名稱>\n確定要取代：tgmux secret set {name} --replace',
+  'cli.setup.envOverrides': '⚠️ {file} 裡的 {key} 是另一個 token，而且優先使用，所以剛存的不會生效。請改掉或刪掉那一行，再執行 tgmux restart。',
+  'cli.setup.again.keep': '沿用 {name}，只改其他設定',
+  'cli.setup.again.add': '新增另一個 bot（{name} 不受影響）',
+  'cli.setup.again.token': '更換 {name} 的 token',
+  'cli.setup.other.add': '新增為另一個 bot，保留原來的（建議）',
+  'cli.setup.other.replace': '確定取代原來的 bot',
+  'cli.setup.other.cancel': '取消，什麼都不改',
+  'cli.setup.nothingChanged': '已取消，bot 沒有改動。',
+  'cli.setup.botCwdQuestion': '「{name}」的預設工作目錄？',
+  'cli.doctor.killMode': '重啟服務會連同所有會話一起結束（單元檔是舊版）',
+  'cli.doctor.tokenFromEnvFile': '{file}',
   'cli.setup.tooManyTriesSetup': '嘗試太多次，先結束。準備好 token 後再執行 tgmux setup。',
   'cli.setup.pasteToken': '貼上 bot token（輸入時不會顯示）',
   'cli.setup.badTokenPasteAgain': '格式不對，token 應該像 123456789:AAH...，請重新貼上。',
@@ -348,6 +361,7 @@ Scripted use (no questions):
     --token-stdin              read the bot token from stdin (recommended; or the TGMUX_BOT_TOKEN env var)
     --token <token>            pass the token directly (stays in shell history, not recommended)
     --keep-token               keep the stored token
+    --replace-bot              allow the token of a different bot to replace the main one (refused by default)
     --agent <name>             default agent (a key of config.agents, e.g. claude, codex)
     --cwd <path>               default working directory (must exist)
     --permission-mode <mode>   default | acceptEdits | plan | bypassPermissions
@@ -361,7 +375,7 @@ Scripted use (no questions):
 
 Add another bot (one daemon runs several bots, each with its own sessions, preferences and history):
   tgmux setup --add-bot [name]                         interactive
-  tgmux setup -y --add-bot <name> --token-stdin [--agent <id>] [--skip-verify]
+  tgmux setup -y --add-bot <name> --token-stdin [--agent <id>] [--cwd <dir>] [--skip-verify]
     The token is stored as the encrypted secret "bot-token-<name>" and { name, defaultAgent } is added to bots in config.json
     (without bots, the existing bot becomes the first one, named main). Run tgmux restart afterwards.
 `,
@@ -398,7 +412,6 @@ Fix or move this file, then run tgmux setup again.`,
   'cli.setup.noAgent': 'No such agent: {agent} (available: {agents})',
   'cli.setup.missingTokenAddBot': 'Missing token: use --token-stdin',
   'cli.setup.badTokenFormat': 'Malformed token (should look like 123456789:AAH...)',
-  'cli.setup.mainTokenReuse': 'That\'s the main bot\'s token; each bot needs its own token (create another with /newbot in @BotFather)',
   'cli.setup.addBotIntro': `
 ═══ Add another bot ═══
 One daemon can run several bots (e.g. one on Claude, one on Codex), each with its own sessions, preferences and history.
@@ -409,7 +422,6 @@ One daemon can run several bots (e.g. one on Claude, one on Codex), each with it
   'cli.setup.tooManyTries': 'Too many attempts, stopping here.',
   'cli.setup.pasteBotToken': 'Paste the bot token for "{name}" (input is hidden)',
   'cli.setup.badTokenRetry': 'Malformed; a token looks like 123456789:AAH...',
-  'cli.setup.mainTokenReuseShort': 'That\'s the main bot\'s token; each bot needs its own token.',
   'cli.setup.verifying': 'Verifying…',
   'cli.setup.saveUnverified': 'Couldn\'t verify. Save this token anyway?',
   'cli.setup.botAgentQuestion': 'Which agent should "{name}" use by default?',
@@ -432,7 +444,21 @@ The code is valid for {minutes} min (until {until}) and works once. The first pe
   'cli.setup.langQuestion': 'Language',
   'cli.setup.langNameZh': '繁體中文 (zh-TW)',
   'cli.setup.langAuto': 'auto: follow each Telegram user\'s app language',
-  'cli.setup.keepToken': 'A token is already stored. Keep it?',
+  'cli.setup.tokenTaken': 'This token belongs to the bot "{name}", which is already set up; every bot needs its own token (create another one with @BotFather /newbot)',
+  'cli.setup.otherBot': '⚠️ This token belongs to a different bot ({id}), not to "{name}" (id {old}). Replacing it takes {name} offline, and its {groups, plural, one {# group} other {# groups}} with it.',
+  'cli.setup.otherBotFlagHint': 'Nothing was changed. To add a second bot: tgmux setup -y --add-bot <name> --token-stdin\nTo really replace it: add --replace-bot',
+  'cli.setup.otherBotSecretHint': 'Nothing was changed. To add another bot: tgmux setup --add-bot <name>\nTo really replace it: tgmux secret set {name} --replace',
+  'cli.setup.envOverrides': '⚠️ {key} in {file} is a different token and takes precedence, so the one just stored has no effect. Change or remove that line, then run tgmux restart.',
+  'cli.setup.again.keep': 'Keep {name} and change other settings',
+  'cli.setup.again.add': 'Add another bot ({name} is not affected)',
+  'cli.setup.again.token': 'Change the token of {name}',
+  'cli.setup.other.add': 'Add it as another bot and keep the current one (recommended)',
+  'cli.setup.other.replace': 'Really replace the current bot',
+  'cli.setup.other.cancel': 'Cancel, change nothing',
+  'cli.setup.nothingChanged': 'Cancelled; the bots were not changed.',
+  'cli.setup.botCwdQuestion': 'Default working directory of "{name}"?',
+  'cli.doctor.killMode': 'restarting the service also ends every session (the unit file is an old one)',
+  'cli.doctor.tokenFromEnvFile': '{file}',
   'cli.setup.tooManyTriesSetup': 'Too many attempts, stopping here. Run tgmux setup again once you have the token.',
   'cli.setup.pasteToken': 'Paste the bot token (input is hidden)',
   'cli.setup.badTokenPasteAgain': 'Malformed; a token looks like 123456789:AAH... Paste it again.',

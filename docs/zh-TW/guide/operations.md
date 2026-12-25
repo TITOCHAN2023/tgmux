@@ -63,6 +63,8 @@ tgmux setup
 
 用你自己的帳號把 `/pair` 訊息傳給你的 bot。你會加入 `allowedUsers`，而且身為第一個人，也會成為 `admins`。之後要加人，執行 `tgmux pair`（或在聊天室用 `/admin pair`），請對方傳送新的配對碼。更多配對說明：[指令 → 配對](commands.md#配對)。
 
+再次執行 `tgmux setup` 時，會先問要沿用目前的 bot、新增另一個，還是更換 token。貼上別的 bot 的 token 不會直接取代目前的：精靈會說明有幾個群組會失聯，並建議新增為另一個 bot。同一個 bot 的新 token 則照常儲存。
+
 使用群組時，請在 @BotFather 用 `/setprivacy` 關閉隱私模式，bot 才看得到沒有 @ 它的訊息。見[群組](groups.md)。
 
 ### 腳本化設定
@@ -73,7 +75,7 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
   --allowed-users 123456789 --service --start
 ```
 
-token 也可以來自 `TGMUX_BOT_TOKEN`。`--service` 安裝開機服務，`--start` 啟動 daemon，`--no-pair` 跳過配對碼。`tgmux setup --help` 列出所有旗標，包括 `--add-bot` 和 `--workspace-chat`。
+token 也可以來自 `TGMUX_BOT_TOKEN`。`--service` 安裝開機服務，`--start` 啟動 daemon，`--no-pair` 跳過配對碼。`tgmux setup --help` 列出所有旗標，包括 `--add-bot` 和 `--workspace-chat`。token 若屬於另一個 bot，要加 `--replace-bot` 才會取代目前的；`tgmux secret set bot-token` 也一樣，要加 `--replace`。
 
 ## 執行
 
@@ -140,7 +142,7 @@ tgmux update --auto on               # 每天檢查一次（預設關閉）
 
 ## 重啟不會中斷回合
 
-- 會話在 daemon 重啟後仍然存在：無介面（stream-json）會話用 `--resume` 接續，tmux 會話重新接回仍在跑的 tmux 會話。
+- 會話在 daemon 重啟後仍然存在：無介面（stream-json）會話用 `--resume` 接續，tmux 會話重新接回仍在跑的 tmux 會話。舊版產生的 systemd 單元會連 tmux 會話一起結束；`tgmux doctor` 會提醒，執行 `tgmux service install` 重新產生即可。
 - 在預設的 `send` 回覆模式下，沒有任何東西依賴 transcript；見[回覆方式 → 重啟](reply-modes.md#重啟)。以下各點描述的是 `observe` 模式。
 - 收到 SIGTERM 時，daemon 會送出待處理的編輯，並把進行中的回合（回覆訊息或草稿 id、開始時間、在 Claude transcript 中的位置）存進 `state.json`。
 - 重啟後，Claude tmux 會話會重新接回同一則回覆訊息（或草稿），並從回合開頭重讀 transcript（不漏、不重複）；經過時間從原本的開始時間算起。如果 daemon 停機期間 Claude 已經完成、Stop hook 又沒送達，就依 transcript 的回合結束紀錄（`stop_hook_summary` / `turn_duration`）或畫面閒置來結束這個回合。

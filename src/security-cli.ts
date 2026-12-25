@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { audit } from './audit.js';
-import { paths, secrets, storeBotToken } from './config.js';
+import { botIdOf, envOverride, tokenChange } from './bot-token.js';
+import { resolveBots } from './bots.js';
+import { loadConfig, paths, secrets, storeBotToken, type Config } from './config.js';
+import { looksLikeToken } from './probe.js';
 import { formatEvents, HISTORY_USAGE, parseHistoryArgs } from './history/cli.js';
 import type { HistoryEvent } from './history/types.js';
 import { hasOpenssl, Pki } from './hub/pki.js';
@@ -239,11 +242,23 @@ function hubCertCmd(dir: string, args: string[]): number {
 
 const SECRET_USAGE = `tgmux secret list
 tgmux secret set <name>     (value from stdin; e.g. bot-token, hub-token)
+                            a token of a different bot is refused unless --replace is given
 tgmux secret rm <name>
 tgmux secret rekey          re-encrypt every secret under a new master key (atomic; backup kept until it succeeded)
                             key from TGMUX_MASTER_KEY: put the new key in TGMUX_NEW_MASTER_KEY first
 tgmux secret backend [keychain|file]
                             show / move where the master key lives (keychain: secret-tool on Linux, security on macOS)`;
+
+/** The configured bot whose token this secret is. */
+function botOfSecret(name: string): { cfg: Config; name: string; main: boolean } | undefined {
+  try {
+    const cfg = loadConfig();
+    const s = resolveBots(cfg).find((b) => b.tokenSecret === name);
+    return s && { cfg, name: s.name, main: s.primary && name === 'bot-token' };
+  } catch {
+    return undefined; // unreadable config.json must not stop someone from storing a secret
+  }
+}
 
 export async function secretCmd(args: string[]): Promise<number> {
   const [sub, name] = args;
@@ -259,12 +274,27 @@ export async function secretCmd(args: string[]): Promise<number> {
   if (sub === 'set' && name) {
     if (process.stdin.isTTY) process.stderr.write(`paste the value for ${name}, then Ctrl-D:\n`);
     const value = fs.readFileSync(0, 'utf8').trim();
+    const spec = botOfSecret(name);
+    if (spec && looksLikeToken(value)) {
+      const c = tokenChange(spec.cfg, value, spec.name);
+      if (c.kind === 'taken') {
+        console.error(tr('cli.setup.tokenTaken', { name: c.owner }));
+        return 1;
+      }
+      if (c.kind === 'other' && !args.includes('--replace')) {
+        console.error(tr('cli.setup.otherBot', { name: spec.name, old: c.oldId, id: botIdOf(value)!, groups: c.groups }));
+        console.error(tr('cli.setup.otherBotSecretHint', { name }));
+        return 1;
+      }
+    }
     if (name === 'bot-token') storeBotToken(value);
     else {
       s.set(name, value);
       audit('secret.write', { name });
     }
     console.log(`stored ${name} (encrypted)`);
+    const over = spec && envOverride(value, spec.main ? undefined : spec.name);
+    if (over) console.log(tr('cli.setup.envOverrides', { key: over, file: path.join(paths.home, 'env') }));
     return 0;
   }
   if (sub === 'rekey') {

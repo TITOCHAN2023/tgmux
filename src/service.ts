@@ -75,6 +75,11 @@ export function managedBySystemd(): boolean {
   return fs.existsSync(unitPath()) && systemdUserAvailable();
 }
 
+/** Does stopping the unit also kill the sessions (units written before KillMode=process)? */
+export function unitKillsSessions(killMode = (systemctl('show', unitName(), '-p', 'KillMode', '--value').stdout || '').trim()): boolean {
+  return killMode === 'control-group' || killMode === 'mixed';
+}
+
 function systemdState(): string {
   const r = systemctl('is-active', unitName());
   return (r.stdout || '').trim() || 'unknown';
@@ -106,6 +111,8 @@ EnvironmentFile=-${o.home}/env
 ExecStart=${sdQuote(o.node)} ${sdQuote(o.cli)} start
 Restart=on-failure
 RestartSec=10
+# Stop only the daemon: the sessions' tmux server lives in this cgroup too and has to survive a restart.
+KillMode=process
 StandardOutput=append:${o.log}
 StandardError=append:${o.log}
 

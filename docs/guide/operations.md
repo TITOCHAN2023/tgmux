@@ -63,6 +63,8 @@ tgmux setup
 
 Send the `/pair` message to your bot from your own account. You join `allowedUsers` and, as the first person, `admins`. To add someone later, run `tgmux pair` (or `/admin pair` in chat) and have them send the new code. More on pairing: [Commands → Pairing](commands.md#pairing).
 
+Running `tgmux setup` again asks first whether to keep the bot, add another one, or change its token. Pasting the token of a different bot does not replace the current one: setup says how many groups would go silent and offers to add it as another bot. A new token of the same bot is simply stored.
+
 For groups, turn privacy mode off with `/setprivacy` in @BotFather so the bot sees messages that do not @ it. See [Groups](groups.md).
 
 ### Scripted setup
@@ -73,7 +75,7 @@ echo "$BOT_TOKEN" | tgmux setup --non-interactive --token-stdin \
   --allowed-users 123456789 --service --start
 ```
 
-The token can also come from `TGMUX_BOT_TOKEN`. `--service` installs the boot service, `--start` starts the daemon, `--no-pair` skips the pairing code. `tgmux setup --help` lists every flag, including `--add-bot` and `--workspace-chat`.
+The token can also come from `TGMUX_BOT_TOKEN`. `--service` installs the boot service, `--start` starts the daemon, `--no-pair` skips the pairing code. `tgmux setup --help` lists every flag, including `--add-bot` and `--workspace-chat`. A token of a different bot than the current one is refused unless you add `--replace-bot`; `tgmux secret set bot-token` does the same with `--replace`.
 
 ## Run
 
@@ -140,7 +142,7 @@ The new version is built in `~/.tgmux/update/stage`; the running copy is not tou
 
 ## Restarts do not interrupt turns
 
-- Sessions survive a daemon restart: headless (stream-json) sessions continue with `--resume`, tmux sessions re-attach to the tmux session that is still running.
+- Sessions survive a daemon restart: headless (stream-json) sessions continue with `--resume`, tmux sessions re-attach to the tmux session that is still running. A systemd unit written by an older version kills the tmux sessions with the daemon; `tgmux doctor` tells you, and `tgmux service install` rewrites it.
 - In the default `send` reply mode nothing depends on transcripts; see [Reply modes → Restarts](reply-modes.md#restarts). The points below describe `observe` mode.
 - On SIGTERM the daemon flushes pending edits and stores the turn in progress (reply message or draft id, start time, position in Claude's transcript) in `state.json`.
 - After a restart, Claude tmux sessions reattach to the same reply message (or draft) and re-read the transcript from the start of the turn (nothing missed, nothing duplicated); elapsed time counts from the original start. If Claude finished while the daemon was down and the Stop hook could not be delivered, the turn is closed from the transcript's end-of-turn records (`stop_hook_summary` / `turn_duration`) or from screen idleness.
