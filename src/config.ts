@@ -466,13 +466,43 @@ export function secrets(): SecretStore {
 const BOT_TOKEN = 'bot-token';
 
 /**
- * Bot token: env TGMUX_BOT_TOKEN, else the encrypted secret store. A legacy plain
+ * A variable from $TGMUX_HOME/env (KEY=VALUE lines, optional `export` and quotes). The service gets
+ * that file from systemd or scripts/run.sh; a command typed in a shell does not, and would otherwise
+ * see other tokens than the daemon.
+ */
+export function envFileValue(key: string): string | undefined {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(paths.home, 'env'), 'utf8');
+  } catch {
+    return undefined;
+  }
+  let out: string | undefined;
+  for (const line of text.split('\n')) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+    if (m?.[1] === key) out = m[2].trim().replace(/^(["'])(.*)\1$/, '$2').trim(); // the last line wins, as in sh
+  }
+  return out || undefined;
+}
+
+/** A token variable: this process's environment, else the service's env file. */
+export function tokenEnv(key: string): string | undefined {
+  return process.env[key]?.trim() || envFileValue(key);
+}
+
+/**
+ * Bot token: TGMUX_BOT_TOKEN (environment or $TGMUX_HOME/env), else the encrypted secret store. A legacy plain
  * ~/.tgmux/token file (must be 0600, not a symlink) is migrated into the store and
  * deleted on first read.
  */
 export function loadToken(): string {
-  const fromEnv = process.env.TGMUX_BOT_TOKEN?.trim();
-  if (fromEnv) return fromEnv;
+  const stored = tokenEnv('TGMUX_BOT_TOKEN') ?? loadStoredToken();
+  if (stored) return stored;
+  throw new Error(`no bot token: run \`tgmux setup\`, set TGMUX_BOT_TOKEN, or \`tgmux secret set bot-token\``);
+}
+
+/** The token on disk (secret store or legacy file), whatever the environment says. */
+export function loadStoredToken(): string | undefined {
   if (legacyTokenExists()) {
     const legacy = readPrivateFile(paths.token).trim();
     if (!legacy) throw new Error(`${paths.token} is empty`);
@@ -480,14 +510,12 @@ export function loadToken(): string {
     audit('secret.migrate', { name: BOT_TOKEN, from: 'legacy token file' });
     return legacy;
   }
-  const stored = secrets().get(BOT_TOKEN);
-  if (stored) return stored;
-  throw new Error(`no bot token: run \`tgmux setup\`, set TGMUX_BOT_TOKEN, or \`tgmux secret set bot-token\``);
+  return secrets().get(BOT_TOKEN) || undefined;
 }
 
 /** True when a bot token is available (env, secret store or legacy file). Does not decrypt. */
 export function hasBotToken(): boolean {
-  return !!process.env.TGMUX_BOT_TOKEN?.trim() || legacyTokenExists() || secrets().has(BOT_TOKEN);
+  return !!tokenEnv('TGMUX_BOT_TOKEN') || legacyTokenExists() || secrets().has(BOT_TOKEN);
 }
 
 /**

@@ -12,6 +12,7 @@ import { resolveBots } from './bots.js';
 import { ensureHome, expandHome, loadConfig, loadToken, paths, secrets, storeBotToken, writeDefaultConfig, type BotConfig, type Config } from './config.js';
 import { privacyHint } from './introduce.js';
 import { formatCode, mintPairingCode, PAIR_TTL_MS } from './pairing.js';
+import { botIdOf, envOverride, ownerOf, tokenChange } from './bot-token.js';
 import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, type TokenCheck } from './probe.js';
 import { daemonPid, serviceInstall, serviceInstalled, startDaemon } from './service.js';
 import { groupSetupStep, parseWorkspaceId } from './group/setup.js';
@@ -31,6 +32,8 @@ export interface SetupFlags {
   token?: string;
   tokenStdin: boolean;
   keepToken: boolean;
+  /** --replace-bot: the new token may belong to a different bot than the main one now. */
+  replaceBot?: boolean;
   agent?: string;
   cwd?: string;
   permissionMode?: string;
@@ -69,6 +72,9 @@ export function parseSetupArgs(argv: string[]): SetupFlags {
         break;
       case '--token-stdin':
         f.tokenStdin = true;
+        break;
+      case '--replace-bot':
+        f.replaceBot = true;
         break;
       case '--keep-token':
         f.keepToken = true;
@@ -272,6 +278,35 @@ function existingToken(): string | undefined {
   }
 }
 
+const mainName = (cfg: Config): string => cfg.bots?.[0]?.name ?? 'main';
+
+/** A token line in $TGMUX_HOME/env wins over the one just stored: say so, or the change seems lost. */
+function warnOverride(token: string): void {
+  const key = envOverride(token);
+  if (key) console.log(t('cli.setup.envOverrides', { key, file: path.join(paths.home, 'env') }));
+}
+
+/** `defaultCwd` as written in config.json. */
+function rawDefaultCwd(): string | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(paths.config, 'utf8')).defaultCwd;
+  } catch {
+    return undefined;
+  }
+}
+
+async function askCwd(p: Prompter, def: string): Promise<string> {
+  for (;;) {
+    const raw = await p.ask(t('cli.setup.askCwd'), def);
+    const abs = path.resolve(expandHome(raw));
+    if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) return raw;
+    if (await p.confirm(t('cli.setup.createDir', { dir: abs }), false)) {
+      fs.mkdirSync(abs, { recursive: true });
+      return raw;
+    }
+  }
+}
+
 function describeCheck(r: TokenCheck): string {
   if (r.ok) return t('cli.setup.tokenOk', { username: r.username, id: r.id });
   if (r.kind === 'unauthorized') return t('cli.setup.tokenRejected', { error: r.error });
@@ -337,11 +372,11 @@ export async function runSetup(argv: string[], deps: SetupDeps = DEFAULT_DEPS): 
 // ---------------------------------------------------------------- another bot (multi-bot)
 
 /** Bot list after adding `name`; throws (zh-TW) for a bad or duplicate name. Pre-multi-bot configs keep their bot as "main". */
-export function botsWith(cfg: Pick<Config, 'bots'>, name: string, agent?: string): BotConfig[] {
+export function botsWith(cfg: Pick<Config, 'bots'>, name: string, agent?: string, cwd?: string): BotConfig[] {
   const n = name.trim().toLowerCase();
   const current: BotConfig[] = cfg.bots?.length ? cfg.bots : [{ name: 'main' }];
   if (current.some((b) => String(b.name).toLowerCase() === n)) throw new Error(t('cli.setup.botExists', { name: n }));
-  const next = [...current, { name: n, ...(agent ? { defaultAgent: agent } : {}) }];
+  const next = [...current, { name: n, ...(agent ? { defaultAgent: agent } : {}), ...(cwd ? { defaultCwd: cwd } : {}) }];
   try {
     resolveBots({ bots: next });
   } catch {
@@ -351,8 +386,10 @@ export function botsWith(cfg: Pick<Config, 'bots'>, name: string, agent?: string
 }
 
 /** Store the token as bot-token-<name> and append the bot to config.json. */
-export function saveExtraBot(cfg: Config, name: string, token: string, agent?: string): { secret: string; bots: BotConfig[] } {
-  const bots = botsWith(cfg, name, agent);
+export function saveExtraBot(cfg: Config, name: string, token: string, agent?: string, cwd?: string): { secret: string; bots: BotConfig[] } {
+  const bots = botsWith(cfg, name, agent, cwd);
+  const owner = ownerOf(cfg, token);
+  if (owner) throw new Error(t('cli.setup.tokenTaken', { name: owner }));
   const spec = resolveBots({ bots }).find((b) => b.name === name.trim().toLowerCase())!;
   ensureHome();
   secrets().set(spec.tokenSecret, token.trim());
@@ -392,8 +429,13 @@ async function addBotNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps)
     console.error(t('cli.setup.badTokenFormat'));
     return 1;
   }
-  if (token === existingToken()) {
-    console.error(t('cli.setup.mainTokenReuse'));
+  const owner = ownerOf(cfg, token);
+  if (owner) {
+    console.error(t('cli.setup.tokenTaken', { name: owner }));
+    return 1;
+  }
+  if (f.cwd && !fs.existsSync(expandHome(f.cwd))) {
+    console.error(t('cli.setup.cwdMissing', { dir: f.cwd }));
     return 1;
   }
   let username: string | undefined;
@@ -405,7 +447,7 @@ async function addBotNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps)
     username = r.username;
     canReadAll = r.canReadAll;
   }
-  const { secret } = saveExtraBot(cfg, name, token, f.agent);
+  const { secret } = saveExtraBot(cfg, name, token, f.agent, f.cwd);
   addBotDone(name.toLowerCase(), secret, username, canReadAll);
   return 0;
 }
@@ -434,13 +476,14 @@ async function addBotInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps, pr
         console.log(t('cli.setup.tooManyTries'));
         return 1;
       }
-      token = await p.hidden(t('cli.setup.pasteBotToken', { name }));
+      token = attempt === 0 && f.token ? f.token.trim() : await p.hidden(t('cli.setup.pasteBotToken', { name }));
       if (!looksLikeToken(token)) {
         console.log(t('cli.setup.badTokenRetry'));
         continue;
       }
-      if (token === existingToken()) {
-        console.log(t('cli.setup.mainTokenReuseShort'));
+      const owner = ownerOf(cfg, token);
+      if (owner) {
+        console.log(t('cli.setup.tokenTaken', { name: owner }));
         continue;
       }
       if (f.skipVerify) break;
@@ -462,7 +505,9 @@ async function addBotInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps, pr
       rows.map((r) => ({ id: r.id, label: `${r.installed ? '✓' : '✗'} ${r.id.padEnd(15)} ${r.description || r.cmd}` })),
       f.agent && cfg.agents[f.agent] ? f.agent : pickDefaultAgent(cfg, rows),
     );
-    const { secret } = saveExtraBot(cfg, name, token, agent);
+    console.log(`\n${t('cli.setup.botCwdQuestion', { name })}`);
+    const cwd = await askCwd(p, f.cwd || rawDefaultCwd() || '~');
+    const { secret } = saveExtraBot(cfg, name, token, agent, cwd === rawDefaultCwd() ? undefined : cwd);
     addBotDone(name, secret, username, canReadAll);
     return 0;
   } catch (e: any) {
@@ -492,6 +537,16 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
       console.error(t('cli.setup.badTokenFormat'));
       return 1;
     }
+    const c = tokenChange(cfg, token);
+    if (c.kind === 'taken') {
+      console.error(t('cli.setup.tokenTaken', { name: c.owner }));
+      return 1;
+    }
+    if (c.kind === 'other' && !f.replaceBot) {
+      console.error(t('cli.setup.otherBot', { name: mainName(cfg), old: c.oldId, id: botIdOf(token)!, groups: c.groups }));
+      console.error(t('cli.setup.otherBotFlagHint'));
+      return 1;
+    }
     if (!f.skipVerify) {
       const r = await deps.checkToken(token);
       console.log(describeCheck(r));
@@ -500,6 +555,7 @@ async function setupNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps):
     }
     storeBotToken(token);
     console.log(t('cli.setup.tokenSaved'));
+    warnOverride(token);
   } else if (!existingToken()) {
     console.error(t('cli.setup.noStoredToken'));
     return 1;
@@ -575,13 +631,29 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
     let haveToken = false;
     let username: string | undefined;
     const old = existingToken();
-    if (old && (f.keepToken || (await p.confirm(t('cli.setup.keepToken'), true)))) {
-      haveToken = true;
+    if (old) {
+      let name = mainName(cfg);
       if (!f.skipVerify) {
         const r = await deps.checkToken(old);
         console.log(describeCheck(r));
-        if (r.ok) username = r.username;
+        if (r.ok) name = `@${(username = r.username)}`;
       }
+      // Running setup again usually means "one more bot": say so before a token is asked for.
+      const what = f.keepToken
+        ? 'keep'
+        : f.token
+          ? 'token'
+          : await p.choose(
+              t('cli.setup.chooseNumber'),
+              [
+                { id: 'keep', label: t('cli.setup.again.keep', { name }) },
+                { id: 'add', label: t('cli.setup.again.add', { name }) },
+                { id: 'token', label: t('cli.setup.again.token', { name }) },
+              ],
+              'keep',
+            );
+      if (what === 'add') return await addBotInteractive({ ...f, addBot: true }, loadConfig(), deps, p);
+      haveToken = what === 'keep';
     }
     for (let attempt = 0; !haveToken; attempt++) {
       if (attempt >= 5) {
@@ -593,16 +665,41 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
         console.log(t('cli.setup.badTokenPasteAgain'));
         continue;
       }
+      const c = tokenChange(cfg, token);
+      if (c.kind === 'taken') {
+        console.log(t('cli.setup.tokenTaken', { name: c.owner }));
+        continue;
+      }
+      let newName: string | undefined;
       if (!f.skipVerify) {
         process.stdout.write(`${t('cli.setup.verifying')}\n`);
         const r = await deps.checkToken(token);
         console.log(describeCheck(r));
         if (!r.ok && r.kind === 'unauthorized') continue;
         if (!r.ok && !(await p.confirm(t('cli.setup.saveUnverified'), false))) continue;
-        if (r.ok) username = r.username;
+        if (r.ok) newName = r.username;
       }
+      if (c.kind === 'other' && !f.replaceBot) {
+        console.log(`\n${t('cli.setup.otherBot', { name: username ? `@${username}` : mainName(cfg), old: c.oldId, id: newName ? `@${newName}` : botIdOf(token)!, groups: c.groups })}`);
+        const what = await p.choose(
+          t('cli.setup.chooseNumber'),
+          [
+            { id: 'add', label: t('cli.setup.other.add') },
+            { id: 'replace', label: t('cli.setup.other.replace') },
+            { id: 'cancel', label: t('cli.setup.other.cancel') },
+          ],
+          'add',
+        );
+        if (what === 'add') return await addBotInteractive({ ...f, token, addBot: true }, loadConfig(), deps, p);
+        if (what === 'cancel') {
+          console.log(t('cli.setup.nothingChanged'));
+          return 1;
+        }
+      }
+      username = newName;
       storeBotToken(token);
       console.log(t('cli.setup.tokenSaved600'));
+      warnOverride(token);
       haveToken = true;
     }
 
@@ -618,16 +715,7 @@ async function setupInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Pr
 
     // 3. cwd
     console.log(`\n${t('cli.setup.step3')}`);
-    let cwdRaw = '';
-    for (;;) {
-      cwdRaw = await p.ask(t('cli.setup.askCwd'), f.cwd || (fs.existsSync(paths.config) ? JSON.parse(fs.readFileSync(paths.config, 'utf8')).defaultCwd : undefined) || '~');
-      const abs = path.resolve(expandHome(cwdRaw));
-      if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) break;
-      if (await p.confirm(t('cli.setup.createDir', { dir: abs }), false)) {
-        fs.mkdirSync(abs, { recursive: true });
-        break;
-      }
-    }
+    const cwdRaw = await askCwd(p, f.cwd || rawDefaultCwd() || '~');
 
     // 4. permission mode
     console.log(`\n${t('cli.setup.step4')}`);

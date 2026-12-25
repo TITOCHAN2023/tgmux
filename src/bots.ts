@@ -1,6 +1,6 @@
 import { audit } from './audit.js';
 import type { BotConfig, Config } from './config.js';
-import { expandHome, loadToken, secrets } from './config.js';
+import { expandHome, loadToken, secrets, tokenEnv } from './config.js';
 import { escapeHtml, mdToHtml } from './render.js';
 import { botOf, type SessionRec, type Target } from './store.js';
 import type { DraftOpts, FileOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
@@ -50,10 +50,13 @@ export function resolveBots(cfg: Pick<Config, 'bots'>): BotSpec[] {
   });
 }
 
+/** Environment variable with the token of an additional bot. */
+export const tokenEnvKey = (name: string): string => `TGMUX_BOT_TOKEN_${name.toUpperCase().replace(/-/g, '_')}`;
+
 /** Token of a bot: the primary keeps today's lookup (env, legacy file, `bot-token`); others use their secret or TGMUX_BOT_TOKEN_<NAME>. */
 export function loadBotToken(spec: BotSpec): string {
   if (spec.primary && spec.tokenSecret === 'bot-token') return loadToken();
-  const env = process.env[`TGMUX_BOT_TOKEN_${spec.name.toUpperCase().replace(/-/g, '_')}`]?.trim();
+  const env = tokenEnv(tokenEnvKey(spec.name));
   if (env) return env;
   const t = secrets().get(spec.tokenSecret);
   if (!t) throw new Error(`no token for bot "${spec.name}": run \`tgmux secret set ${spec.tokenSecret}\``);

@@ -5,12 +5,12 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { driverKind, loadConfig, loadToken, paths, type Config } from './config.js';
+import { driverKind, envFileValue, loadConfig, loadToken, paths, type Config } from './config.js';
 import { activePairing, pairingFile } from './pairing.js';
 import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, versionOf } from './probe.js';
 import { agyHookInstalled, agyHooksPath } from './runners/agy-hooks.js';
 import { sandboxAvailable } from './runners/sandbox.js';
-import { cronInstalled, daemonPid, systemdUserAvailable, unitName, unitPath } from './service.js';
+import { cronInstalled, daemonPid, systemdUserAvailable, unitKillsSessions, unitName, unitPath } from './service.js';
 import { loadBotToken, resolveBots, type BotSpec } from './bots.js';
 import { privacyHint } from './introduce.js';
 import { calendarFile, WorkCalendars } from './schedule/calendar.js';
@@ -140,6 +140,7 @@ function keepAliveChecks(): Check[] {
       const en = (spawnSync('systemctl', ['--user', 'is-enabled', unitName()], { encoding: 'utf8' }).stdout || '').trim();
       const act = (spawnSync('systemctl', ['--user', 'is-active', unitName()], { encoding: 'utf8' }).stdout || '').trim();
       out.push({ status: en === 'enabled' ? 'ok' : 'warn', title: 'systemd', detail: `${unitName()} ${en}/${act}`, hint: `systemctl --user enable ${unitName()}` });
+      if (unitKillsSessions()) out.push({ status: 'warn', title: 'systemd KillMode', detail: t('cli.doctor.killMode'), hint: 'tgmux service install' });
       const linger = (spawnSync('loginctl', ['show-user', os.userInfo().username, '-p', 'Linger', '--value'], { encoding: 'utf8' }).stdout || '').trim();
       if (linger && linger !== 'yes') {
         out.push({ status: 'warn', title: 'systemd linger', detail: t('cli.doctor.lingerOff'), hint: 'sudo loginctl enable-linger $USER' });
@@ -199,7 +200,7 @@ export async function runDoctor(opts: { offline?: boolean } = {}): Promise<numbe
   let token: string | undefined;
   try {
     token = loadToken();
-    const src = process.env.TGMUX_BOT_TOKEN?.trim() ? t('cli.doctor.tokenFromEnv') : t('cli.doctor.tokenFromFile');
+    const src = process.env.TGMUX_BOT_TOKEN?.trim() ? t('cli.doctor.tokenFromEnv') : envFileValue('TGMUX_BOT_TOKEN') ? t('cli.doctor.tokenFromEnvFile', { file: path.join(paths.home, 'env') }) : t('cli.doctor.tokenFromFile');
     print(
       looksLikeToken(token)
         ? { status: 'ok', title: 'bot token', detail: t('cli.doctor.tokenSet', { src }) }
@@ -316,7 +317,7 @@ async function extraBotChecks(cfg: Config, offline: boolean): Promise<Check[]> {
     try {
       token = loadBotToken(sp);
     } catch (e: any) {
-      out.push({ status: 'warn', title: `bot ${sp.name}`, detail: e?.message || String(e), hint: `tgmux setup --add-bot ${sp.name}` });
+      out.push({ status: 'warn', title: `bot ${sp.name}`, detail: e?.message || String(e), hint: `tgmux secret set ${sp.tokenSecret}` });
       continue;
     }
     if (offline) {
