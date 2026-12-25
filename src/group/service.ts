@@ -21,7 +21,7 @@ import { addBotLink, isCancelLabel, newRequestId, REMOVE_KEYBOARD, requestChatKe
 import type { UserClient } from './mtproto.js';
 import type { GroupStore } from './state.js';
 import { generateTitle, placeholderTitle, planTitler, truncateTitle, type TitlerPlan } from './title.js';
-import type { CommandMeta, GroupBackendKind, GroupCreationDefaults, GroupRec, PrivateReplyMode, RouteMessage } from './types.js';
+import type { CommandMeta, GroupBackendKind, GroupCreationDefaults, GroupRec, PendingShare, PrivateReplyMode, RouteMessage } from './types.js';
 import { autoBranchName, createWorktree, resolveDirArg, validBranchName, WorktreeError, type Worktree } from './worktree.js';
 
 /**
@@ -39,6 +39,8 @@ export interface GroupExtras {
   participants?(chatId: number, threadId?: number): Promise<number[]>;
   /** Close the active sessions of these bots in a chat (one topic when threadId is set); returns how many. */
   closeSessions?(chatId: number, threadId: number | undefined, bots: string[], reason: string): Promise<number>;
+  /** Resume the last closed session of a conversation that has no active one. */
+  resumeLast?(target: Target, by: string): Promise<boolean>;
 }
 
 export interface GroupServiceDeps {
@@ -74,6 +76,8 @@ type Handler = (target: Target, arg: string, userId: number, meta?: CommandMeta)
 export class GroupService {
   private titleBusy = new Set<string>();
   private jobs = new Set<Promise<unknown>>();
+  /** Topic close / reopen, in order per conversation. */
+  private topicJobs = new Map<string, Promise<unknown>>();
 
   constructor(private d: GroupServiceDeps) {}
 
@@ -108,6 +112,7 @@ export class GroupService {
       // `/reply-mode` arrives as command "reply" with arg "-mode …" (Telegram commands cannot contain "-").
       reply: async (tg, a) => (/^-mode\b/.test(a) ? this.cmdReplyMode(tg, a.replace(/^-mode\s*/, '')) : t('automation.group.replyMode.usage')),
       workspace: (tg, a, u, m) => this.cmdWorkspace(tg, a, u, m),
+      topics: (tg, a, u, m) => this.cmdTopics(tg, a, u, m),
     };
   }
 
@@ -161,6 +166,77 @@ export class GroupService {
       return true;
     }
     return false;
+  }
+
+  /**
+   * tg.ts: an operator created a topic by hand. It behaves like /t: the chat's current directory and
+   * agent carry over, and when nobody else is in the group no @ is needed. (With other people around
+   * the chat's mention mode keeps deciding, so their chatter does not reach the bot.)
+   */
+  async topicCreated(target: Target, name: string, userId: number): Promise<void> {
+    const me = botOf(target);
+    const key = keyOf(target);
+    if (!target.threadId || this.d.groups.get(key)) return;
+    const main: Target = { chatId: target.chatId, bot: me };
+    const cwd = this.d.cwdFor(main);
+    // Before any await: the first message may already be on its way.
+    this.d.store.setPrefs(key, { cwd, agent: this.d.agentFor(main) });
+    if (!(await this.elected(me, target, { messageId: 0, chatType: 'supergroup', rawText: '' })) || !(await this.onlyHuman(target.chatId))) return;
+    const link = topicLink(target.chatId, target.threadId, { botUsername: this.d.bot(me)?.username });
+    this.d.groups.put({
+      key,
+      bot: me,
+      chatId: target.chatId,
+      threadId: target.threadId,
+      kind: 'topic',
+      via: 'manual',
+      title: name,
+      titleState: 'fixed',
+      titleTries: 0,
+      createdBy: userId,
+      createdAt: this.now(),
+      cwd,
+      agents: [],
+      origin: { chatId: target.chatId },
+      ...(link ? { link } : {}),
+    });
+    audit('group.topic', { bot: me, chatId: target.chatId, threadId: target.threadId, userId, manual: true });
+    const spec = this.d.specs.find((s) => s.name === me) as { autoStartOnNewTopic?: boolean } | undefined;
+    if (spec?.autoStartOnNewTopic ?? this.d.cfg.autoStartOnNewTopic) return; // the chat features post their own notice
+    await this.d.tx.send(target, [t('automation.group.t.intro', { title: escapeHtml(name) }), t('automation.group.welcome.dir', { cwd: escapeHtml(cwd) }), t('automation.group.t.start')].join('\n')).catch(() => {});
+  }
+
+  /** tg.ts: an operator closed / reopened a topic in Telegram; this bot's session follows. */
+  topicState(target: Target, state: 'closed' | 'reopened'): void {
+    if (!target.threadId) return;
+    const key = keyOf(target);
+    const run = async () => {
+      if (state === 'closed') await this.d.extras?.closeSessions?.(target.chatId, target.threadId, [botOf(target)], t('automation.group.topicClosedBy'));
+      else await this.d.extras?.resumeLast?.(target, t('automation.group.topicReopenedBy'));
+    };
+    const p: Promise<unknown> = (this.topicJobs.get(key) ?? Promise.resolve())
+      .then(run)
+      .catch((e) => warn('topic state', e?.message || e))
+      .finally(() => {
+        if (this.topicJobs.get(key) === p) this.topicJobs.delete(key);
+      });
+    this.topicJobs.set(key, p);
+    this.bg(p);
+  }
+
+  /** One person plus only this daemon's bots in the chat. */
+  private async onlyHuman(chatId: number): Promise<boolean> {
+    if (chatId > 0) return true;
+    let bots = 0;
+    let api: GroupBotApi | undefined;
+    for (const s of this.d.specs) {
+      const a = this.api(s.name);
+      if (!a || (await this.d.canPost?.(s.name, chatId)) !== true) continue;
+      bots++;
+      api ??= a;
+    }
+    const n = await api?.getChatMemberCount?.(chatId).catch(() => undefined);
+    return n !== undefined && n - bots <= 1;
   }
 
   /** Wait for background jobs (tests, shutdown). */
@@ -259,6 +335,8 @@ export class GroupService {
       }
       if (this.d.groups.spaceOf(shared.chatId)) throw new GroupUserError(t('automation.group.rc.alreadyBound', { title: shared.title ?? shared.chatId }));
     }
+    // Nowhere to open a topic: offer to make the topics group now, then carry on with this /g.
+    if (backend === 'topic' && isAdmin(this.d.cfg, req.userId, me) && (await this.noTopicPlace(me, meta))) return this.offerForum(req, { resume: true });
     let wt: Worktree | undefined;
     if (args.branch) {
       wt = createWorktree(cwd ?? base, args.branch, { root: this.d.cfg.group?.worktreeDir });
@@ -461,14 +539,18 @@ export class GroupService {
 
   /** Show the chat-picker keyboard in the user's private chat and remember the /g. */
   private async requestChat(req: CreateReq): Promise<string> {
+    const name = req.args.autoStart ? '' : req.args.name;
+    return this.sendPicker(req, t('automation.group.rc.prompt', { name: name ? escapeHtml(name) : t('automation.group.rc.unnamed') }));
+  }
+
+  private async sendPicker(req: CreateReq, html: string, forum?: PendingShare['forum']): Promise<string> {
     const me = req.bot;
     const api = this.api(me);
     if (!api?.sendMessage) throw new GroupUserError(t('automation.group.consoleMode'));
     const requestId = newRequestId();
     const dm = req.userId;
-    const name = req.args.autoStart ? '' : req.args.name;
     try {
-      await api.sendMessage(dm, t('automation.group.rc.prompt', { name: name ? escapeHtml(name) : t('automation.group.rc.unnamed') }), { parse_mode: 'HTML', reply_markup: requestChatKeyboard(requestId) });
+      await api.sendMessage(dm, html, { parse_mode: 'HTML', reply_markup: requestChatKeyboard(requestId, { forum: !!forum }) });
     } catch (e: any) {
       const u = this.d.bot(me)?.username;
       throw new GroupUserError(t('automation.group.rc.dmFailed', { bot: u ? `@${u}` : me, error: e?.description || e?.message || e }));
@@ -480,6 +562,7 @@ export class GroupService {
         userId: req.userId,
         dmChatId: dm,
         createdAt: this.now(),
+        ...(forum ? { forum } : {}),
         req: { origin: req.origin, ...(req.meta ? { meta: req.meta } : {}), args: req.args, via: req.via, ...(req.attachments?.length ? { attachments: req.attachments } : {}) },
       },
       this.now(),
@@ -499,6 +582,7 @@ export class GroupService {
       return;
     }
     this.d.groups.dropPending(s.requestId);
+    if (p.forum) return this.onForumShared(m, p);
     const req: CreateReq = { bot: me, userId: p.userId, origin: p.req.origin, meta: p.req.meta, args: p.req.args, via: p.req.via, attachments: p.req.attachments, shared: { chatId: s.chatId, title: s.title, username: s.username } };
     const here = p.req.origin.chatId === m.target.chatId && !p.req.origin.threadId;
     try {
@@ -509,6 +593,73 @@ export class GroupService {
       const msg = e instanceof GroupUserError || e instanceof WorktreeError ? e.message : t('automation.group.g.createFailed', { error: e?.message || e });
       await this.dmNoKeyboard(me, m.target.chatId, escapeHtml(msg));
     }
+  }
+
+  // ---------------------------------------------------------------- /topics: one-tap topics group
+
+  /** Topic backend, but no forum here, no workspace, and (private chats) Threaded Mode is off. */
+  private async noTopicPlace(bot: string, meta?: CommandMeta): Promise<boolean> {
+    if (meta?.isForum || this.d.cfg.group?.workspaceChatId) return false;
+    if (meta?.chatType !== 'private') return true;
+    const me = await this.api(bot)?.getMe?.().catch(() => undefined);
+    return me?.has_topics_enabled === false;
+  }
+
+  /** `/topics [name]`: in a forum group, use it as the workspace; elsewhere, a button that creates one. */
+  private async cmdTopics(target: Target, arg: string, userId: number, meta?: CommandMeta): Promise<string> {
+    const me = botOf(target);
+    if (!(await this.elected(me, target, meta))) return '';
+    if (meta?.isForum) return this.cmdWorkspace(target, '', userId, meta);
+    if (!isAdmin(this.d.cfg, userId, me)) return t('automation.group.ws.adminOnly');
+    try {
+      const args: GroupArgs = { name: '', body: '', agents: [], autoStart: false };
+      return await this.offerForum({ bot: me, origin: target, userId, meta, args, via: 'g' }, { name: arg.trim().split(/\r?\n/)[0].slice(0, 128) });
+    } catch (e: any) {
+      return escapeHtml(e?.message || String(e));
+    }
+  }
+
+  private async offerForum(req: CreateReq, forum: { name?: string; resume?: boolean }): Promise<string> {
+    const text = t(forum.resume ? 'automation.group.topics.promptResume' : 'automation.group.topics.prompt');
+    return this.sendPicker(req, text, forum);
+  }
+
+  /** chat_shared for /topics: bind the forum as the workspace, explain it there, resume a waiting /g. */
+  private async onForumShared(m: RouteMessage, p: PendingShare): Promise<void> {
+    const me = p.bot;
+    const dm = (html: string) => this.dmNoKeyboard(me, m.target.chatId, html);
+    const api = this.api(me);
+    const id = this.d.bot(me)?.id;
+    if (!api) return dm(escapeHtml(t('automation.group.consoleMode')));
+    let chat: Awaited<ReturnType<typeof resolveSharedChat>>;
+    try {
+      chat = await resolveSharedChat(api, m.chatShared!.chatId, id);
+    } catch (e: any) {
+      return dm(escapeHtml(e?.message || String(e)));
+    }
+    const title = p.forum?.name || m.chatShared!.title || chat.title || String(chat.chatId);
+    if (this.d.groups.spaceOf(chat.chatId)) return dm(escapeHtml(t('automation.group.rc.alreadyBound', { title })));
+    if (!chat.isForum) return dm(t('automation.group.topics.notForum', { title: escapeHtml(title) }));
+    if (!(await this.managesTopics(api, chat.chatId, id))) return dm(t('automation.group.topics.noRights', { title: escapeHtml(title) }));
+    if (p.forum?.name && p.forum.name !== chat.title) await api.setChatTitle(chat.chatId, p.forum.name).catch((e: any) => warn('topics title', e?.description || e?.message));
+    this.setWorkspace(me, chat.chatId, p.userId);
+    const general: Target = { chatId: chat.chatId, bot: me };
+    await this.d.tx.send(general, withTargetLocale(general, () => t('automation.group.topics.welcome'))).catch((e) => warn('topics welcome', e?.message));
+    const link = chat.username ? `https://t.me/${chat.username}` : topicLink(chat.chatId, 1);
+    await dm(t('automation.group.topics.done', { title: escapeHtml(title) }) + (link ? `\n👉 <a href="${escapeHtml(link)}">${escapeHtml(link)}</a>` : ''));
+    if (p.forum?.resume) await this.createAndReport({ bot: me, userId: p.userId, origin: p.req.origin, meta: p.req.meta, args: p.req.args, via: p.req.via, attachments: p.req.attachments });
+  }
+
+  private async managesTopics(api: GroupBotApi, chatId: number, id: number | undefined): Promise<boolean> {
+    if (id === undefined) return false;
+    const member = await api.getChatMember(chatId, id).catch(() => undefined);
+    return !!member && (member.status === 'creator' || (member.status === 'administrator' && !!member.can_manage_topics));
+  }
+
+  private setWorkspace(bot: string, chatId: number, userId: number): void {
+    this.d.saveWorkspace?.(chatId);
+    this.d.cfg.group = { ...this.d.cfg.group, workspaceChatId: chatId };
+    audit('group.workspace', { bot, chatId, userId });
   }
 
   /** A private-chat message that also takes the request_chat keyboard away. */
@@ -538,7 +689,8 @@ export class GroupService {
    */
   private async dismissSpace(target: Target, arg: string, userId: number): Promise<string | undefined> {
     const rec = this.d.groups.spaceOf(target.chatId, target.threadId);
-    if (!rec) return undefined;
+    // A topic of its own inside a whole-group space is not that space: never tear the group down for it.
+    if (!rec || (rec.kind === 'chat' && target.threadId)) return undefined;
     if (!this.canManage(rec, userId)) return t('automation.group.dismiss.notCreator');
     const del = /^(delete|--delete)$/i.test(arg.trim());
     const backend = rec.backend ?? (rec.kind === 'chat' ? 'mtproto' : 'topic');
@@ -834,13 +986,10 @@ export class GroupService {
     const api = this.api(me);
     const id = this.d.bot(me)?.id;
     if (!api || id === undefined) return t('automation.group.ws.botOffline');
-    const member = await api.getChatMember(target.chatId, id).catch(() => undefined);
-    if (!member || !(member.status === 'creator' || (member.status === 'administrator' && member.can_manage_topics))) {
+    if (!(await this.managesTopics(api, target.chatId, id))) {
       return t('automation.group.ws.noRights');
     }
-    this.d.saveWorkspace?.(target.chatId);
-    this.d.cfg.group = { ...this.d.cfg.group, workspaceChatId: target.chatId };
-    audit('group.workspace', { bot: me, chatId: target.chatId, userId });
+    this.setWorkspace(me, target.chatId, userId);
     return t('automation.group.ws.set', { id: target.chatId });
   }
 

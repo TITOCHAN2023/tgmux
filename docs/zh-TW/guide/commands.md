@@ -53,7 +53,7 @@
 | `/autoclose <minutes>\|off` | 自動關閉閒置的會話 |
 | `/project enable\|disable\|status\|card` | 專案模式和釘選的進度卡 |
 | `/assistant [status\|claim\|owner <id>]` | 個人助理模式 |
-| `/usage` | 這個會話，以及這個聊天室今天和 7 天內的 token 用量 |
+| `/usage` | 這個會話，以及這個聊天室今天和 7 天內的 token 用量，並附上 CLI 自己的用量畫面（Claude 和 Antigravity 用 `/usage`，Codex 用 `/status`；忙碌時等這輪結束再傳；可用 agent 的 `options.usageCommand` 改指令，`false` 關閉） |
 | `/budget` | 今天的預算使用量。管理者：`/budget override` 解除這個聊天室今天的限制，`/budget clear` 還原 |
 | `/tts` | 把上一則回覆念成簡短的語音摘要 |
 | `/skills` | 已安裝的技能 |
@@ -65,6 +65,7 @@
 | `/g [name] [options]`（`/group`） | 一個需求一個專屬空間；見[群組](groups.md) |
 | `/t [title]`、`/tw [title]` | 在這個 forum 群組開新話題和會話；`/tw` 會先建立 git worktree |
 | `/reply-mode chat\|topic\|group` | 每則新的私訊如何開啟會話（選單項目為 `/reply_mode`） |
+| `/topics [名稱]` | 管理者：點一個按鈕建立話題群；在 forum 群組裡等同 `/workspace` |
 | `/workspace` | 管理者：把這個 forum 群組設為 `/g --topic` 的工作區 |
 | `/invite all`、`/dismiss` | 在 `/g` 空間內：邀請原聊天室的人；關閉空間 |
 | `/grant [count]`、`/revoke` | 讓群組裡的其他人可以跟 bot 說話（整個群組，或回覆／@ 某人）；收回 |

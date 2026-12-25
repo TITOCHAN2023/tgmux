@@ -77,7 +77,7 @@ export function makeGroupService(w: GroupWiring): GroupService & { registerBot(n
 export interface GroupExtrasDeps {
   chat: Pick<ChatFeatures, 'roles' | 'projects' | 'renderCard'>;
   store: Pick<Store, 'listForChat' | 'setChatSettings'>;
-  manager: Pick<Manager, 'closeById'>;
+  manager: Pick<Manager, 'closeById' | 'resumeById'>;
   history?: (q: HistoryQuery) => Promise<HistoryEvent[]>;
 }
 
@@ -106,6 +106,11 @@ export function groupExtras(d: GroupExtrasDeps): GroupExtras {
         if (e.direction === 'in' && id && !e.sender.isBot && !out.includes(id)) out.push(id);
       }
       return out;
+    },
+    resumeLast: async (target, by) => {
+      const mine = d.store.listForChat(target.chatId, botOf(target)).filter((r) => (r.target.threadId ?? 0) === (target.threadId ?? 0));
+      if (!mine.length || mine.some((r) => r.status === 'active')) return false;
+      return (await d.manager.resumeById(mine[0].id, by)).ok;
     },
     closeSessions: async (chatId, threadId, bots, reason) => {
       let n = 0;

@@ -317,11 +317,15 @@ export class DisplayHub {
     if (none) return none;
     const shot = await this.deps.capture(rec).catch(() => undefined);
     if (!shot) return t('core.display.noScreen');
+    await this.sendShot(shot, target, t('core.display.caption.once', { time: clock(), note: scrollNote(shot) }));
+    return '';
+  }
+
+  /** Post a captured screen: a picture, or text where pictures are not possible. */
+  async sendShot(shot: PaneShot, target: Target, caption: string): Promise<void> {
     this.gate.mark(target.chatId);
-    const caption = t('core.display.caption.once', { time: clock(), note: scrollNote(shot) });
     const png = await this.renderPng(shot);
     if (png && this.deps.tx.sendPhoto) await this.deps.tx.sendPhoto(target, png, { caption });
     else await this.deps.tx.send(target, `${caption}\n${textSnapshot(shot.ansi)}`);
-    return '';
   }
 }

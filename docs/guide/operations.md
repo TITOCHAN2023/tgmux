@@ -123,6 +123,18 @@ For a git checkout (the installer's `~/.tgmux/app`), `tgmux update`:
 
 If a step fails, the daemon keeps running the old version. Running the installer again does the same (without the initial wait).
 
+### Silent update
+
+```bash
+tgmux update --when-idle             # build now, swap in once nobody is using tgmux
+tgmux update --when-idle --idle 30m  # how long everything has to be quiet (default 10m)
+tgmux update --when-idle --ref main  # a local commit or branch instead of the upstream one
+tgmux update --status                # waiting / updated / rolled back
+tgmux update --cancel
+```
+
+The new version is built in `~/.tgmux/update/stage`; the running copy is not touched. A background worker then waits until no session has a turn or a background task running and none was active for `--idle`, swaps the version in and restarts the daemon. If the daemon does not come back, the previous version is restored (`dist.prev`). No chat message is sent; the log is `~/.tgmux/logs/update.log`. The worker gives up after 7 days and does not survive a reboot: run the command again. Git checkouts only.
+
 ## Restarts do not interrupt turns
 
 - Sessions survive a daemon restart: headless (stream-json) sessions continue with `--resume`, tmux sessions re-attach to the tmux session that is still running.

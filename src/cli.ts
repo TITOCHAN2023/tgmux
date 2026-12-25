@@ -135,6 +135,7 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
   tgmux skills add|list|update|rm|show     install agent skills (claude / codex / agents)
   tgmux prompt show|set|reset|history      override the built-in system prompt
   tgmux update [--check] [--dry-run] [--force] [--with-mtproto] [--no-screenshots]   pull, rebuild and restart the daemon (waits for running turns)
+  tgmux update --when-idle [--idle 10m] [--ref REF] | --status | --cancel   silent update: build aside, swap once every session is quiet
   tgmux plugin list|install|enable|disable|remove|service|skill ...   plugins (tgmux plugin --help)
   tgmux model-proxy status|key set <upstream>   local model API proxy for opted-in agents
   tgmux decide ask|list|cancel|answer ...  (inside a session) ask the owner to decide; answers come back as a message
@@ -671,6 +672,8 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
             chat: chat.tgHooks(sp.name),
             ...ext.tgHooks(sp.name), // ---- extensions: plugin commands in the menu
             addressed: (t, raw) => groupSvc.addressed(t, raw),
+            topicCreated: (tg, name, uid) => groupSvc.topicCreated(tg, name, uid),
+            topicState: (tg, state) => groupSvc.topicState(tg, state),
             route: (m) => wf.route(m) || groupSvc.route(m), // ---- workflow: ✏️ edit replies first
             lifecycle: false,
           }),

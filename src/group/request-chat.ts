@@ -39,16 +39,17 @@ export function newRequestId(): number {
   return (crypto.randomBytes(4).readUInt32BE(0) % 0x7ffffffe) + 1;
 }
 
-/** The reply keyboard: one picker button, one cancel button. */
-export function requestChatKeyboard(requestId: number): Record<string, unknown> {
+/** The reply keyboard: one picker button, one cancel button. `forum`: Telegram offers / creates a group with Topics on. */
+export function requestChatKeyboard(requestId: number, o: { forum?: boolean } = {}): Record<string, unknown> {
   return {
     keyboard: [
       [
         {
-          text: t('automation.group.rc.button'),
+          text: o.forum ? t('automation.group.topics.button') : t('automation.group.rc.button'),
           request_chat: {
             request_id: requestId,
             chat_is_channel: false,
+            ...(o.forum ? { chat_is_forum: true } : {}),
             // Only groups the user owns: a group they just created in the picker always qualifies.
             chat_is_created: true,
             user_administrator_rights: botAdminRights(),

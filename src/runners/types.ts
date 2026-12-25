@@ -86,6 +86,8 @@ export interface Runner {
   /** Tmux mode: last lines of the screen, and raw key presses. */
   capture?(lines: number): Promise<string>;
   sendKeys?(...keys: string[]): Promise<void>;
+  /** The CLI finished starting and sits at an empty prompt (undefined = unknown). */
+  atPrompt?(): boolean;
   /** Shell command to attach a terminal, if supported. */
   attachCommand?(): string;
   /** Set the CLI's own session/thread name (/rename). Resolves false when the CLI cannot do it now. */

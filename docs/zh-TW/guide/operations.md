@@ -123,6 +123,18 @@ tgmux update --dry-run  # 印出步驟
 
 任何一步失敗時，daemon 會繼續跑舊版本。重新執行安裝程式效果相同（不含一開始的等待）。
 
+### 靜默更新
+
+```bash
+tgmux update --when-idle             # 現在建置，等沒有人在用時才替換
+tgmux update --when-idle --idle 30m  # 要全部閒置多久（預設 10m）
+tgmux update --when-idle --ref main  # 改用本機的 commit 或分支，而不是上游
+tgmux update --status                # 等待中／已更新／已退回
+tgmux update --cancel
+```
+
+新版在 `~/.tgmux/update/stage` 建置，不動執行中的版本。背景 worker 會等到沒有任何會話在跑回合或背景任務、而且全部閒置滿 `--idle`，才替換版本並重啟 daemon。daemon 起不來就還原成上一版（`dist.prev`）。過程不發任何聊天訊息，日誌在 `~/.tgmux/logs/update.log`。worker 等滿 7 天會放棄，重開機後也不會繼續，需要重新執行指令。只支援 git checkout。
+
 ## 重啟不會中斷回合
 
 - 會話在 daemon 重啟後仍然存在：無介面（stream-json）會話用 `--resume` 接續，tmux 會話重新接回仍在跑的 tmux 會話。

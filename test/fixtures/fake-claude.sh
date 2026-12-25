@@ -222,6 +222,7 @@ handle() {
       printf 'notes\n' >"$PWD/notes.txt"
       send --response-kind final --no-mention --images "$PWD/a1.png,$PWD/a2.png" --files "$PWD/notes.txt" "two charts"; last='album' ;;
     nothing) last='TGMUX_NOTHING_TO_SEND' ;;
+    /usage) last="Usage screen: 42% of weekly limit used (esc to close)" ;; # stays until Escape
     /*) last="slash $body" ;;
     *) send --response-kind final --no-mention "ok: $body"; last="ok: $body" ;;
   esac
@@ -242,7 +243,7 @@ while true; do
     case "$seq" in
       '[200~') inpaste=1 ;;
       '[201~') inpaste=0 ;;
-      '') ;; # bare Escape while idle: nothing to interrupt
+      '') case "$last" in *'esc to close'*) last='usage closed'; draw ;; esac ;; # bare Escape while idle: closes the usage screen
     esac
     continue
   fi

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { daemonPid, restartDaemon, waitIdle } from './service.js';
 import { t } from './i18n/index.js';
+import { cancelQuiet, parseIdle, printQuietStatus, quietWorker, updateWhenIdle } from './update-quiet.js';
 
 export const REPO_SLUG = 'TITOCHAN2023/tgmux';
 
@@ -37,8 +38,25 @@ export function updatePlan(root: string, exists: (p: string) => boolean = fs.exi
   ];
 }
 
-export async function updateCmd(args: string[], root: string): Promise<number> {
+export async function updateCmd(args: string[], installed: string): Promise<number> {
   const has = (f: string) => args.includes(f);
+  const value = (f: string) => (has(f) ? args[args.indexOf(f) + 1] : undefined);
+  // --root: update another checkout than the one this command runs from.
+  const root = path.resolve(value('--root') ?? installed);
+  if (has('--quiet-worker')) return quietWorker();
+  if (has('--status')) return printQuietStatus();
+  if (has('--cancel')) {
+    console.log(t(cancelQuiet() ? 'cli.update.quietCancelled' : 'cli.update.quietNone'));
+    return 0;
+  }
+  if (has('--when-idle')) {
+    const idleMs = parseIdle(value('--idle'));
+    if (has('--idle') && idleMs === undefined) {
+      console.error(t('cli.update.quietBadIdle'));
+      return 1;
+    }
+    return updateWhenIdle(root, { ref: value('--ref'), idleMs, mtproto: has('--with-mtproto') || has('--with-optional'), noScreenshots: has('--no-screenshots') });
+  }
   const force = has('--force');
   const git = fs.existsSync(path.join(root, '.git'));
   if (has('--check')) {

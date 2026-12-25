@@ -53,7 +53,7 @@ Send these in a private chat with the bot, or in a group / topic where the bot i
 | `/autoclose <minutes>\|off` | Close idle sessions automatically |
 | `/project enable\|disable\|status\|card` | Project mode and the pinned progress card |
 | `/assistant [status\|claim\|owner <id>]` | Personal-assistant mode |
-| `/usage` | Token usage of this session and of this chat today and over 7 days |
+| `/usage` | Token usage of this session and of this chat today and over 7 days, plus a picture of the CLI's own usage screen (Claude and Antigravity `/usage`, Codex `/status`; sent after the running turn when busy; agent `options.usageCommand` overrides the command, `false` turns it off) |
 | `/budget` | Today's budget use. Admins: `/budget override` lifts this chat's limit for today, `/budget clear` restores it |
 | `/tts` | Read the previous reply aloud as a short voice summary |
 | `/skills` | Installed skills |
@@ -65,6 +65,7 @@ Send these in a private chat with the bot, or in a group / topic where the bot i
 | `/g [name] [options]` (`/group`) | A dedicated space per task; see [Groups](groups.md) |
 | `/t [title]`, `/tw [title]` | New topic and session in this forum group; `/tw` creates a git worktree first |
 | `/reply-mode chat\|topic\|group` | How each new private message opens a session (menu entry `/reply_mode`) |
+| `/topics [name]` | Admins: create a topics group with one button; in a forum group, same as `/workspace` |
 | `/workspace` | Admins: make this forum group the `/g --topic` workspace |
 | `/invite all`, `/dismiss` | Inside a `/g` space: invite the people from the original chat; close the space |
 | `/grant [count]`, `/revoke` | Let others in a group talk to the bot (whole group, or reply to / @ someone); take it back |

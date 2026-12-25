@@ -632,6 +632,10 @@ export class AdapterRunner implements Runner {
     return this.backend.sendSpecialKeys('Enter');
   }
 
+  atPrompt(): boolean {
+    return this.ready && !this.dead && this.turn !== 'open';
+  }
+
   async capture(lines: number): Promise<string> {
     const out = await this.backend.captureViewportAsync();
     return out.replace(/\s+$/, '').split('\n').slice(-lines).join('\n');
