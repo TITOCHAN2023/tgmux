@@ -79,6 +79,8 @@ Send these in a private chat with the bot, or in a group / topic where the bot i
 | `/bots` | Bots of this daemon (and, with a hub, of other machines) |
 | `/introduce` | The bot introduces itself: agent, what it can do, how to call it, the other bots; warns when privacy mode is on |
 | `/dash` | Open the dashboard as a Telegram Mini App |
+| `/dash local\|public [port]` | Listening mode: this host only (bring your own tunnel) / open to the network (admins, at once) |
+| `/dash url [<domain>\|<ip:port>\|off]` | Custom address for links; without an argument shows the current setup and tests it |
 | `/lang en\|zh-TW\|auto\|reset` | Interface language of this chat; see [Configuration](configuration.md#language) |
 | `/pair <code>` | Join the allow-list with a pairing code |
 | `/admin …` | Admins only, see below |
@@ -125,6 +127,7 @@ Run `tgmux` with no arguments for the full list. Most subcommands have `--help`.
 | `tgmux init` | Create `~/.tgmux/config.json` only |
 | `tgmux list`, `tgmux attach <id-prefix>` | List sessions; enter a tmux session (Ctrl-b d to leave) |
 | `tgmux dashboard [current\|rotate]` | Dashboard login link / rotate its token |
+| `tgmux dashboard local\|public [port]`, `tgmux dashboard url …` | Same as `/dash local`, `/dash public`, `/dash url` |
 | `tgmux send`, `history`, `skill`, `bots`, `handoff`, `schedule`, `workflow`, `decide`, `project`, `dispatch`, `report`, `whiteboard` | Used by the agent inside a session; see [Reply modes](reply-modes.md) and the topic pages |
 | `tgmux usage` | Token usage from the ledger |
 | `tgmux secret list\|set\|rm\|rekey\|backend` | Encrypted secret store; see [Security](security.md) |

@@ -45,11 +45,12 @@ import { registerHubApi } from './hub/dashboard.js';
 // ---- integrations (src/api/, src/hooks/, src/voice/, src/skills/)
 import { apiCmd, hooksCmd, promptCmd, sessionCmd, skillsCmd, voiceCmd, webhookCmd } from './api/cli.js';
 import { updateCmd } from './update.js';
+import { webCommand } from './dashboard/public-url.js';
 import { startAutoUpdate } from './update-quiet.js';
 import { createIntegrations, virtualSink } from './api/index.js';
 import { NullTransport } from './api/virtual.js';
 import { isHostCaller, readHostToken } from './api/tokens.js';
-import { dashboardSettings } from './dashboard/settings.js';
+import { baseUrl as dashboardBaseUrl, dashboardSettings } from './dashboard/settings.js';
 import { withPreconditionEvents, withScheduleEvents } from './hooks/schedule.js';
 import { decorateTransport } from './tx-chain.js';
 import { setSkillBodyOverride } from './sendmode/skills.js';
@@ -116,6 +117,8 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
   tgmux secret rekey         re-encrypt every secret under a new master key (TGMUX_NEW_MASTER_KEY for env keys)
   tgmux secret backend [keychain|file]   keep the master key in the OS keychain (libsecret / macOS) or a 0600 file
   tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
+  tgmux dashboard local|public [port]   listen on this machine only (bring your own tunnel) / on all interfaces
+  tgmux dashboard url [<domain|ip:port>|off]   custom address for web links
   tgmux agy-hook install|uninstall|status   forward Antigravity ask_question to Telegram
                              (adds/removes a "tgmux" entry in ~/.gemini/config/hooks.json)
   tgmux group login|logout|status   opt-in real groups for /g: log in your own Telegram account (MTProto)
@@ -549,7 +552,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     primaryBot: specs[0].name,
     botDefaults: (b) => specs.find((sp) => sp.name === b) ?? {},
     canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined),
-    baseUrl: () => dash.publicUrl ?? `http://${dash.host.includes(':') ? `[${dash.host}]` : dash.host}:${dash.port}`,
+    baseUrl: () => dashboardBaseUrl(dashboardSettings(cfg)),
     apiOnly,
     onToolEvent: (e) => dash2.recordToolEvent(e), // dashboard insights ← tool.finished
   });
@@ -710,6 +713,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     };
     // Every session of every chat (ids, chats, directories, attach commands): host CLIs only.
     if (req.op === 'status') hostOnly();
+    if ((req as { op: string }).op === 'public-url') return hostOnly(), webCommand(cfg, String((req as { value?: unknown }).value ?? ''), 'cli'); // tgmux dashboard local|public|url
     if (req.op === 'schedule') {
       if (req.session === undefined) hostOnly();
       const rec = req.session !== undefined ? manager.authIpc(req, 'chat') : undefined;

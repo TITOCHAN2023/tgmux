@@ -28,7 +28,10 @@ export function dashboardSettings(cfg: Pick<Config, 'dashboard'>): DashboardSett
     enabled: d.enabled !== false,
     host: d.host || '127.0.0.1',
     port: Number.isInteger(port) && port >= 0 && port < 65536 ? port : DEFAULT_PORT,
-    publicUrl: d.publicUrl ? d.publicUrl.replace(/\/+$/, '') : undefined,
+    // Read live: `/dash url` changes it without a restart.
+    get publicUrl() {
+      return cfg.dashboard?.publicUrl?.replace(/\/+$/, '') || undefined;
+    },
     termLinkMinutes: Math.max(1, Math.min(24 * 60, Number(d.termLinkMinutes) || 60)),
     tokenFile: path.join(paths.home, 'dashboard-token'),
     miniApp: miniAppSettings(cfg),
@@ -50,15 +53,25 @@ export function isLoopbackHost(h: string): boolean {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
 }
 
-/** Base URL printed in links: publicUrl, else the bind address (a LAN IP when bound to all interfaces). */
+/** Public mode without an address of its own: the public IP, once it proved to reach us (public-url.ts). */
+let publicIp: string | undefined;
+export function setPublicIp(ip: string | undefined): void {
+  publicIp = ip;
+}
+
+/** IPv4 of the first network interface. */
+export function interfaceIp(): string | undefined {
+  return Object.values(os.networkInterfaces())
+    .flat()
+    .find((a) => a && a.family === 'IPv4' && !a.internal)?.address;
+}
+
+/** Base URL printed in links: publicUrl, else the bind address (all interfaces: the public IP if known, else a LAN IP). */
 export function baseUrl(s: DashboardSettings, port = s.port): string {
   if (s.publicUrl) return s.publicUrl;
   let host = s.host;
   if (host === '0.0.0.0' || host === '::') {
-    const ip = Object.values(os.networkInterfaces())
-      .flat()
-      .find((a) => a && a.family === 'IPv4' && !a.internal);
-    host = ip?.address ?? '127.0.0.1';
+    host = publicIp ?? interfaceIp() ?? '127.0.0.1';
   }
   if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`;
   return `http://${host}:${port}`;

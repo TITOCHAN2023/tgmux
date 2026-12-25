@@ -185,7 +185,7 @@ export const BASE_FIELDS: ConfigField[] = (
   // ---- budgets
   { path: 'budgets', type: 'json', optional: true, group: 'budgets', apply: 'live', check: budgetCheck },
   // ---- dashboard
-  { path: 'dashboard.publicUrl', type: 'url', optional: true, group: 'dashboard', apply: 'restart' },
+  { path: 'dashboard.publicUrl', type: 'url', optional: true, group: 'dashboard', apply: 'live' },
   { path: 'dashboard.termLinkMinutes', type: 'int', min: 1, max: 1440, optional: true, group: 'dashboard', placeholder: '60', apply: 'live' },
   { path: 'dashboard.miniApp.enabled', type: 'bool', optional: true, group: 'dashboard', placeholder: 'true', apply: 'live' },
   { path: 'dashboard.miniApp.viewers', type: 'bool', optional: true, group: 'dashboard', placeholder: 'false', apply: 'live' },

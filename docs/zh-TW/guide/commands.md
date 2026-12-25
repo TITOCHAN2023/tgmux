@@ -79,6 +79,8 @@
 | `/bots` | 這個 daemon 的 bot（有 hub 時也包含其他機器上的） |
 | `/introduce` | bot 自我介紹：agent、能做什麼、怎麼叫它、其他 bot；隱私模式開啟時會提醒 |
 | `/dash` | 以 Telegram Mini App 開啟管理後台 |
+| `/dash local\|public [port]` | 監聽模式：只限本機（自己接 tunnel）／對外開放（管理者，立即生效） |
+| `/dash url [<網域>\|<ip:port>\|off]` | 連結使用的自訂網址；不帶參數時顯示目前設定並測試 |
 | `/lang en\|zh-TW\|auto\|reset` | 這個聊天室的介面語言；見[設定](configuration.md#語言) |
 | `/pair <code>` | 用配對碼加入白名單 |
 | `/admin …` | 僅限管理者，見下方 |
@@ -125,6 +127,7 @@ Telegram 指令不能含 `-`，所以選單顯示 `/reply_mode`、`/context_shar
 | `tgmux init` | 只建立 `~/.tgmux/config.json` |
 | `tgmux list`、`tgmux attach <id-prefix>` | 列出會話；進入 tmux 會話（Ctrl-b d 離開） |
 | `tgmux dashboard [current\|rotate]` | 管理後台登入連結／輪換其 token |
+| `tgmux dashboard local\|public [port]`, `tgmux dashboard url …` | 同 `/dash local`、`/dash public`、`/dash url` |
 | `tgmux send`、`history`、`skill`、`bots`、`handoff`、`schedule`、`workflow`、`decide`、`project`、`dispatch`、`report`、`whiteboard` | 由會話裡的 agent 使用；見[回覆方式](reply-modes.md)和各主題頁面 |
 | `tgmux usage` | 從帳本查 token 用量 |
 | `tgmux secret list\|set\|rm\|rekey\|backend` | 加密的機敏資料庫；見[安全](security.md) |

@@ -11,8 +11,29 @@ tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽�
 ```
 
 - 第一次開啟 token 連結後，瀏覽器會記住登入狀態（HttpOnly、SameSite=Strict 的 cookie，30 天），token 也會從網址列移除。
-- 只監聽本機。要從別台電腦開啟，請用 SSH 轉發：`ssh -L 7895:127.0.0.1:7895 <host>`；或放在 TLS 反向代理後面並設定 `dashboard.publicUrl`。
+- 只監聽本機。要從別台電腦開啟，請用 SSH 轉發：`ssh -L 7895:127.0.0.1:7895 <host>`；或放在 TLS 反向代理後面並設定自己的網址（見下文）。
 - 這個連結等同管理者密碼，所以不要貼在群組裡。若外洩，請執行 `tgmux dashboard rotate`。
+
+## 監聽模式與網址
+
+| 模式 | 監聽 | 適用 |
+|---|---|---|
+| 本機（預設） | `127.0.0.1:<port>` | 自己轉發出去（Cloudflare Tunnel、反向代理、SSH）。tgmux 不管理 tunnel |
+| 公網 | `0.0.0.0:<port>` | 可以直接連入的機器 |
+
+```
+/dash local [port]
+/dash public [port]
+/dash url dash.example.com      # 可選：連結用的網址（網域用 https，IP:port 用 http）
+/dash url off
+/dash url                       # 查看模式和網址，並重新測試
+```
+
+在主機上用 `tgmux dashboard local|public|url …`。改完立即生效，不用重啟 daemon。
+
+有自訂網址時，連結（`/term`、`/dash`）都用它。沒有的話，本機模式用 `127.0.0.1`；公網模式在主機能透過公網 IP 連回管理後台時用公網 IP，否則用區域網路 IP。網卡只有私有位址時，會向 `https://1.1.1.1/cdn-cgi/trace` 查詢公網 IP。
+
+每次修改後，tgmux 會自己打開網址，告訴你連到的是這個管理後台、前面的登入頁、別的伺服器，還是完全連不到。測試是從主機發出的，雲端防火牆仍可能擋住其他人。使用代理時要開 WebSocket。公網模式沒有 TLS 時是未加密的 http，token 和終端內容可能在途中被看到。
 
 ## Mini App 與角色
 
