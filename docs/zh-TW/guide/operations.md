@@ -131,7 +131,10 @@ tgmux update --when-idle --idle 30m  # 要全部閒置多久（預設 10m）
 tgmux update --when-idle --ref main  # 改用本機的 commit 或分支，而不是上游
 tgmux update --status                # 等待中／已更新／已退回
 tgmux update --cancel
+tgmux update --auto on               # 每天檢查一次（預設關閉）
 ```
+
+開啟 `--auto on`（`config.json` 的 `update.auto`）後，daemon 每天抓一次上游分支，有新版就照 `--when-idle` 的方式更新。它會執行該分支上的任何內容，只適合用在你信任的倉庫。更新失敗並退回的版本不會重試。本機還沒推送的 commit 視為已是最新；如果兩邊分岔，日誌會寫明，不會安裝。
 
 新版在 `~/.tgmux/update/stage` 建置，不動執行中的版本。背景 worker 會等到沒有任何會話在跑回合或背景任務、而且全部閒置滿 `--idle`，才替換版本並重啟 daemon。daemon 起不來就還原成上一版（`dist.prev`）。過程不發任何聊天訊息，日誌在 `~/.tgmux/logs/update.log`。worker 等滿 7 天會放棄，重開機後也不會繼續，需要重新執行指令。只支援 git checkout。
 

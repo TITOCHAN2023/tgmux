@@ -17,6 +17,8 @@ import path from 'node:path';
 import { readHostToken } from './api/tokens.js';
 import { paths } from './config.js';
 import { callIpc } from './ipc.js';
+import { warn } from './log.js';
+import { updateConfigFile } from './pairing.js';
 import { isAlive } from './probe.js';
 import { daemonPid, systemdUserAvailable, unitName } from './service.js';
 import { t } from './i18n/index.js';
@@ -99,7 +101,7 @@ function run(cmd: string, args: string[], cwd?: string): string {
 
 // ---------------------------------------------------------------- stage
 
-export async function updateWhenIdle(root: string, o: UpdateOpts & { ref?: string; idleMs?: number }): Promise<number> {
+export async function updateWhenIdle(root: string, o: UpdateOpts & { ref?: string; idleMs?: number; auto?: boolean }): Promise<number> {
   if (!fs.existsSync(path.join(root, '.git'))) {
     console.error(t('cli.update.quietNoGit'));
     return 1;
@@ -114,12 +116,19 @@ export async function updateWhenIdle(root: string, o: UpdateOpts & { ref?: strin
     if (!o.ref) git('fetch', '--quiet');
     const from = git('rev-parse', 'HEAD');
     const to = git('rev-parse', '--verify', `${o.ref ?? '@{u}'}^{commit}`);
-    if (from === to) {
+    // Local commits not pushed yet: the installed copy is ahead, nothing to fetch.
+    const ancestor = (a: string, b: string) => spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', a, b]).status === 0;
+    if (from === to || (!o.ref && ancestor(to, from))) {
       console.log(t('cli.update.upToDate'));
       return 0;
     }
+    if (old?.to === to && workerAlive(old)) return printQuietStatus();
+    if (o.auto && old?.to === to && old.state === 'rolled-back') {
+      console.log(t('cli.update.autoSkipBad', { to: to.slice(0, 7) }));
+      return 0;
+    }
     if (git('status', '--porcelain', '--untracked-files=no')) throw new Error(t('cli.update.quietDirty', { root }));
-    if (spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', from, to]).status !== 0) throw new Error(t('cli.update.quietNotFf'));
+    if (!ancestor(from, to)) throw new Error(t('cli.update.quietNotFf'));
 
     cancelQuiet(); // a newer request replaces the one still waiting
     const stage = stageDir();
@@ -189,7 +198,64 @@ export function printQuietStatus(): number {
     console.log(t(`cli.update.quietState.${state}` as any, { from: s.from.slice(0, 7), to: s.to.slice(0, 7), at: new Date(s.at).toLocaleString() }));
     if (s.error) console.log(s.error);
   }
+  console.log(t(autoEnabled() ? 'cli.update.autoOn' : 'cli.update.autoOff'));
   return 0;
+}
+
+// ---------------------------------------------------------------- daily check
+
+export const AUTO_EVERY_MS = 24 * 3600_000;
+const autoFile = () => path.join(dir(), 'last-check');
+
+/** `update.auto` in config.json, read each time: `tgmux update --auto on|off` needs no restart. */
+export function autoEnabled(): boolean {
+  try {
+    return JSON.parse(fs.readFileSync(paths.config, 'utf8')).update?.auto === true;
+  } catch {
+    return false;
+  }
+}
+
+export function setAuto(on: boolean): void {
+  updateConfigFile((raw) => {
+    raw.update = { ...raw.update, auto: on };
+  });
+}
+
+/** Is a check due? The time is kept on disk, so restarts do not add checks. Marks it as done. */
+export function autoDue(now = Date.now()): boolean {
+  if (!autoEnabled()) return false;
+  let last = 0;
+  try {
+    last = Number(fs.readFileSync(autoFile(), 'utf8')) || 0;
+  } catch {}
+  if (last <= now && now - last < AUTO_EVERY_MS) return false;
+  fs.mkdirSync(dir(), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(autoFile(), String(now), { mode: 0o600 });
+  return true;
+}
+
+/** Daemon side: once a day, run `tgmux update --when-idle` in a child process. Returns the stop function. */
+export function startAutoUpdate(root: string): () => void {
+  const tick = () => {
+    try {
+      if (!autoDue()) return;
+      fs.mkdirSync(paths.logs, { recursive: true });
+      const fd = fs.openSync(updateLog(), 'a', 0o600);
+      fs.writeSync(fd, `${new Date().toISOString()} daily check\n`);
+      const child = spawn(process.execPath, [path.join(root, 'dist', 'cli.js'), 'update', '--when-idle', '--from-auto'], { stdio: ['ignore', fd, fd] });
+      child.on('error', (e) => warn('daily update check:', e.message));
+      child.unref();
+      fs.closeSync(fd);
+    } catch (e: any) {
+      warn('daily update check:', e?.message || e);
+    }
+  };
+  const first = setTimeout(tick, 60_000);
+  const every = setInterval(tick, 3600_000);
+  first.unref();
+  every.unref();
+  return () => (clearTimeout(first), clearInterval(every));
 }
 
 // ---------------------------------------------------------------- worker

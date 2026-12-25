@@ -269,6 +269,8 @@ export interface Config extends ChatOptions {
     /** Lifetime of writable terminal links (/term). */
     termLinkMinutes?: number;
   };
+  /** `auto`: check for a new version once a day and install it when every session is quiet (`tgmux update --auto on|off`). Default off. */
+  update?: { auto?: boolean };
   /** IANA time zone for schedules (cron, "每天9:00", ISO times without offset). Default: host zone; env TGMUX_TIMEZONE wins. */
   timezone?: string;
   /** Holiday list for `tgmux schedule --workdays` (format: src/schedule/calendar.ts). Default $TGMUX_HOME/work-calendar.json. */

@@ -45,6 +45,7 @@ import { registerHubApi } from './hub/dashboard.js';
 // ---- integrations (src/api/, src/hooks/, src/voice/, src/skills/)
 import { apiCmd, hooksCmd, promptCmd, sessionCmd, skillsCmd, voiceCmd, webhookCmd } from './api/cli.js';
 import { updateCmd } from './update.js';
+import { startAutoUpdate } from './update-quiet.js';
 import { createIntegrations, virtualSink } from './api/index.js';
 import { NullTransport } from './api/virtual.js';
 import { isHostCaller, readHostToken } from './api/tokens.js';
@@ -135,7 +136,7 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
   tgmux skills add|list|update|rm|show     install agent skills (claude / codex / agents)
   tgmux prompt show|set|reset|history      override the built-in system prompt
   tgmux update [--check] [--dry-run] [--force] [--with-mtproto] [--no-screenshots]   pull, rebuild and restart the daemon (waits for running turns)
-  tgmux update --when-idle [--idle 10m] [--ref REF] | --status | --cancel   silent update: build aside, swap once every session is quiet
+  tgmux update --when-idle [--idle 10m] [--ref REF] | --status | --cancel | --auto on|off   silent update: build aside, swap once every session is quiet (--auto: check daily)
   tgmux plugin list|install|enable|disable|remove|service|skill ...   plugins (tgmux plugin --help)
   tgmux model-proxy status|key set <upstream>   local model API proxy for opted-in agents
   tgmux decide ask|list|cancel|answer ...  (inside a session) ask the owner to decide; answers come back as a message
@@ -692,6 +693,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     };
   }
   scheduler.start();
+  const stopAutoUpdate = startAutoUpdate(ROOT); // `update.auto`: daily check, applied when everything is quiet
   wf.resume(); // ---- workflow: continue runs that were going when the daemon stopped
   log(`schedules: ${scheduler.all().filter((x) => x.state === 'active').length} active (time zone ${tz})`);
   // data: cross-machine bot roster through the hub (register + list, cached).
@@ -766,6 +768,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     chat.stop();
     await ext.stop(); // ---- extensions: host services, model proxy
     scheduler.stop();
+    stopAutoUpdate();
     triggers?.stop();
     void wf.stop(); // ---- workflow: running workflows are suspended and resume on the next start
     roster?.stop();

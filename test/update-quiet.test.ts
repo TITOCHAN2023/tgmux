@@ -96,3 +96,27 @@ test('local edits or a moved checkout stop the update without a restart', async 
   assert.deepEqual(f.versions(), ['mine', '1']);
   assert.equal(Q.readQuietStatus()!.state, 'failed');
 });
+
+test('daily check: off by default, once a day, switched in config.json without touching other keys', () => {
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ locale: 'en' }));
+  const now = Date.now();
+  assert.equal(Q.autoDue(now), false);
+  Q.setAuto(true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), { locale: 'en', update: { auto: true } });
+  assert.equal(Q.autoDue(now), true);
+  assert.equal(Q.autoDue(now + 23 * 60 * MIN), false);
+  assert.equal(Q.autoDue(now + 24 * 60 * MIN), true);
+  Q.setAuto(false);
+  assert.equal(Q.autoDue(now + 72 * 60 * MIN), false);
+});
+
+test('an installed copy that is ahead of upstream is up to date', async () => {
+  const f = fixture('ahead');
+  f.git('branch', 'up');
+  f.git('checkout', '-q', '-b', 'mine');
+  f.git('commit', '-q', '--allow-empty', '-m', 'local');
+  f.git('branch', '-q', '--set-upstream-to=up');
+  fs.rmSync(path.join(home, 'update', 'status.json'));
+  assert.equal(await Q.updateWhenIdle(f.root, {}), 0);
+  assert.equal(Q.readQuietStatus(), undefined, 'nothing scheduled');
+});

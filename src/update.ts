@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { daemonPid, restartDaemon, waitIdle } from './service.js';
 import { t } from './i18n/index.js';
-import { cancelQuiet, parseIdle, printQuietStatus, quietWorker, updateWhenIdle } from './update-quiet.js';
+import { cancelQuiet, parseIdle, printQuietStatus, quietWorker, setAuto, updateWhenIdle } from './update-quiet.js';
 
 export const REPO_SLUG = 'TITOCHAN2023/tgmux';
 
@@ -49,13 +49,23 @@ export async function updateCmd(args: string[], installed: string): Promise<numb
     console.log(t(cancelQuiet() ? 'cli.update.quietCancelled' : 'cli.update.quietNone'));
     return 0;
   }
+  if (has('--auto')) {
+    const v = value('--auto');
+    if (v !== 'on' && v !== 'off') {
+      console.error('tgmux update --auto on|off');
+      return 1;
+    }
+    setAuto(v === 'on');
+    console.log(t(v === 'on' ? 'cli.update.autoOn' : 'cli.update.autoOff'));
+    return 0;
+  }
   if (has('--when-idle')) {
     const idleMs = parseIdle(value('--idle'));
     if (has('--idle') && idleMs === undefined) {
       console.error(t('cli.update.quietBadIdle'));
       return 1;
     }
-    return updateWhenIdle(root, { ref: value('--ref'), idleMs, mtproto: has('--with-mtproto') || has('--with-optional'), noScreenshots: has('--no-screenshots') });
+    return updateWhenIdle(root, { ref: value('--ref'), idleMs, auto: has('--from-auto'), mtproto: has('--with-mtproto') || has('--with-optional'), noScreenshots: has('--no-screenshots') });
   }
   const force = has('--force');
   const git = fs.existsSync(path.join(root, '.git'));
