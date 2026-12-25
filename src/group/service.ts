@@ -117,9 +117,16 @@ export class GroupService {
   }
 
   /** tg.ts `addressed` hook: in a /g topic or real group, every message goes to the creator bot's session. */
-  addressed(target: Target, rawText: string): boolean {
+  addressed(target: Target, rawText: string, from?: { id: number; is_bot?: boolean }): boolean {
     const rec = this.d.groups.get(keyOf(target));
     if (!rec || rec.bot !== botOf(target)) return false;
+    // A topic made by hand is all for the bot only while its creator is alone in it: from the first
+    // message of somebody else on, the chat's mention mode decides.
+    if (rec.via === 'manual' && from && from.id !== rec.createdBy) {
+      if (!from.is_bot && !rec.shared) this.d.groups.update(rec, { shared: true });
+      return false;
+    }
+    if (rec.shared) return false;
     // Someone named another bot of this daemon explicitly: that one answers, not the creator.
     const own = this.ownMentions(rawText);
     return !own.length || own.includes(botOf(target));
@@ -336,7 +343,7 @@ export class GroupService {
       if (this.d.groups.spaceOf(shared.chatId)) throw new GroupUserError(t('automation.group.rc.alreadyBound', { title: shared.title ?? shared.chatId }));
     }
     // Nowhere to open a topic: offer to make the topics group now, then carry on with this /g.
-    if (backend === 'topic' && isAdmin(this.d.cfg, req.userId, me) && (await this.noTopicPlace(me, meta))) return this.offerForum(req, { resume: true });
+    if (backend === 'topic' && this.maySetWorkspace(req.userId) && (await this.noTopicPlace(me, meta))) return this.offerForum(req, { resume: true });
     let wt: Worktree | undefined;
     if (args.branch) {
       wt = createWorktree(cwd ?? base, args.branch, { root: this.d.cfg.group?.worktreeDir });
@@ -610,7 +617,7 @@ export class GroupService {
     const me = botOf(target);
     if (!(await this.elected(me, target, meta))) return '';
     if (meta?.isForum) return this.cmdWorkspace(target, '', userId, meta);
-    if (!isAdmin(this.d.cfg, userId, me)) return t('automation.group.ws.adminOnly');
+    if (!this.maySetWorkspace(userId)) return t('automation.group.ws.adminOnly');
     try {
       const args: GroupArgs = { name: '', body: '', agents: [], autoStart: false };
       return await this.offerForum({ bot: me, origin: target, userId, meta, args, via: 'g' }, { name: arg.trim().split(/\r?\n/)[0].slice(0, 128) });
@@ -631,6 +638,7 @@ export class GroupService {
     const api = this.api(me);
     const id = this.d.bot(me)?.id;
     if (!api) return dm(escapeHtml(t('automation.group.consoleMode')));
+    if (!this.maySetWorkspace(p.userId)) return dm(t('automation.group.ws.adminOnly'));
     let chat: Awaited<ReturnType<typeof resolveSharedChat>>;
     try {
       chat = await resolveSharedChat(api, m.chatShared!.chatId, id);
@@ -654,6 +662,11 @@ export class GroupService {
     if (id === undefined) return false;
     const member = await api.getChatMember(chatId, id).catch(() => undefined);
     return !!member && (member.status === 'creator' || (member.status === 'administrator' && !!member.can_manage_topics));
+  }
+
+  /** The workspace is shared by every bot of the daemon: an admin of one bot only may not move it. */
+  private maySetWorkspace(userId: number): boolean {
+    return this.d.cfg.admins.includes(userId);
   }
 
   private setWorkspace(bot: string, chatId: number, userId: number): void {
@@ -974,7 +987,7 @@ export class GroupService {
     const me = botOf(target);
     const cur = this.d.cfg.group?.workspaceChatId;
     const a = arg.trim().toLowerCase();
-    if (!this.d.cfg.admins.includes(userId)) return t('automation.group.ws.adminOnly');
+    if (!this.maySetWorkspace(userId)) return t('automation.group.ws.adminOnly');
     if (a === 'off' || a === 'clear') {
       this.d.saveWorkspace?.(undefined);
       this.d.cfg.group = { ...this.d.cfg.group, workspaceChatId: undefined };

@@ -35,6 +35,7 @@ before(async () => {
   dash = new Dashboard(cfg, { listSessions: () => [], closeById: async () => true, interruptById: async () => true, terminalOf: () => undefined, isActiveSession: () => false } as any, Object.assign(settings, { port: 0 }));
   port = await dash.start();
   await new Promise<void>((r) => other.listen(0, () => r()));
+  setRebind((h, p) => dash.rebind(h, p));
 });
 after(async () => (other.close(), dash.close()));
 
@@ -65,7 +66,6 @@ test('url: links of the running dashboard change at once; off restores them', as
 
 test('modes: the listener moves without a restart; public links use the public IP only when it leads back here', async () => {
   const free = await new Promise<number>((r) => { const s = http.createServer().listen(0, () => { const p = (s.address() as any).port; s.close(() => r(p)); }); });
-  setRebind((h, p) => dash.rebind(h, p));
   await webCommand(cfg, `public ${free}`, 'test', deps('ok', '203.0.113.5'));
   assert.equal(link(), `http://203.0.113.5:${free}`);
   assert.deepEqual([dash.settings.host, saved().host, saved().port], ['0.0.0.0', '0.0.0.0', free]);
@@ -84,4 +84,20 @@ test('modes: the listener moves without a restart; public links use the public I
   await webCommand(cfg, 'local', 'test', deps('ok'));
   assert.equal(link(), `http://127.0.0.1:${free}`);
   setRebind(undefined);
+});
+
+test('a port fixed by the environment is refused; without a running dashboard the reply says "saved only"', async () => {
+  const before = saved().port;
+  process.env.TGMUX_DASHBOARD_PORT = '7895';
+  setRebind(async () => assert.fail('listener not moved'));
+  try {
+    assert.match((await webCommand(cfg, 'local 9000', 'test', deps('ok')))!, /TGMUX_DASHBOARD_PORT/);
+    assert.equal(saved().port, before);
+  } finally {
+    delete process.env.TGMUX_DASHBOARD_PORT;
+    setRebind(undefined);
+  }
+  const out = await webCommand(cfg, 'public 9000', 'test', { check: async () => assert.fail('nothing to test'), publicIp: async () => undefined });
+  assert.match(out!, /tgmux restart/);
+  assert.equal(saved().port, 9000);
 });

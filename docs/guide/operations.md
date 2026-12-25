@@ -136,7 +136,7 @@ tgmux update --auto on               # check once a day (off by default)
 
 With `--auto on` (`update.auto` in `config.json`) the daemon fetches the upstream branch once a day and, if there is something new, does the same as `--when-idle`. It runs whatever that branch contains, so use it only for a repository you trust. A version that was rolled back is not tried again. Local commits that are not pushed yet count as up to date; if the branches have diverged, the log says so and nothing is installed.
 
-The new version is built in `~/.tgmux/update/stage`; the running copy is not touched. A background worker then waits until no session has a turn or a background task running and none was active for `--idle`, swaps the version in and restarts the daemon. If the daemon does not come back, the previous version is restored (`dist.prev`). No chat message is sent; the log is `~/.tgmux/logs/update.log`. The worker gives up after 7 days and does not survive a reboot: run the command again. Git checkouts only.
+The new version is built in `~/.tgmux/update/stage`; the running copy is not touched. A background worker then waits until no session has a turn or a background task running and none was active for `--idle`, swaps the version in and restarts the daemon. A daemon that is only gone for a moment (a restart or a crash) is waited for; one stopped with `tgmux stop` is updated after 2 minutes and stays stopped. If the daemon does not come back, the previous version is restored (`dist.prev`). No chat message is sent; the log is `~/.tgmux/logs/update.log`. The worker gives up after 7 days and does not survive a reboot: run the command again. Git checkouts only.
 
 ## Restarts do not interrupt turns
 

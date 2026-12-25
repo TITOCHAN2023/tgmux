@@ -96,6 +96,19 @@ test('a topic made by hand: directory of the main chat, no @, session follows cl
   assert.equal(sessionsIn(G, 501).length, 1, 'the same session, not a new one');
 });
 
+test('a topic made by hand stops being all for the bot once somebody else writes in it', async () => {
+  service(G, 502, { forum_topic_created: { name: 'joined later', icon_color: 0 } });
+  await e.waitMsg(/joined later/, { chat: G, thread: 502 });
+  const rec = () => (Object.values(JSON.parse(fs.readFileSync(path.join(e.home, 'groups.json'), 'utf8')).groups ?? {}) as any[]).find((r) => r.threadId === 502);
+  assert.ok(rec() && !rec().shared);
+  const from = e.lastId();
+  e.say('echo colleague chatter', { chat: G, thread: 502, from: STRANGER });
+  await waitFor(() => rec().shared === true);
+  await sleep(500);
+  assert.equal(sessionsIn(G, 502).length, 0);
+  assert.ok(!e.visible().some((m) => m.id > from && m.chat === G), 'no access-request card for chatter');
+});
+
 test('a topic made by hand in a group with other people still needs @', async () => {
   service(BUSY, 601, { forum_topic_created: { name: 'crowd', icon_color: 0 } });
   await sleep(500);

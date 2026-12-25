@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,7 +49,7 @@ function fixture(name: string) {
   const versions = () => [fs.readFileSync(path.join(root, 'v'), 'utf8'), fs.readFileSync(path.join(root, 'dist', 'v'), 'utf8')];
   return { root, git, versions };
 }
-const deps = (over: any) => ({ rows: async () => [], running: () => true, restart: async () => true, pollMs: 5, log: () => {}, ...over });
+const deps = (over: any) => ({ rows: async () => [], running: () => true, stopped: () => false, restart: async () => true, pollMs: 5, absentMs: 200, log: () => {}, ...over });
 
 test('worker waits while a session is busy, then swaps and restarts once', async () => {
   const f = fixture('ok');
@@ -119,4 +119,77 @@ test('an installed copy that is ahead of upstream is up to date', async () => {
   fs.rmSync(path.join(home, 'update', 'status.json'));
   assert.equal(await Q.updateWhenIdle(f.root, {}), 0);
   assert.equal(Q.readQuietStatus(), undefined, 'nothing scheduled');
+});
+
+test('a daemon that is gone for a moment is waited for; one stopped on purpose is updated and stays stopped', async () => {
+  const f = fixture('gap');
+  let n = 0;
+  const rc = await Q.quietWorker(deps({
+    running: () => ![3, 4].includes(++n),
+    rows: async () => {
+      if (n < 15) assert.deepEqual(f.versions(), ['1', '1'], 'no swap during the gap');
+      return [{ id: 'a', busy: n < 15 }];
+    },
+  }));
+  assert.equal(rc, 0);
+  assert.ok(n >= 15);
+
+  const g = fixture('stopped');
+  const t0 = Date.now();
+  assert.equal(await Q.quietWorker(deps({ running: () => false, stopped: () => true, restart: async () => assert.fail('stays stopped') })), 0);
+  assert.ok(Date.now() - t0 >= 200);
+  assert.deepEqual(g.versions(), ['2', '2']);
+});
+
+test('a daemon that comes up during the swap is restarted: it may have loaded the old files', async () => {
+  const f = fixture('late-up');
+  let restarts = 0;
+  await Q.quietWorker(deps({ running: () => f.versions()[1] === '2', restart: async () => (restarts++, true) }));
+  assert.equal(restarts, 1);
+});
+
+test('cancel: the worker stops by itself, also when its saved pid now belongs to another program', async () => {
+  const f = fixture('cancel');
+  const w = Q.quietWorker(deps({ rows: async () => [{ id: 'a', busy: true }] }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(Q.cancelQuiet(), true);
+  assert.equal(await w, 1);
+  assert.deepEqual(f.versions(), ['1', '1']);
+  assert.equal(Q.readQuietStatus()!.state, 'cancelled');
+
+  const other = spawn('sleep', ['20']);
+  try {
+    assert.equal(Q.isUpdater(other.pid), false);
+    const file = path.join(home, 'update', 'status.json');
+    for (const state of ['waiting', 'applying', 'building']) {
+      fs.writeFileSync(file, JSON.stringify({ state, root: f.root, from: 'a', to: 'b', idleMs: 1, at: 0, pid: other.pid }));
+      assert.equal(Q.cancelQuiet(), false);
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(other.exitCode ?? other.signalCode, null, 'not killed');
+    fs.writeFileSync(path.join(home, 'update', 'lock'), String(other.pid));
+    const unlock = Q.lockUpdate();
+    assert.ok(unlock, 'a lock of a dead updater is taken over');
+    assert.equal(Q.lockUpdate(), undefined, 'one at a time');
+    assert.equal(await Q.updateWhenIdle(f.root, { ref: 'HEAD' }), 1, 'a second run is refused');
+    unlock();
+  } finally {
+    other.kill();
+  }
+});
+
+test('cancel while building: nothing is scheduled', async () => {
+  const f = fixture('cancel-build');
+  const status = () => Q.readQuietStatus()!;
+  fs.writeFileSync(path.join(f.root, 'package.json'), JSON.stringify({ scripts: { build: `node -e "const f='${path.join(home, 'update', 'status.json')}',fs=require('fs'),s=JSON.parse(fs.readFileSync(f));if(s.state!=='building')process.exit(1);fs.writeFileSync(f,JSON.stringify({...s,state:'cancelled'}))"` } }));
+  f.git('add', '.');
+  f.git('commit', '-qm', 'build script');
+  f.git('branch', 'next');
+  f.git('commit', '-q', '--allow-empty', '-m', 'tip');
+  const to = f.git('rev-parse', 'HEAD');
+  f.git('reset', '-q', '--hard', 'next');
+  fs.mkdirSync(path.join(f.root, 'node_modules'));
+  assert.equal(await Q.updateWhenIdle(f.root, { ref: to }), 1);
+  assert.equal(status().state, 'cancelled');
+  assert.equal(status().pid === undefined || status().pid === process.pid, true);
 });
