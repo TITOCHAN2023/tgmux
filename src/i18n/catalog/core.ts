@@ -155,6 +155,10 @@ export const zhTW = {
   "core.manager.usage.row": "  • {key}：{tokens} tokens，{n} 回合",
   "core.manager.usage.readFailed": "讀取用量帳本失敗：{error}",
   "core.manager.usage.allHint": "<i>全部聊天的統計：主機上執行 tgmux usage，或看管理後台的「用量」。</i>",
+  "core.manager.usage.screenLater": "📸 會話正在忙，這輪結束後補上 CLI 的用量畫面。",
+  "core.manager.usage.screenNotRunning": "<i>CLI 目前沒有在執行，所以沒有用量畫面。傳一則訊息啟動後再試一次 /usage。</i>",
+  "core.manager.usage.screenFailed": "讀不到 CLI 的用量畫面（{cmd}）。可以用 /screenshot 看目前的終端。",
+  "core.manager.usage.screenCaption": "📊 {agent} · {cmd}",
   "core.manager.dashboard.resumedBy": "<i>（由{by}恢復）</i>",
   "core.manager.resume.failedWith": "恢復失敗：{error}",
   "core.manager.dashboard.closedBy": "<i>會話 <code>{id}</code> 已由{by}關閉。</i>",
@@ -226,7 +230,7 @@ export const zhTW = {
 /fork &lt;任務&gt; 分叉出新會話（繼承上下文，盡量開新話題；來源忙碌時排隊）
 /forklist 列出這個會話的分叉
 /cot on|off|show 顯示／隱藏思考過程與工具呼叫（show：臨時看一次）
-/usage 查看 token 用量
+/usage 查看 token 用量，並附上 CLI 的用量畫面
 /budget 今日預算（管理者：/budget override 解除今天的限制）
 /admin 管理者指令（使用者、配對碼、所有會話）
 
@@ -240,6 +244,7 @@ export const zhTW = {
 /schedule claim &lt;id&gt; 認領定時任務，之後以你的身分執行
 回覆（引用）一則訊息再叫我，我會看到被引用的內容和附件
 /g [名稱] 一個需求一個專屬空間（預設用 Telegram 選擇器建一個新群組；--topic 改開話題；--start 直接開工、--agents、--dir、--branch）
+/topics [名稱] 建立話題群（一鍵）
 /t [標題]、/tw [標題] 在這個 Forum 群組開新話題（/tw 先建 git worktree）
 /reply-mode chat|topic|group 私聊裡每則新訊息怎麼開會話
 /lang en|zh-TW|auto 這個聊天的介面語言
@@ -615,6 +620,10 @@ export const en: Record<keyof typeof zhTW, string> = {
   "core.manager.usage.row": "  • {key}: {tokens} tokens, {n, plural, one {# turn} other {# turns}}",
   "core.manager.usage.readFailed": "Reading the usage ledger failed: {error}",
   "core.manager.usage.allHint": "<i>Stats for all chats: run tgmux usage on the host, or open \"Usage\" in the dashboard.</i>",
+  "core.manager.usage.screenLater": "📸 The session is busy; the CLI's usage screen follows when this turn ends.",
+  "core.manager.usage.screenNotRunning": "<i>The CLI is not running, so there is no usage screen. Send a message to start it, then try /usage again.</i>",
+  "core.manager.usage.screenFailed": "Could not read the CLI's usage screen ({cmd}). /screenshot shows the current terminal.",
+  "core.manager.usage.screenCaption": "📊 {agent} · {cmd}",
   "core.manager.dashboard.resumedBy": "<i>(resumed from {by})</i>",
   "core.manager.resume.failedWith": "Resume failed: {error}",
   "core.manager.dashboard.closedBy": "<i>Session <code>{id}</code> was closed from {by}.</i>",
@@ -686,7 +695,7 @@ export const en: Record<keyof typeof zhTW, string> = {
 /fork &lt;task&gt; fork a new session (inherits the context, in a new topic when possible; queued while the source is busy)
 /forklist list this session's forks
 /cot on|off|show show / hide thinking and tool calls (show: once)
-/usage show token usage
+/usage show token usage plus the CLI's own usage screen
 /budget today's budget (admins: /budget override lifts today's limit)
 /admin admin commands (users, pairing codes, all sessions)
 
@@ -700,6 +709,7 @@ The status bar above a reply shows state, agent, elapsed time and the current to
 /schedule claim &lt;id&gt; claim a scheduled task so it runs as you
 Reply to (quote) a message when calling me and I see the quoted content and attachments
 /g [name] a dedicated space per task (by default a new group you create with Telegram's picker; --topic for a forum topic; --start begins right away, --agents, --dir, --branch)
+/topics [name] create a topics group (one tap)
 /t [title], /tw [title] open a new topic in this forum group (/tw creates a git worktree first)
 /reply-mode chat|topic|group how each new private message opens a session
 /lang en|zh-TW|auto this chat's interface language

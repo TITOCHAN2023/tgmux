@@ -23,13 +23,17 @@ Telegram bot 無法自己建立群組（Bot API 10.5 沒有建群的方法），
 
 想用 forum 話題？單次用 `/g --topic <name>`（或 `--space topic`），或設定 `"group": { "backend": "topic" }` 讓話題重新成為預設。
 
-## 話題模式：設定工作區
+## 話題群：`/topics`
 
-1. 在 Telegram 建立群組 → 群組設定 → 啟用「Topics」
-2. 加入 bot 並設為管理員，至少勾選「管理話題」
-3. 在該群組傳 `/workspace`（只有 `admins` 能用），或在 `config.json` 寫 `"group": { "workspaceChatId": -100… }`；`tgmux setup` 也會問，`tgmux setup -y --workspace-chat <id>` 可腳本化
+一個專案一個群，每個話題一個會話。傳 `/topics [名稱]`（tgmux 管理者），在和 bot 的私聊點「建立話題群」：Telegram 會建立已開啟話題的群組，並把 bot 設為有「管理話題」權限的管理員（Bot API `chat_is_forum`），tgmux 再把它設為工作區。已經有開啟話題的群組：把 bot 設為管理員並勾選「管理話題」，在群裡傳 `/topics`（或 `/workspace`）。`config.json` 的 `"group": { "workspaceChatId": -100… }` 和 `tgmux setup -y --workspace-chat <id>` 仍然可用。工作區同時只有一個；之前的話題群仍可各自使用。
 
-`/g --topic` 會開在哪裡：如果是在 Forum 群組傳的，就開在那個群組；在其他地方則開在工作區；沒有工作區時，私聊會得到一個私聊話題（需要在 @BotFather 開啟 Threaded Mode）。以上都行不通時，會回覆上面的三個步驟。`tgmux doctor` 會檢查工作區是否已啟用話題，以及 bot 有沒有「管理話題」權限。
+在話題群裡：
+
+- **在 Telegram 新增話題**，直接說需求。它會沿用主頁面（General）的目錄和 agent。群裡只有你一個人時不用 @；有其他人時由 `/mention_mode` 決定。
+- **關閉話題**會關閉這個 daemon 在裡面的會話；**重新開啟**會恢復最近的會話。只有能操作 bot 的人會觸發。
+- 在話題裡用 `/dismiss` 只結束該話題。在 General 用，仍會關閉所有會話，bot 也會離開。
+
+`/g --topic` 會開在哪裡：如果是在 Forum 群組傳的，就開在那個群組；在其他地方則開在工作區；沒有工作區時，私聊會得到一個私聊話題（需要在 @BotFather 開啟 Threaded Mode）。以上都行不通時，管理者會收到「建立話題群」按鈕，群組建好後自動開出該話題。`tgmux doctor` 會檢查工作區是否已啟用話題，以及 bot 有沒有「管理話題」權限。
 
 ## 用法
 

@@ -23,13 +23,17 @@ A Telegram bot cannot create groups by itself (Bot API 10.5 has no method for cr
 
 Prefer forum topics? Use `/g --topic <name>` (or `--space topic`) for one call, or set `"group": { "backend": "topic" }` to make topics the default again.
 
-## Topic mode: setting up the workspace
+## Topics groups: `/topics`
 
-1. Create a group in Telegram → group settings → enable "Topics"
-2. Add the bot and make it an admin, with at least "Manage Topics" ticked
-3. Send `/workspace` in that group (only `admins` can use it), or write `"group": { "workspaceChatId": -100… }` in `config.json`; `tgmux setup` also asks about it, and `tgmux setup -y --workspace-chat <id>` can be scripted
+One group per project, one session per topic. Send `/topics [name]` (tgmux admins) and tap "Create a topics group" in your private chat with the bot: Telegram creates the group with Topics on and the bot as an admin with "Manage topics" (Bot API `chat_is_forum`), and tgmux makes it the workspace. For a group that already has Topics, make the bot an admin with "Manage topics" and send `/topics` (or `/workspace`) there. `"group": { "workspaceChatId": -100… }` in `config.json` and `tgmux setup -y --workspace-chat <id>` still work. There is one workspace at a time; earlier topics groups keep working on their own.
 
-Where `/g --topic` opens: if sent in a Forum group, it opens in that group; elsewhere it opens in the workspace; with no workspace, a private chat gets a private-chat topic (requires Threaded Mode in @BotFather). If none of these work, it replies with the three steps above. `tgmux doctor` checks whether the workspace has topics enabled and whether the bot has the Manage Topics permission.
+In a topics group:
+
+- **Create a topic in Telegram** and say what you need. It takes the directory and agent of the main chat (General). If you are the only person in the group, no @ is needed; otherwise `/mention_mode` decides.
+- **Close a topic** and this daemon's sessions in it close; **reopen** it and the last session resumes. Only people who may operate the bot trigger this.
+- `/dismiss` in a topic ends only that topic. In General it still closes every session and the bot leaves.
+
+Where `/g --topic` opens: if sent in a Forum group, it opens in that group; elsewhere it opens in the workspace; with no workspace, a private chat gets a private-chat topic (requires Threaded Mode in @BotFather). If none of these work, admins get the "Create a topics group" button and the topic opens once the group exists. `tgmux doctor` checks whether the workspace has topics enabled and whether the bot has the Manage Topics permission.
 
 ## Usage
 

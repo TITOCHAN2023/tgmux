@@ -300,9 +300,9 @@ const GROUP = { messageId: 5, chatType: 'supergroup', isForum: false, chatTitle:
 test('/g: no forum and no workspace gives the actionable setup help; forum creates a named topic with a receipt link', async () => {
   const h = harness();
   const cmds = h.svc.commands();
-  assert.equal(await cmds.g({ chatId: -1001, bot: 'main' }, '需求', 7, GROUP as any), '');
+  assert.equal(await cmds.g({ chatId: -1001, bot: 'main' }, '需求', 8, GROUP as any), ''); // not an admin: cannot set one up
   await h.svc.idle();
-  assert.equal(h.sent.at(-1)!.html.includes('/workspace'), true);
+  assert.equal(h.sent.at(-1)!.html.includes('/topics'), true);
   assert.ok(h.sent.at(-1)!.html.includes(noWorkspaceHelp().split('\n')[0].slice(0, 10)));
 
   await cmds.g({ chatId: -1002, threadId: 9, bot: 'main' }, '卡片競態 bug', 7, { ...FORUM, rawText: '/g 卡片競態 bug' } as any);

@@ -292,14 +292,12 @@ tgmux schedule done <id|self> [--note "結果說明"]      (--until-done 任務�
   'automation.group.cfg.backend': 'groupCreation.backend 必須是 topic、request_chat、mtproto 或 auto',
   'automation.group.cfg.replyMode': 'groupCreation.privateReplyMode 必須是 chat、topic 或 group',
   // ---- src/group/backends.ts
-  'automation.group.noWorkspaceHelp': `這裡不能開話題，也還沒設定 /g 工作區。話題模式用「Forum 超級群組裡的話題」當作一個需求的專屬空間（不想設定的話，改用預設的 /g 自己建群即可）：
+  'automation.group.noWorkspaceHelp': `這裡不能開話題，也還沒有話題群（/workspace 工作區）。
 
-1. 在 Telegram 建一個群組 → 群組設定 → 開啟「話題（Topics）」
-2. 把 bot 加進去並設為管理員，至少勾選「管理話題」
-3. 在那個群組裡傳 /workspace（只有 tgmux 管理者能用），或在主機設定 config.json 的 "group": { "workspaceChatId": -100… } 後重啟
+最簡單的方法：tgmux 管理者私聊我傳 /topics，點一個按鈕就能建好。
+已經有開啟話題的群組：把我設為管理員並勾選「管理話題」，再在群裡傳 /topics。
 
-之後在任何地方傳 /g 都會在那個群組開新話題。也可以直接在 Forum 群組裡傳 /g。
-想要真正獨立的群組：在主機執行 tgmux group login（用你自己的 Telegram 帳號建群，見 README）。`,
+不想用話題的話，用預設的 /g 建立獨立群組即可。`,
   'automation.group.ws.notFound': '找不到 /g 工作區 {ws}：bot 不在那個群組裡，或 workspaceChatId 填錯了。\n\n{help}',
   'automation.group.ws.notForum': '/g 工作區「{title}」沒有開啟話題（Topics）：到群組設定開啟後再試。',
   'automation.group.topic.privateFailed': '無法在私聊開話題（{error}）。到 @BotFather → /mybots → Bot Settings 開啟 Threaded Mode（私聊話題），或設定 /g 工作區：\n\n{help}',
@@ -449,7 +447,7 @@ Telegram bot 不能自己建群組。登入你自己的 Telegram 帳號後，/g 
   'automation.group.receipt.chatThere': '直接在新{where}裡開聊就行，整個{where}是一個獨立的 CLI 會話。',
   'automation.group.receipt.bots': '🤖 機器人：{bots}',
   'automation.group.t.badArgs': '{cmd} 參數錯誤：{error}\n\n{usage}',
-  'automation.group.t.wrongChat': '{cmd} 只能在開啟話題的群組（Forum）或私聊裡用。想開獨立空間用 /g。',
+  'automation.group.t.wrongChat': '{cmd} 只能在開啟話題的群組（Forum）或私聊裡用。還沒有話題群：傳 /topics，點一個按鈕就能建好。想開獨立空間用 /g。',
   'automation.group.t.intro': '🧵 <b>{title}</b>（新會話）',
   'automation.group.t.start': '在這個話題裡說需求就開始。',
   'automation.group.t.opened': '✅ 已開話題「{title}」',
@@ -499,6 +497,16 @@ Telegram bot 不能自己建群組。登入你自己的 Telegram 帳號後，/g 
   'automation.group.g.profileTopic': '--role-profile 只用在真群組：角色是整個聊天室共用的，套在話題會影響整個工作區',
   'automation.group.g.profileUnavailable': '這個 daemon 沒有角色功能，--role-profile 略過',
   'automation.group.g.profileNoEntry': '角色配置集「{name}」沒有 {bot} 的條目，它沿用預設角色',
+  // ---- /topics
+  'automation.group.topics.button': '➕ 建立話題群',
+  'automation.group.topics.prompt': '🗂 <b>建立話題群</b>\n一個群放整個專案，裡面每個話題都是獨立會話，不必每件事都開一個群。\n\n點下方「➕ 建立話題群」，在 Telegram 選「建立新群組」並取個名字。話題功能和我需要的權限會一起設定好。',
+  'automation.group.topics.promptResume': '🗂 <b>還沒有可以開話題的群</b>\n點下方「➕ 建立話題群」，在 Telegram 選「建立新群組」並取個名字。建好後，我會接著開你剛才要的話題。',
+  'automation.group.topics.done': '✅ 話題群「{title}」已就緒。進去新增話題，就可以直接說需求。',
+  'automation.group.topics.welcome': '🗂 <b>話題群已就緒</b>\n\n<b>開始</b>：在 Telegram 新增一個話題，進去直接說需求；或在這裡傳 <code>/t 標題</code>。\n<b>並行</b>：每個話題是獨立會話，互不影響。\n<b>收工</b>：關閉話題就會關閉會話，重新開啟話題會接著原來的進度。\n<b>目錄和 agent</b>：在這裡用 /cd、/agent 設定，之後的新話題會沿用。',
+  'automation.group.topics.notForum': '群組「{title}」還沒開啟話題。到群組設定開啟「話題（Topics）」，再到群裡傳 /topics 就完成了。',
+  'automation.group.topics.noRights': '我在「{title}」還沒有「管理話題」權限。到群組設定的管理員裡為我勾選，再到群裡傳 /topics 就完成了。',
+  'automation.group.topicClosedBy': '話題已關閉',
+  'automation.group.topicReopenedBy': '話題重新開啟',
   'automation.group.rc.button': '➕ 建立或選擇群組',
   'automation.group.rc.cancel': '✖️ 取消建群',
   'automation.group.rc.placeholder': '點下方按鈕建立新群組',
@@ -827,14 +835,12 @@ tgmux schedule done <id|self> [--note "result"]        (mark an --until-done tas
   'automation.group.cfg.backend': 'groupCreation.backend must be topic, request_chat, mtproto or auto',
   'automation.group.cfg.replyMode': 'groupCreation.privateReplyMode must be chat, topic or group',
   // ---- src/group/backends.ts
-  'automation.group.noWorkspaceHelp': `Topics can't be opened here, and no /g workspace is set up yet. Topic mode uses "a topic in a forum supergroup" as the dedicated space for one request (to skip this setup, use the default /g, which has you create the group yourself):
+  'automation.group.noWorkspaceHelp': `Topics can't be opened here, and there is no topics group (/workspace) yet.
 
-1. Create a group in Telegram → group settings → turn on "Topics"
-2. Add the bot and make it an admin with at least "Manage topics"
-3. Send /workspace in that group (tgmux admins only), or set "group": { "workspaceChatId": -100… } in config.json on the host and restart
+Easiest: a tgmux admin sends me /topics in a private chat; one button creates it.
+Already have a group with Topics: make me an admin with "Manage topics", then send /topics in that group.
 
-After that, /g sent from anywhere opens a new topic in that group. You can also send /g directly in a forum group.
-For a truly separate group: run tgmux group login on the host (creates groups with your own Telegram account; see the README).`,
+If you do not want topics, the default /g creates a separate group.`,
   'automation.group.ws.notFound': '/g workspace {ws} not found: the bot is not in that group, or workspaceChatId is wrong.\n\n{help}',
   'automation.group.ws.notForum': '/g workspace "{title}" does not have Topics turned on: enable them in the group settings and try again.',
   'automation.group.topic.privateFailed': 'Could not open a topic in this private chat ({error}). Turn on Threaded Mode (private chat topics) in @BotFather → /mybots → Bot Settings, or set up a /g workspace:\n\n{help}',
@@ -984,7 +990,7 @@ Only topic mode (/g --topic, or group.backend: "topic") needs a group with Topic
   'automation.group.receipt.chatThere': 'Just start chatting in the new {where}; the whole {where} is one independent CLI session.',
   'automation.group.receipt.bots': '🤖 Bots: {bots}',
   'automation.group.t.badArgs': '{cmd} argument error: {error}\n\n{usage}',
-  'automation.group.t.wrongChat': '{cmd} only works in groups with Topics (forums) or private chats. Use /g for a separate space.',
+  'automation.group.t.wrongChat': '{cmd} only works in groups with Topics (forums) or private chats. No topics group yet: send /topics, one button creates it. Use /g for a separate space.',
   'automation.group.t.intro': '🧵 <b>{title}</b> (new session)',
   'automation.group.t.start': 'Describe what you need in this topic to get started.',
   'automation.group.t.opened': '✅ Opened topic "{title}"',
@@ -1034,6 +1040,16 @@ Only topic mode (/g --topic, or group.backend: "topic") needs a group with Topic
   'automation.group.g.profileTopic': '--role-profile only applies to real groups: roles are per chat, so in a topic it would change the whole workspace',
   'automation.group.g.profileUnavailable': 'This daemon has no roles; --role-profile skipped',
   'automation.group.g.profileNoEntry': 'Role profile "{name}" has no entry for {bot}; it keeps its default role',
+  // ---- /topics
+  'automation.group.topics.button': '➕ Create a topics group',
+  'automation.group.topics.prompt': '🗂 <b>Create a topics group</b>\nOne group for the whole project; every topic in it is its own session, so you do not need a group per task.\n\nTap "➕ Create a topics group" below, choose "Create a new group" in Telegram and give it a name. Topics and the rights I need are set up along with it.',
+  'automation.group.topics.promptResume': '🗂 <b>There is no group to open topics in yet</b>\nTap "➕ Create a topics group" below, choose "Create a new group" in Telegram and give it a name. I then open the topic you just asked for.',
+  'automation.group.topics.done': '✅ Topics group "{title}" is ready. Add a topic there and say what you need.',
+  'automation.group.topics.welcome': '🗂 <b>This topics group is ready</b>\n\n<b>Start</b>: add a topic in Telegram and say what you need in it, or send <code>/t title</code> here.\n<b>In parallel</b>: every topic is its own session; they do not affect each other.\n<b>Finish</b>: closing a topic closes its session; reopening the topic picks up where it left off.\n<b>Directory and agent</b>: set them here with /cd and /agent; new topics use them.',
+  'automation.group.topics.notForum': 'Group "{title}" does not have Topics on yet. Turn on "Topics" in the group settings, then send /topics in the group to finish.',
+  'automation.group.topics.noRights': 'I do not have the "Manage topics" right in "{title}" yet. Tick it for me under the group\'s administrators, then send /topics in the group to finish.',
+  'automation.group.topicClosedBy': 'topic closed',
+  'automation.group.topicReopenedBy': 'topic reopened',
   'automation.group.rc.button': '➕ Create or pick a group',
   'automation.group.rc.cancel': '✖️ Cancel',
   'automation.group.rc.placeholder': 'Tap the button below to create a group',

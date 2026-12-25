@@ -83,7 +83,8 @@ export interface GroupRec {
   prefix?: string;
   /** MTProto backend: the channel (for `/dismiss delete`). The access hash is not a secret on its own. */
   channel?: { id: string; accessHash: string };
-  via: 'g' | 't' | 'tw' | 'dm-topic' | 'dm-group';
+  /** manual: a topic someone created by hand in Telegram, adopted by the bot. */
+  via: 'g' | 't' | 'tw' | 'dm-topic' | 'dm-group' | 'manual';
   /** Text the AI title is generated from (first 500 chars). */
   titleSource?: string;
   title: string;
@@ -138,6 +139,8 @@ export interface PendingShare {
   /** Private chat that shows the keyboard. */
   dmChatId: number;
   createdAt: number;
+  /** /topics: the picked forum group becomes the workspace; `resume`: then run `req` (a /g --topic that had nowhere to go). */
+  forum?: { name?: string; resume?: boolean };
   /** The /g request, replayed when the chat arrives (JSON-safe). */
   req: {
     origin: import('../store.js').Target;

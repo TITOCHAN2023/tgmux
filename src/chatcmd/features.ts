@@ -48,6 +48,7 @@ export interface ChatBotApi {
   leaveChat(chatId: number): Promise<unknown>;
   getChatMember(chatId: number, userId: number): Promise<{ status: string }>;
   createForumTopic(chatId: number, name: string): Promise<{ message_thread_id: number }>;
+  closeForumTopic?(chatId: number, threadId: number): Promise<unknown>;
   sendMessage(chatId: number, text: string, other?: Record<string, unknown>): Promise<{ message_id: number }>;
 }
 
@@ -1060,6 +1061,8 @@ export class ChatFeatures {
   // ---------------------------------------------------------------- dismiss, membership, topics
 
   private async dismiss(t: Target & { bot: string }, c: ChatCmdCtx): Promise<string> {
+    // Inside a topic only that topic ends; the group and its other topics stay.
+    if (t.threadId) return this.dismissTopic(t, t.threadId, c);
     if (t.chatId > 0) return tr('chat.f.dismiss.private');
     const a = this.apis.get(t.bot);
     let n = 0;
@@ -1069,6 +1072,20 @@ export class ChatFeatures {
     audit('chat.dismiss', { bot: t.bot, chatId: t.chatId, by: c.userId, closed: n });
     await this.d.tx.send(t, tr('chat.f.dismiss.done', { n })).catch(() => {});
     if (a) await a.api.leaveChat(t.chatId).catch((e) => warn('leaveChat', e?.message));
+    return '';
+  }
+
+  private async dismissTopic(t: Target & { bot: string }, threadId: number, c: ChatCmdCtx): Promise<string> {
+    let n = 0;
+    for (const bot of new Set([t.bot, ...this.apis.keys()])) {
+      for (const rec of this.d.store.listForChat(t.chatId, bot)) {
+        if (rec.status === 'active' && rec.target.threadId === threadId && (await this.d.manager.closeById(rec.id, '/dismiss').catch(() => false))) n++;
+      }
+    }
+    audit('chat.dismiss', { bot: t.bot, chatId: t.chatId, threadId, by: c.userId, closed: n });
+    // Said before closing: a closed topic may refuse the message.
+    await this.d.tx.send(t, tr('automation.group.dismiss.topicDone', { n })).catch(() => {});
+    await this.apis.get(t.bot)?.api.closeForumTopic?.(t.chatId, threadId).catch((e) => warn('closeForumTopic', e?.message));
     return '';
   }
 

@@ -18,6 +18,9 @@ export interface GroupBotApi {
   getForumTopicIconStickers?(): Promise<{ emoji?: string; custom_emoji_id?: string }[]>;
   closeForumTopic?(chatId: number, threadId: number): Promise<unknown>;
   leaveChat?(chatId: number): Promise<unknown>;
+  getChatMemberCount?(chatId: number): Promise<number>;
+  /** has_topics_enabled: private chats with this bot can have topics (Threaded Mode). */
+  getMe?(): Promise<{ has_topics_enabled?: boolean }>;
 }
 
 /** A running bot as /g sees it. */

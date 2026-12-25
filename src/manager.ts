@@ -34,6 +34,7 @@ import { ASK_WAIT_MS, PERM_WAIT_MS } from './ask-hook.js';
 import { installOpencodeAskPlugin, opencodeConfigContent } from './runners/opencode-ask.js';
 import { estimateCost, loadPricing, priceFor, type PricingTable } from './usage/pricing.js';
 import { BudgetTracker, fmtBudget } from './usage/budget.js';
+import { readUsageScreen, usageCommandOf } from './usage/screen.js';
 import { botOf, botOfKey, keyOf, targetOfKey, type SessionRec, type Store, type Target, type TurnState } from './store.js';
 import type { Button, Transport } from './transport.js';
 import type { HistoryEvent, HistoryQuery } from './history/types.js';
@@ -54,6 +55,8 @@ interface Live {
   interrupting: boolean;
   stopping: boolean;
   lastActive: number;
+  /** Background subtasks the agent still has running (a silent update waits for them). */
+  background?: number;
   /** Bumped per runner launch; events from an older runner are ignored (/restart). */
   gen: number;
   /** Telegram user who sent the message that started the current turn. */
@@ -83,6 +86,10 @@ interface Live {
   draining?: boolean;
   /** Resolved when the current turn ends (commands that must not type into a CLI still winding down). */
   settleWaiters?: (() => void)[];
+  /** The CLI's usage screen is open (/usage): new input waits until it is closed. */
+  usageScreen?: Promise<unknown>;
+  /** A /usage picture is waiting for the running turn to end. */
+  usageQueued?: boolean;
   // ---- chatcore
   /** Messages that joined the running turn (👀): marked ✅ when the turn that absorbed them ends. */
   joined?: { target: Target; id: number }[];
@@ -1047,7 +1054,7 @@ export class Manager {
         if (from && !isAdmin(this.cfg, from.id, botOf(target))) return t('core.manager.cot.adminOnly');
         return this.cotCommand(target, arg);
       case 'usage':
-        return this.usageReport(target);
+        return this.usageCommand(target);
       case 'lang':
       case 'language':
         return this.langCommand(target, arg);
@@ -1563,6 +1570,68 @@ export class Manager {
     return summarize(rows, q.by, { since: q.since, until: q.until, invalid });
   }
 
+  /** /usage: tgmux's own numbers at once, then a picture of the CLI's usage screen (after the running turn). */
+  private usageCommand(target: Target): string {
+    const text = this.usageReport(target);
+    const rec = this.store.activeFor(keyOf(target));
+    const cmd = rec && isTmuxAgent(this.spec(rec)) ? usageCommandOf(this.spec(rec)) : undefined;
+    if (!rec || !cmd) return text;
+    const live = this.liveOf(rec);
+    if (!live.busy && !live.runner?.alive()) return `${text}\n${t('core.manager.usage.screenNotRunning')}`;
+    if (live.usageQueued) return `${text}\n${t('core.manager.usage.screenLater')}`;
+    const later = live.busy;
+    live.usageQueued = true;
+    void this.usagePicture(live, cmd, target)
+      .catch(async (e) => {
+        warn('usage screen', rec.id.slice(0, 8), e?.message || e);
+        await this.tx.send(target, t('core.manager.usage.screenFailed', { cmd: escapeHtml(cmd) })).catch(() => {});
+      })
+      .finally(() => (live.usageQueued = false));
+    return later ? `${text}\n${t('core.manager.usage.screenLater')}` : text;
+  }
+
+  private async usagePicture(live: Live, cmd: string, target: Target): Promise<void> {
+    // A turn may start right after the one we waited for; wait again rather than type into it.
+    // A CLI that is still starting (or shows a startup dialog) is not typed into either.
+    const deadline = () => Date.now() + 60_000;
+    let until = deadline();
+    while (live.busy || live.starting || live.runner?.atPrompt?.() === false) {
+      if (!live.busy) {
+        if (live.starting) await live.starting.catch(() => {});
+        else if (!live.runner?.alive()) break;
+        else if (Date.now() > until) throw new Error('the CLI is not at its prompt');
+      } else {
+        await new Promise<void>((res) => (live.settleWaiters ??= []).push(res));
+        until = deadline();
+      }
+      await new Promise((r) => setTimeout(r, 1000)); // the prompt box comes back; queued messages go first
+    }
+    if (live.stopping || live.rec.status !== 'active' || !live.runner?.alive()) return;
+    const name = tmuxName(live.rec);
+    const pane = `=${name}:`;
+    const job = readUsageScreen(
+      {
+        capture: () => capturePane(name),
+        type: (s) => tmux(['send-keys', '-t', pane, '-l', s]),
+        key: (k) => tmux(['send-keys', '-t', pane, k]),
+      },
+      cmd,
+    );
+    const open = job.then(
+      () => {},
+      () => {},
+    );
+    live.usageScreen = open;
+    let shot;
+    try {
+      shot = await job;
+    } finally {
+      if (live.usageScreen === open) live.usageScreen = undefined;
+    }
+    if (!shot) throw new Error('no usage screen');
+    await this.display.sendShot(shot, target, t('core.manager.usage.screenCaption', { agent: escapeHtml(live.rec.agent), cmd: escapeHtml(cmd) }));
+  }
+
   private usageReport(target: Target): string {
     const rec = this.store.activeFor(keyOf(target));
     const out: string[] = [t('core.manager.usage.title')];
@@ -1801,6 +1870,8 @@ export class Manager {
         running: !!this.live.get(r.id)?.runner?.alive(),
         busy: !!this.live.get(r.id)?.busy,
         ...(this.live.get(r.id)?.busy && r.turn ? { busySince: r.turn.startedAt } : {}),
+        lastActive: this.lastActivity(r.id),
+        ...(this.live.get(r.id)?.runner?.alive() && this.live.get(r.id)!.background ? { background: this.live.get(r.id)!.background } : {}),
         attach: isTmuxAgent(this.cfg.agents[r.agent]) ? tmuxAttach(r) : undefined,
       }));
     }
@@ -2366,11 +2437,13 @@ export class Manager {
   }
 
   private ensureRunner(live: Live): Promise<Runner> {
+    if (live.usageScreen) return live.usageScreen.then(() => this.ensureRunner(live));
     if (live.runner?.alive()) return Promise.resolve(live.runner);
     if (live.starting) return live.starting;
     live.starting = (async () => {
       const rec = live.rec;
       const gen = ++live.gen;
+      live.background = undefined;
       // Questions asked by an earlier process of this session can no longer be answered.
       this.expireQuestions(rec.id);
       // Events from a runner replaced by /restart must not touch the new one.
@@ -2438,6 +2511,7 @@ export class Manager {
       notice: (m) => void this.tx.send(live.rec.target, escapeHtml(m)).catch(() => {}),
       // ---- runners: background subtasks still running after the main turn (status card header)
       background: (n) => {
+        live.background = n;
         live.reply?.setBackground(n);
         if (live.lastReply !== live.reply) live.lastReply?.setBackground(n);
       },

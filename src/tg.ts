@@ -285,6 +285,10 @@ export interface TelegramHooks {
   addressed?: (target: Target, rawText: string) => boolean;
   /** Called before a non-command message reaches the Manager; true = consumed (private reply modes). Must not block. */
   route?: (m: RouteMessage) => boolean;
+  /** An operator created a forum topic by hand (before `chat.topicCreated`). */
+  topicCreated?: (target: Target, name: string, userId: number) => Promise<void>;
+  /** An operator closed / reopened a forum topic. Must not block. */
+  topicState?: (target: Target, state: 'closed' | 'reopened') => void;
   /** Called after login with the bot's identity and a membership probe. */
   onReady?: (info: {
     id: number;
@@ -532,7 +536,14 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     if (ch) {
       ch.observe(msg.from);
       if (ch.blocked(target, msg.from.id, isOperator)) return;
-      if (msg.forum_topic_created && target.threadId) {
+    }
+    if (target.threadId && (msg.forum_topic_closed || msg.forum_topic_reopened)) {
+      if (isOperator) hooks.topicState?.(target, msg.forum_topic_closed ? 'closed' : 'reopened');
+      return;
+    }
+    if (msg.forum_topic_created && target.threadId) {
+      if (isOperator) await hooks.topicCreated?.(target, msg.forum_topic_created.name, msg.from.id).catch((e) => warn('topic adopt', e?.message));
+      if (ch) {
         await ch.topicCreated(target, msg.forum_topic_created.name, msg.from.id, isOperator).catch((e) => warn('topic created', e?.message));
         return;
       }
@@ -900,6 +911,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
           { command: 'g', description: t('chat.tg.menu.g') },
           { command: 't', description: t('chat.tg.menu.t') },
           { command: 'tw', description: t('chat.tg.menu.tw') },
+          { command: 'topics', description: t('chat.tg.menu.topics') },
           { command: 'reply_mode', description: t('chat.tg.menu.replyMode') },
         ]
       : []),
