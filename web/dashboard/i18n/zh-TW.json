@@ -114,6 +114,8 @@
  "palette.typeToSearch": "輸入關鍵字",
  "palette.help": "↑↓ 選擇 · Enter 開啟 · ⌘/Ctrl+Enter 開啟聊天 · Tab 切換分類 · Esc 關閉",
  "term.pageTitle": "tgmux 終端",
+ "term.theme.dark": "深色",
+ "term.theme.light": "淺色",
  "term.title": "終端",
  "term.connecting": "連線中…",
  "term.screenLabel": "終端畫面",

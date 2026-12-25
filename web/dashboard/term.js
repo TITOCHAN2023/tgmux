@@ -22,12 +22,24 @@ applyI18n();
   }
   const grant = sessionStorage.getItem(store) || '';
 
-  // ------------------------------------------------------------ colours (light theme)
-  const BASE16 = ['#24292f', '#cf222e', '#116329', '#9a6700', '#0550ae', '#8250df', '#1b7c83', '#6e7781',
-    '#57606a', '#a40e26', '#1a7f37', '#7d4e00', '#0969da', '#a475f9', '#3192aa', '#8c959f'];
+  // ------------------------------------------------------------ colours: dark, or light when chosen (kept in this browser)
+  const THEMES = {
+    dark: {
+      fg: '#e6edf3', bg: '#0d1117',
+      base16: ['#484f58', '#ff7b72', '#3fb950', '#d29922', '#58a6ff', '#bc8cff', '#39c5cf', '#b1bac4',
+        '#6e7681', '#ffa198', '#56d364', '#e3b341', '#79c0ff', '#d2a8ff', '#56d4dd', '#ffffff'],
+    },
+    light: {
+      fg: '#1f2328', bg: '#ffffff',
+      base16: ['#24292f', '#cf222e', '#116329', '#9a6700', '#0550ae', '#8250df', '#1b7c83', '#6e7781',
+        '#57606a', '#a40e26', '#1a7f37', '#7d4e00', '#0969da', '#a475f9', '#3192aa', '#8c959f'],
+    },
+  };
+  const THEME_KEY = 'tgmux-term-theme';
+  let theme = THEMES.dark;
   function color(c) {
     if (typeof c === 'string') return c;
-    if (c < 16) return BASE16[c];
+    if (c < 16) return theme.base16[c];
     if (c < 232) {
       const v = [0, 95, 135, 175, 215, 255];
       const i = c - 16;
@@ -36,8 +48,6 @@ applyI18n();
     const g = 8 + (c - 232) * 10;
     return `rgb(${g},${g},${g})`;
   }
-  const DEFAULT_FG = '#1f2328';
-  const DEFAULT_BG = '#ffffff';
 
   function wide(cp) {
     return (cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) ||
@@ -50,7 +60,7 @@ applyI18n();
     s.textContent = text;
     let fg = run.fg !== undefined ? color(run.fg) : '';
     let bg = run.bg !== undefined ? color(run.bg) : '';
-    if (run.inv) [fg, bg] = [bg || DEFAULT_BG, fg || DEFAULT_FG];
+    if (run.inv) [fg, bg] = [bg || theme.bg, fg || theme.fg];
     if (fg) s.style.color = fg;
     if (bg) s.style.backgroundColor = bg;
     const cls = ['b', 'd', 'i', 'u', 's'].filter((k) => run[k]);
@@ -111,6 +121,22 @@ applyI18n();
     screen.replaceChildren(frag);
     if (follow) screen.scrollTop = screen.scrollHeight;
   }
+
+  function setTheme(name) {
+    theme = THEMES[name];
+    document.documentElement.classList.toggle('term-dark', name === 'dark');
+    $('theme').textContent = t(name === 'dark' ? 'term.theme.light' : 'term.theme.dark');
+    // Colours are set per run: draw what is on screen again.
+    if (lines) render({ lines, cursor });
+  }
+  const savedTheme = () => (localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark');
+  setTheme(savedTheme());
+  $('theme').addEventListener('click', () => {
+    localStorage.setItem(THEME_KEY, theme === THEMES.dark ? 'light' : 'dark');
+    setTheme(savedTheme());
+  });
+  // Other open terminals (monitor room, other tabs) follow.
+  window.addEventListener('storage', (e) => e.key === THEME_KEY && setTheme(savedTheme()));
 
   function patch(d) {
     if (!lines) return false;
