@@ -62,3 +62,24 @@ test('usage screen: a lost Enter takes the typed command back out', async () => 
   assert.equal(shot, undefined);
   assert.deepEqual(keys, ['Enter', 'C-u']);
 });
+
+test('usage screen: closed too when it is taller than the pane and its "esc to close" line is cut off', async () => {
+  const typed = '❯ hello\n● hi\n────\n❯ /usage\n────\n  bypass permissions on';
+  const panel = ['  Settings  Status   Config   Usage', '  Current week  42% used', ...Array.from({ length: 30 }, (_, n) => `  row ${n}`)].join('\n');
+  const run = async (after: string) => {
+    const keys: string[] = [];
+    const capture = async () => ({ ansi: keys.includes('Escape') ? after : keys.includes('Enter') ? panel : typed, cols: 80, rows: 32 });
+    const shot = await readUsageScreen({ capture, type: async () => {}, key: async (k) => void keys.push(k), sleep: async () => {} }, '/usage');
+    assert.match(shot!.ansi, /42% used/);
+    return keys;
+  };
+  assert.deepEqual(await run(typed.replace('/usage', '')), ['Enter', 'Escape']);
+  assert.deepEqual(await run(panel), ['Enter', 'Escape'], 'Escape changed nothing: no second one');
+});
+
+test('usage screen: output printed above the prompt (Codex /status) gets no Escape', async () => {
+  const keys: string[] = [];
+  const capture = async () => ({ ansi: keys.includes('Enter') ? '5h limit: 80% left\n────\n› Ask Codex\n────\n  ? for shortcuts' : '────\n› /status\n────', cols: 80, rows: 24 });
+  await readUsageScreen({ capture, type: async () => {}, key: async (k) => void keys.push(k), sleep: async () => {} }, '/status');
+  assert.deepEqual(keys, ['Enter']);
+});
