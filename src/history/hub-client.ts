@@ -3,6 +3,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { warn } from '../log.js';
 import { appendPrivate, readNoFollow, writePrivateFileAtomic } from '../secure-fs.js';
+import type { InboxItem } from '../hub/inbox.js';
 import type { RosterBot } from '../hub/roster.js';
 import type { HistoryEvent, HistoryQuery } from './types.js';
 
@@ -37,6 +38,8 @@ export interface HubClientOpts {
   /** Spool file for events not yet accepted by the hub. */
   spool: string;
   timeoutMs?: number;
+  /** History reads: someone waits for the answer, and there is a local copy to fall back to. */
+  readTimeoutMs?: number;
   /** Retry backoff bounds. */
   minRetryMs?: number;
   maxRetryMs?: number;
@@ -76,14 +79,14 @@ export class HubClient {
     fs.mkdirSync(path.dirname(o.spool), { recursive: true, mode: 0o700 });
   }
 
-  private async req(method: string, p: string, body?: unknown): Promise<any> {
+  private async req(method: string, p: string, body?: unknown, timeoutMs = this.o.timeoutMs ?? 10_000): Promise<any> {
     let res: Response;
     try {
       res = await this.fetch(this.base + p, {
         method,
         headers: { authorization: `Bearer ${typeof this.o.token === 'function' ? this.o.token() : this.o.token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(this.o.timeoutMs ?? 10_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (e: any) {
       throw new HubError(`hub unreachable: ${e?.cause?.code || e?.message || e}`);
@@ -211,10 +214,10 @@ export class HubClient {
 
   async query(q: HistoryQuery): Promise<HistoryEvent[]> {
     const p = new URLSearchParams();
-    for (const [k, v] of Object.entries({ bot: q.bot, chat: q.chatId, thread: q.threadId, session: q.sessionId, since: q.since, until: q.until, q: q.query, reply_to: q.replyTo, limit: q.limit })) {
+    for (const [k, v] of Object.entries({ bot: q.bot, chat: q.chatId, thread: q.threadId, session: q.sessionId, since: q.since, until: q.until, q: q.query, reply_to: q.replyTo, msg: q.messageId, limit: q.limit })) {
       if (v !== undefined && v !== '') p.set(k, String(v));
     }
-    const data = await this.req('GET', `/v1/history?${p}`);
+    const data = await this.req('GET', `/v1/history?${p}`, undefined, this.o.readTimeoutMs ?? 3000);
     return data.events ?? [];
   }
 
@@ -241,12 +244,24 @@ export class HubClient {
 
   // ---- primary / standby (hub.primary): a lease per bot
   async lease(name: string, holder: string, ttlSeconds: number): Promise<{ held: boolean; lease: { holder: string; expiresAt: number; epoch: number }; now: number }> {
-    return this.req('POST', '/v1/lease', { name, holder, ttlSeconds });
+    // Answer or fail well inside one renewal interval (ttl / 3).
+    return this.req('POST', '/v1/lease', { name, holder, ttlSeconds }, Math.min(this.o.timeoutMs ?? 10_000, Math.max(1000, (ttlSeconds * 1000) / 4)));
   }
 
   async releaseLease(name: string, holder: string): Promise<boolean> {
     const r = await this.req('POST', '/v1/lease/release', { name, holder });
     return !!r.released;
+  }
+
+  // ---- hand-offs between machines (src/hub/inbox.ts)
+  async sendHandoff(h: { from: string; fromLabel: string; to: string; chatId: number; threadId?: number; text: string }): Promise<void> {
+    await this.req('POST', '/v1/handoff', h);
+  }
+
+  /** Wait up to `waitMs` for hand-offs to these bots; `ack` confirms the ones handled before. */
+  async inbox(bots: string[], ack: string[], waitMs: number): Promise<InboxItem[]> {
+    const r = await this.req('POST', '/v1/inbox', { bots, ack, waitMs }, waitMs + 10_000);
+    return Array.isArray(r.items) ? r.items : [];
   }
 
   /** GET /v1/status (admin tokens: every node; others: their own). */

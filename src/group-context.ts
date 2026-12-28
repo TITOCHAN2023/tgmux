@@ -1,4 +1,4 @@
-import type { HistoryEvent, HistoryQuery } from './history/types.js';
+import { messageIdentity, type HistoryEvent, type HistoryQuery } from './history/types.js';
 import { wallOf } from './schedule/cron.js';
 import { botOf, keyOf, type Target } from './store.js';
 import { t } from './i18n/index.js';
@@ -43,6 +43,8 @@ export interface GroupContextDeps {
   cfg?: GroupContextConfig;
   query: (q: HistoryQuery & { bot: string }) => Promise<HistoryEvent[]>;
   bots: () => GroupContextBot[];
+  /** Bots of other machines whose records the hub lets us read. */
+  others?: () => Promise<GroupContextBot[]>;
   tz: string;
   now?: () => number;
   /** Chat-level override (`/context-sharing on|off`); undefined = config default. */
@@ -51,6 +53,8 @@ export interface GroupContextDeps {
 
 const MAX_ONE = 600;
 const LOOKBACK_MS = 7 * 86400e3;
+/** Records may arrive this much after the message was sent. */
+const OVERLAP_MS = 15_000;
 
 export function groupContextSettings(cfg?: GroupContextConfig): Required<GroupContextConfig> {
   const clamp = (v: unknown, def: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(Math.max(Math.floor(v as number), lo), hi) : def);
@@ -58,7 +62,9 @@ export function groupContextSettings(cfg?: GroupContextConfig): Required<GroupCo
 }
 
 export class GroupContext {
+  /** Per chat/topic: when the bot last took a turn, and which recent messages it was already shown. */
   private last = new Map<string, number>();
+  private shown = new Map<string, Set<string>>();
   private now: () => number;
   readonly settings: Required<GroupContextConfig>;
 
@@ -78,9 +84,11 @@ export class GroupContext {
     if (!(this.d.enabledFor?.(tgt) ?? this.settings.enabled)) return undefined;
     if (tgt.chatId >= 0) return undefined; // private chats have nothing to miss
     const self = botOf(tgt);
-    const bots = this.d.bots();
-    const me = bots.find((b) => b.name === self);
+    const own = this.d.bots();
+    const me = own.find((b) => b.name === self);
     if (!me) return undefined;
+    const far = (await this.d.others?.().catch(() => [])) ?? [];
+    const bots = [...own, ...far.filter((b) => !own.some((o) => o.historyId === b.historyId))];
     const thread = tgt.threadId ?? 0;
     const floor = this.now() - LOOKBACK_MS;
     const lists = await Promise.all(bots.map((b) => this.d.query({ bot: b.historyId, chatId: tgt.chatId, threadId: thread, since: floor, limit: 300 }).catch(() => [] as HistoryEvent[])));
@@ -92,28 +100,40 @@ export class GroupContext {
       since = lastOut?.ts ?? floor;
     }
     const peers = new Map(bots.map((b) => [b.historyId, b]));
+    // Telegram times are whole seconds and records arrive a little later (from another machine: later
+    // still), so look a bit further back and skip what was shown before.
+    const from = since === floor ? floor : since - (this.last.has(keyOf(tgt)) ? OVERLAP_MS : 0);
+    const shown = this.shown.get(keyOf(tgt)) ?? new Set<string>();
+    if (m.messageId !== undefined) shown.add(tgt.chatId <= -1_000_000_000_000 ? `${tgt.chatId}:${m.messageId}` : `${me.historyId}:${tgt.chatId}:${m.messageId}`);
+    // The message being answered, also as the other bots recorded it.
+    for (const e of mine) if (m.messageId !== undefined && e.messageId === m.messageId && e.direction === 'in') shown.add(messageIdentity(e));
     const seenMsg = new Set<string>();
     const picked: { e: HistoryEvent; label: string }[] = [];
     lists.forEach((events, i) => {
       const owner = bots[i];
       for (const e of events) {
-        if (e.ts <= since! || (m.messageId !== undefined && e.messageId === m.messageId && e.direction === 'in')) continue;
-        if (e.direction === 'out' && owner.name === self) continue; // never its own messages
+        if (e.ts <= from || (m.messageId !== undefined && e.messageId === m.messageId && e.direction === 'in')) continue;
+        if (e.direction === 'out' && owner === me) continue; // never its own messages
         const text = e.text.trim();
         if (!text && !e.attachments?.length) continue;
         if (e.direction === 'in' && /^\/\w/.test(text)) continue; // commands are noise
         if (e.direction === 'in') {
           // The same message recorded by several bots.
-          const k = e.messageId !== undefined ? `m${e.messageId}` : `k${e.key}`;
-          if (seenMsg.has(k)) continue;
+          const k = messageIdentity(e);
+          if (seenMsg.has(k) || shown.has(k) || shown.has(e.key)) continue;
           seenMsg.add(k);
           picked.push({ e, label: personLabel(e) });
         } else {
+          if (shown.has(e.key)) continue;
+          seenMsg.add(e.key);
           const p = peers.get(e.bot) ?? owner;
           picked.push({ e, label: t('core.groupContext.botLabel', { name: p.username ? '@' + p.username : p.name }) });
         }
       }
     });
+    for (const k of seenMsg) shown.add(k);
+    while (shown.size > 1000) shown.delete(shown.values().next().value!);
+    this.shown.set(keyOf(tgt), shown);
     if (!picked.length) return undefined;
     picked.sort((a, b) => a.e.ts - b.e.ts || (a.e.messageId ?? 0) - (b.e.messageId ?? 0));
     return this.render(picked);

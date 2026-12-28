@@ -35,6 +35,7 @@ export async function historyCmd(args: string[]): Promise<number> {
     until: a.until,
     query: a.query,
     replyTo: a.replyTo,
+    messageId: a.messageId,
   });
   console.log(a.json ? JSON.stringify(events, null, 2) : formatEvents(events));
   return 0;

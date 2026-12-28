@@ -286,7 +286,9 @@ export class ChatIndex {
     const terms = parseTerms(q.query);
     const cand = terms.length ? this.candidates(terms) : undefined;
     const picked: Doc[] = [];
-    for (const i of this.latest.values()) {
+    const idEnd = q.messageId !== undefined ? `${q.messageId}` : undefined;
+    for (const [key, i] of this.latest) {
+      if (idEnd && !key.endsWith(idEnd)) continue; // keys end with the message id; matches() checks it exactly
       const d = this.docs[i];
       if (cand && !cand.has(i)) continue;
       if (q.threadId !== undefined && d.th !== q.threadId) continue;
