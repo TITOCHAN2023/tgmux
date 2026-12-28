@@ -9,6 +9,7 @@ import { clampLimit, validateEvent, type HistoryEvent, type HistoryQuery } from 
 import type tls from 'node:tls';
 import { LeaseStore } from './leases.js';
 import { certInfo, normSerial, Pki } from './pki.js';
+import { Inbox } from './inbox.js';
 import { RateLimiter } from './ratelimit.js';
 import { cleanRosterBot, Roster } from './roster.js';
 import { FileState, MemoryState, StateLockTimeout, type HubState } from './state.js';
@@ -100,12 +101,15 @@ function intParam(u: URLSearchParams, k: string): number | undefined {
  *
  *   GET  /healthz                         no auth
  *   POST /v1/events   {events:[...]}      write scope; idempotent by key+rev
- *   GET  /v1/history  ?chat=&bot=&thread=&session=&since=&until=&q=&reply_to=&limit=
+ *   GET  /v1/history  ?chat=&bot=&thread=&session=&since=&until=&q=&reply_to=&msg=&limit=
+ *                                          (without bot: every bot the token may read)
  *   GET  /v1/search   ?q=&bot=&chat=&reply_to=&limit=   (full-text, across chats the token may read)
  *   POST /v1/bots     {machine, bots:[{id,name,username,agent,capabilities,description}]}   write scope
  *   GET  /v1/bots                          bot roster of every daemon (read scope)
  *   POST /v1/lease    {name, holder, ttlSeconds}   primary/standby lease for a bot (write scope)
  *   POST /v1/lease/release {name, holder}
+ *   POST /v1/handoff  {from, fromLabel, to, chatId, threadId?, text}   leave a hand-off for a bot elsewhere (write scope)
+ *   POST /v1/inbox    {bots:[id], ack:[id], waitMs}   pick up hand-offs; waits up to 25 s (write scope)
  *   GET  /v1/status                        nodes, last seen, rate-limit use, certificates, leases
  *                                          (admin tokens see every node; others only their own)
  *
@@ -136,6 +140,7 @@ export function createHubServer(o: HubOpts): HubHandle {
   const state: HubState = o.sharedState === false ? new MemoryState() : new FileState(path.join(o.dir, 'state'));
   const roster = new Roster(o.dir, o.now, o.sharedState === false ? new MemoryState() : new FileState(o.dir));
   const leases = new LeaseStore(state, now);
+  const inbox = new Inbox(state, now);
   const maxBody = o.maxBody ?? 4 * 1024 * 1024;
   const perMinute = o.ratePerMinute ?? 600;
   const limiter = perMinute > 0 ? new RateLimiter({ perMinute, burst: o.rateBurst, now: o.now, state, name: 'ratelimit' }) : undefined;
@@ -274,6 +279,47 @@ export function createHubServer(o: HubOpts): HubHandle {
       return { held: r.held, lease, now: now() };
     }
 
+    if (url.pathname === '/v1/handoff') {
+      if (req.method !== 'POST') throw new HttpError(405, 'method not allowed');
+      const tok = auth(req);
+      if (!tok.scope.write) forbid(tok, req, 'token is read-only');
+      const b = await jsonBody(req);
+      const id = (v: unknown) => (typeof v === 'string' && /^[\w.-]{1,64}$/.test(v) ? v : undefined);
+      const from = id(b?.from);
+      const to = id(b?.to);
+      const text = typeof b?.text === 'string' ? b.text.trim() : '';
+      if (!from || !to || from === to) throw new HttpError(400, 'from and to must be two bot ids');
+      if (!Number.isSafeInteger(b.chatId)) throw new HttpError(400, 'chatId must be a number');
+      if (b.threadId !== undefined && !Number.isSafeInteger(b.threadId)) throw new HttpError(400, 'threadId must be a number');
+      if (!text || text.length > 8000) throw new HttpError(400, 'text must have 1 to 8000 characters');
+      if (!scopeAllows(tok.scope, from, b.chatId)) forbid(tok, req, `token may not hand off as bot ${from} in chat ${b.chatId}`);
+      const target = roster.list((x) => x === to).find((x) => x.online);
+      if (!target?.acceptsHandoff) throw new HttpError(409, `bot ${to} does not accept hand-offs (offline, or hub.acceptHandoffs is off there)`);
+      const fromLabel = typeof b.fromLabel === 'string' ? b.fromLabel.replace(/\s+/g, ' ').trim().slice(0, 64) : '';
+      if (!inbox.put({ from, to, fromLabel: fromLabel || from, chatId: b.chatId, ...(b.threadId ? { threadId: b.threadId } : {}), text })) throw new HttpError(429, 'too many hand-offs are waiting');
+      audit('hub.handoff', { tokenId: tok.id, from, to, chatId: b.chatId });
+      return { queued: true };
+    }
+
+    if (url.pathname === '/v1/inbox') {
+      if (req.method !== 'POST') throw new HttpError(405, 'method not allowed');
+      const tok = auth(req);
+      if (!tok.scope.write) forbid(tok, req, 'token is read-only');
+      const b = await jsonBody(req);
+      const list = (v: unknown, max: number): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max) : []);
+      const bots = list(b?.bots, 50);
+      if (!bots.length) throw new HttpError(400, 'bots must be a non-empty array');
+      for (const x of bots) if (!tok.scope.bots.includes('*') && !tok.scope.bots.includes(x)) forbid(tok, req, `token may not read hand-offs for bot ${x}`);
+      const until = Date.now() + Math.min(25_000, Math.max(0, Number(b?.waitMs) || 0));
+      let ack = list(b?.ack, 500);
+      for (;;) {
+        const items = inbox.take(bots, ack, (i) => scopeAllows(tok.scope, i.to, i.chatId));
+        ack = [];
+        if (items.length || Date.now() >= until || res.destroyed) return { items };
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+
     if (url.pathname === '/v1/status') {
       if (req.method !== 'GET') throw new HttpError(405, 'method not allowed');
       const tok = auth(req);
@@ -296,13 +342,13 @@ export function createHubServer(o: HubOpts): HubHandle {
         until: intParam(p, 'until'),
         query: p.get('q')?.slice(0, 500) || undefined,
         replyTo: intParam(p, 'reply_to'),
+        messageId: intParam(p, 'msg'),
         limit: clampLimit(intParam(p, 'limit')),
       };
       if (q.bot !== undefined && !/^[\w-][\w.-]{0,63}$/.test(q.bot)) throw new HttpError(400, 'bad bot');
       if (url.pathname === '/v1/history') {
         if (q.chatId === undefined) throw new HttpError(400, 'chat is required');
-        if (q.bot === undefined && !tok.scope.bots.includes('*') && tok.scope.bots.length !== 1) throw new HttpError(400, 'bot is required');
-        if (q.bot === undefined && !tok.scope.bots.includes('*')) q.bot = tok.scope.bots[0];
+        if (q.bot === undefined && !tok.scope.bots.includes('*') && tok.scope.bots.length === 1) q.bot = tok.scope.bots[0];
         if (q.bot !== undefined && !scopeAllows(tok.scope, q.bot, q.chatId)) forbid(tok, req, `token may not read chat ${q.chatId}`);
       } else if (!q.query && q.replyTo === undefined) throw new HttpError(400, 'q is required');
       const events = await store.query(q, (bot, chatId) => scopeAllows(tok.scope, bot, chatId));

@@ -102,12 +102,27 @@ Run the same bots on two machines; only the one that holds the hub lease polls T
 "hub": { "url": "…", "primary": { "enabled": true, "ttlSeconds": 30 } }
 ```
 
-- At start the daemon asks the hub for the lease of its first bot (`POST /v1/lease`). Held: it starts normally and renews every `ttlSeconds / 3`. Taken: it logs `telegram: standby` and checks again on the same interval, taking over once the lease expires.
-- A primary that cannot renew (the hub is unreachable for most of a lease, or someone else holds it) stops and exits with code 75; the service manager restarts it and it comes back as a standby. A clean stop releases the lease, so the standby takes over at once.
-- The lease holder is `hub.primary.holder`, else `hub.machineName`, else the host name, so a quick restart keeps the lease.
+- At start the daemon asks the hub for a lease for each of its bots (`POST /v1/lease`). Held: it starts normally and renews every `ttlSeconds / 3`. Taken: it logs `telegram: standby` and checks again on the same interval, taking over once the lease expires. Primary and standby should run the same bots.
+- When someone else holds the lease at renewal, the primary stops and exits with code 75; the service manager restarts it and it comes back as a standby. A clean stop releases the lease, so the standby takes over at once.
+- When the hub cannot be reached, the primary goes on: a standby needs the hub to take over. If one did (only the primary lost its connection), Telegram reports the second poller and the primary gives way. Set `"stopWithoutHub": true` to stop after most of a lease instead.
+- The lease holder is `hub.primary.holder`, else `hub.machineName` or the host name plus an id kept in `$TGMUX_HOME/hub-holder`, so a quick restart keeps the lease and two machines with the same name stay apart.
 - The hub token needs write scope for that bot.
 - What does not move: sessions, tmux panes and `state.json` stay on each machine, so a standby that takes over starts with no running sessions (history is on the hub). This is the part of botmux's `BOTMUX_COORDINATION_MODE=primary` that fits Telegram: botmux also moves sessions, schedules and dashboard logins between replicas through an external coordination store, which tgmux does not have.
 
 ### Hub status
 
 `GET /v1/status` lists nodes (one per token), last seen, rate-limit use, client certificates, certificate expiry and leases; tokens made with `tgmux hub token create --admin` see every node, other tokens only their own. `tgmux hub status` prints the same from the data directory, and the daemon dashboard has a "Hub" page (`/api/hub`).
+
+### Bots on several machines in one group
+
+With a hub, bots that run on different machines can work together in a group:
+
+- `tgmux history` (topic and chat scope) and the group digest include what the other bots in the group recorded, each message once. This covers the bots of this daemon and, through the hub, those of other machines the hub token may read. Private chats always stay with their own bot. `/context-sharing off` turns it off for a chat.
+- `tgmux handoff @other_bot 'message'` also reaches a bot of another machine. Telegram does not deliver one bot's messages to another, so the text travels through the hub. The receiving machine has to allow it:
+
+```jsonc
+"hub": { "url": "…", "acceptHandoffs": true }
+```
+
+  It is off by default because everyone with write access to the hub can then give that machine's agents work. Only groups the receiving bot is a member of are accepted, at most 12 hand-offs per chat in 10 minutes.
+- When a group becomes a supergroup, its history from before stays readable.

@@ -102,12 +102,27 @@ openssl x509 -req -in laptop.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 
 "hub": { "url": "…", "primary": { "enabled": true, "ttlSeconds": 30 } }
 ```
 
-- 啟動時，daemon 向 hub 要它第一個 bot 的租約（`POST /v1/lease`）。拿到：正常啟動，並每 `ttlSeconds / 3` 續約一次。被占用：記錄 `telegram: standby`，並以同樣的間隔再檢查，租約過期後接手。
-- 無法續約的主機（hub 在大半個租期內連不上，或租約被別人拿走）會停止並以代碼 75 結束；服務管理員會重啟它，它回來時就是備機。正常停止會釋放租約，所以備機會立刻接手。
-- 租約持有者是 `hub.primary.holder`，否則是 `hub.machineName`，再不然是主機名稱，所以快速重啟能保住租約。
+- 啟動時，daemon 為每個 bot 各向 hub 要一份租約（`POST /v1/lease`）。拿到：正常啟動，並每 `ttlSeconds / 3` 續約一次。被占用：記錄 `telegram: standby`，並以同樣的間隔再檢查，租約過期後接手。主機和備機應該跑同樣的 bot。
+- 續約時若租約已被別人拿走，主機會停止並以代碼 75 結束；服務管理員會重啟它，它回來時就是備機。正常停止會釋放租約，所以備機會立刻接手。
+- 連不上 hub 時，主機會繼續服務，因為備機也要透過 hub 才能接手。如果只有主機斷線、備機已經接手，Telegram 會回報有第二個輪詢者，主機就會讓出。想在大半個租期連不上時就停止，請設 `"stopWithoutHub": true`。
+- 租約持有者是 `hub.primary.holder`；沒設定時，用 `hub.machineName` 或主機名稱，加上存在 `$TGMUX_HOME/hub-holder` 的識別碼。所以快速重啟能保住租約，同名的兩台機器也不會混淆。
 - hub token 需要對該 bot 有寫入範圍。
 - 不會搬移的東西：會話、tmux 窗格和 `state.json` 留在各自的機器上，所以接手的備機一開始沒有執行中的會話（紀錄在 hub 上）。這是 botmux 的 `BOTMUX_COORDINATION_MODE=primary` 中適用於 Telegram 的部分：botmux 還會透過外部協調儲存在副本之間搬移會話、排程和管理後台登入，tgmux 沒有這部分。
 
 ### Hub 狀態
 
 `GET /v1/status` 列出節點（每個 token 一個）、最後上線時間、速率限制使用量、用戶端憑證、憑證到期日和租約；用 `tgmux hub token create --admin` 建立的 token 看得到所有節點，其他 token 只看得到自己的。`tgmux hub status` 從資料目錄印出同樣的內容，daemon 的管理後台也有「Hub」頁（`/api/hub`）。
+
+### 同一個群組裡、不同機器上的 bot
+
+有 hub 時，跑在不同機器上的 bot 可以在群組裡協作：
+
+- `tgmux history`（話題和聊天室範圍）和群組摘要，會包含群組裡其他 bot 記錄的訊息，每則只出現一次。範圍是這個 daemon 的 bot，以及 hub token 有權讀取的其他機器的 bot。私訊一律只屬於各自的 bot。用 `/context-sharing off` 可以在某個聊天室關閉。
+- `tgmux handoff @other_bot '訊息'` 也能交接給另一台機器的 bot。Telegram 不會把 bot 的訊息送給另一個 bot，所以內容經由 hub 傳送。接收的機器要先允許：
+
+```jsonc
+"hub": { "url": "…", "acceptHandoffs": true }
+```
+
+  預設關閉，因為開啟後，任何能寫入 hub 的人都能派工作給這台機器的 agent。只接受接收方 bot 已加入的群組，每個聊天室 10 分鐘內最多 12 次。
+- 群組升級成超級群組後，升級前的紀錄仍然讀得到。

@@ -20,6 +20,8 @@ export interface RosterBot {
   agent?: string;
   capabilities?: string[];
   description?: string;
+  /** Its daemon takes hand-offs from other machines (hub.acceptHandoffs). */
+  acceptsHandoff?: boolean;
 }
 
 export interface RosterEntry extends RosterBot {
@@ -50,6 +52,7 @@ export function cleanRosterBot(b: any): RosterBot {
     ...(str(b.agent, 64) ? { agent: str(b.agent, 64) } : {}),
     ...(caps?.length ? { capabilities: caps as string[] } : {}),
     ...(str(b.description, 300) ? { description: str(b.description, 300) } : {}),
+    ...(b.acceptsHandoff === true ? { acceptsHandoff: true } : {}),
   };
 }
 

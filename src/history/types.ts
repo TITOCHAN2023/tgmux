@@ -53,6 +53,8 @@ export interface HistoryQuery {
   query?: string;
   /** Only messages that reply to this message id. */
   replyTo?: number;
+  /** Only this message. */
+  messageId?: number;
   /** Most recent N after filtering (default 50, max 1000). */
   limit?: number;
 }
@@ -132,12 +134,36 @@ export function matches(e: HistoryEvent, q: HistoryQuery): boolean {
   if (q.since !== undefined && e.ts < q.since) return false;
   if (q.until !== undefined && e.ts >= q.until) return false;
   if (q.replyTo !== undefined && e.replyTo?.messageId !== q.replyTo) return false;
+  if (q.messageId !== undefined && e.messageId !== q.messageId) return false;
   const terms = parseTerms(q.query);
   if (terms.length) {
     const hay = searchText(e);
     if (!terms.every((t) => hay.includes(t))) return false;
   }
   return true;
+}
+
+/**
+ * Which message an event is about, whoever recorded it. Every bot in a group records the messages it sees.
+ * In supergroups (-100…) they carry the same id; in basic groups each bot counts for itself, so sender,
+ * time and text have to do.
+ */
+export function messageIdentity(e: HistoryEvent): string {
+  if (e.messageId !== undefined && e.chatId <= -1_000_000_000_000) return `${e.chatId}:${e.messageId}`;
+  const who = e.sender.id ?? e.sender.name;
+  if (e.direction === 'in' && e.chatId < 0 && who !== undefined) return `${e.chatId}:${who}:${e.ts}:${e.text}`;
+  return e.key;
+}
+
+/** One event per message; `prefer` (a bot id) wins over what other bots recorded, then the newest text. */
+export function uniqueMessages(events: HistoryEvent[], prefer?: string): HistoryEvent[] {
+  const by = new Map<string, HistoryEvent>();
+  for (const e of events) {
+    const k = messageIdentity(e);
+    const p = by.get(k);
+    if (!p || (p.bot !== prefer && (e.bot === prefer || p.rev < e.rev))) by.set(k, e);
+  }
+  return [...by.values()];
 }
 
 export function clampLimit(n: number | undefined): number {

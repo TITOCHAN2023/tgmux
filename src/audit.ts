@@ -24,6 +24,8 @@ export type AuditEvent =
   | 'session.close'
   | 'secret.write'
   | 'secret.delete'
+  | 'hub.handoff'
+  | 'bot.handoff_refused'
   | 'secret.migrate'
   | 'history.read'
   | 'history.denied'
