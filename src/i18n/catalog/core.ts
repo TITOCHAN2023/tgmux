@@ -247,7 +247,7 @@ export const zhTW = {
 /topics [名稱] 建立話題群（一鍵）
 /t [標題]、/tw [標題] 在這個 Forum 群組開新話題（/tw 先建 git worktree）
 /reply-mode chat|topic|group 私聊裡每則新訊息怎麼開會話
-/lang en|zh-TW|auto 這個聊天的介面語言
+/lang &lt;語言代碼&gt;|auto 這個聊天的介面語言
 
 <b>權限與群組</b>
 /grant [則數]（整群，或回覆某人／@某人）授權別人對話；/revoke 收回
@@ -718,7 +718,7 @@ Reply to (quote) a message when calling me and I see the quoted content and atta
 /topics [name] create a topics group (one tap)
 /t [title], /tw [title] open a new topic in this forum group (/tw creates a git worktree first)
 /reply-mode chat|topic|group how each new private message opens a session
-/lang en|zh-TW|auto this chat's interface language
+/lang &lt;language code&gt;|auto this chat's interface language
 
 <b>Permissions and groups</b>
 /grant [count] (whole group, or reply to / @ someone) let others talk to me; /revoke takes it back

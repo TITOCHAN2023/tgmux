@@ -13,7 +13,7 @@
 <header class="bar">
   <button id="menu" class="link only-auth only-narrow" data-i18n="app.menu" data-i18n-aria-label="app.menu"></button>
   <span class="brand">tgmux</span>
-  <button id="search" class="search only-auth" type="button"><span data-i18n="app.search"></span> <kbd>⌘K</kbd></button>
+  <button id="search" class="search only-auth" type="button" data-i18n-aria-label="app.search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span data-i18n="app.search"></span> <kbd>⌘K</kbd></button>
   <span id="who" class="muted small only-auth"></span>
   <button id="logout" class="link only-auth" data-i18n="app.logout"></button>
   <select id="theme" class="theme" data-i18n-aria-label="app.theme" data-i18n-title="app.theme">
@@ -22,8 +22,6 @@
     <option value="dark" data-i18n="app.theme.dark"></option>
   </select>
   <select id="lang" class="lang" data-i18n-aria-label="app.lang" data-i18n-title="app.lang">
-    <option value="en">English</option>
-    <option value="zh-TW">繁體中文</option>
     <option value="auto" data-i18n="app.lang.auto">Auto</option>
   </select>
 </header>

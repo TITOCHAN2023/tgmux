@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { currentLocale, t } from '../i18n/index.js';
+import { currentLocale, localeInfo, t } from '../i18n/index.js';
 import { escapeHtml } from '../render.js';
 
 export type TaskStatus = 'pending' | 'in_progress' | 'blocked' | 'completed' | 'failed';
@@ -214,7 +214,7 @@ export function renderProject(p: Project): string {
     for (const m of ms) lines.push(`• ${escapeHtml(m.text)}`);
     if (p.nextMilestone) lines.push(t('chat.project.card.next', { text: escapeHtml(p.nextMilestone) }));
   }
-  lines.push('', t('chat.project.card.updated', { time: new Date(p.updatedAt).toLocaleString(currentLocale() === 'en' ? 'en-US' : 'zh-TW', { hour12: false }) }));
+  lines.push('', t('chat.project.card.updated', { time: new Date(p.updatedAt).toLocaleString(localeInfo(currentLocale()).intl, { hour12: false }) }));
   return lines.join('\n');
 }
 

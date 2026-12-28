@@ -81,7 +81,7 @@ Send these in a private chat with the bot, or in a group / topic where the bot i
 | `/dash` | Open the dashboard as a Telegram Mini App |
 | `/dash local\|public [port]` | Listening mode: this host only (bring your own tunnel) / open to the network (admins, at once) |
 | `/dash url [<domain>\|<ip:port>\|off]` | Custom address for links; without an argument shows the current setup and tests it |
-| `/lang en\|zh-TW\|auto\|reset` | Interface language of this chat; see [Configuration](configuration.md#language) |
+| `/lang <code>\|auto\|reset` | Interface language of this chat; see [Configuration](configuration.md#language) |
 | `/pair <code>` | Join the allow-list with a pairing code |
 | `/admin …` | Admins only, see below |
 | `/help` | Command list |

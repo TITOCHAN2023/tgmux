@@ -12,6 +12,7 @@
  * library callers and tests. Entry points (daemon, CLI) choose en for fresh installs.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import fs from 'node:fs';
 import { en, type MessageKey, zhTW } from './catalog/index.js';
 import { format, type Params } from './format.js';
 import type { Locale } from './types.js';
@@ -20,7 +21,21 @@ export type { MessageKey } from './catalog/index.js';
 export type { Params } from './format.js';
 export * from './types.js';
 
-const dictionaries: Record<Locale, Record<string, string>> = { 'zh-TW': zhTW, en };
+const dictionaries: Partial<Record<Locale, Record<string, string>>> = { 'zh-TW': zhTW, en };
+
+/** The other languages are in locales/<code>.json and read when first used: every CLI call and hook loads this module. */
+function textsOf(loc: Locale): Record<string, string> {
+  let d = dictionaries[loc];
+  if (!d) {
+    try {
+      d = JSON.parse(fs.readFileSync(new URL(`../../locales/${loc}.json`, import.meta.url), 'utf8')) as Record<string, string>;
+    } catch {
+      d = {}; // unreadable: English
+    }
+    dictionaries[loc] = d;
+  }
+  return d;
+}
 
 let defaultLocale: Locale = 'zh-TW';
 const als = new AsyncLocalStorage<Locale>();
@@ -43,10 +58,10 @@ export function withLocale<T>(loc: Locale, fn: () => T): T {
   return als.run(loc, fn);
 }
 
-/** Translate a key. Falls back to zh-TW, then to the key itself (loud, never empty). */
+/** Translate a key. A text the language does not have is shown in English; an unknown key as itself. */
 export function t(key: MessageKey, params?: Params, locale?: Locale): string {
   const loc = locale ?? currentLocale();
-  const tpl = dictionaries[loc]?.[key] ?? zhTW[key] ?? key;
+  const tpl = textsOf(loc)[key] ?? en[key] ?? key;
   return format(tpl, params, loc);
 }
 
@@ -62,5 +77,5 @@ export function tDyn(key: string, params?: Params, fallback?: string, locale?: L
 
 /** The whole dictionary for a locale (dashboard catalog endpoint, tests). */
 export function dictionary(loc: Locale): Readonly<Record<string, string>> {
-  return dictionaries[loc];
+  return { ...en, ...textsOf(loc) };
 }

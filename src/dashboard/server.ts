@@ -1,6 +1,6 @@
 import { driverKind } from '../config.js';
 import { audit } from '../audit.js';
-import { currentLocale, getDefaultLocale, parseLocaleSetting, t, withLocale, type Locale } from '../i18n/index.js';
+import { currentLocale, getDefaultLocale, isLocale, localeInfo, parseLocaleSetting, t, withLocale, type Locale } from '../i18n/index.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -367,8 +367,8 @@ export class Dashboard {
         res.setHeader('Content-Security-Policy', SECURITY_HEADERS['Content-Security-Policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
         return this.file(res, 'term.html', 'text/html; charset=utf-8');
       }
-      const cat = /^\/assets\/i18n\/(en|zh-TW)\.json$/.exec(p);
-      if (cat) return this.file(res, `i18n/${cat[1]}.json`, 'application/json; charset=utf-8');
+      const cat = /^\/assets\/i18n\/([\w-]{2,10})\.json$/.exec(p);
+      if (cat && isLocale(cat[1])) return this.file(res, `i18n/${cat[1]}.json`, 'application/json; charset=utf-8');
       const asset = ASSET_RE.exec(p);
       if (asset) return this.file(res, `${asset[1]}.${asset[2]}`, ASSET_TYPES[asset[2]]);
       if (p === '/favicon.ico') return this.text(res, 404, '');
@@ -714,7 +714,7 @@ export class Dashboard {
 
   /** Minimal static message page (fixed strings only). */
   private page(res: http.ServerResponse, status: number, msg: string): void {
-    const html = `<!doctype html><html lang="${currentLocale() === 'en' ? 'en' : 'zh-Hant-TW'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>tgmux</title><link rel="stylesheet" href="/assets/style.css"><main class="narrow"><h1>tgmux</h1><p>${msg}</p></main></html>`;
+    const html = `<!doctype html><html lang="${localeInfo(currentLocale()).html}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>tgmux</title><link rel="stylesheet" href="/assets/style.css"><main class="narrow"><h1>tgmux</h1><p>${msg}</p></main></html>`;
     res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);
   }

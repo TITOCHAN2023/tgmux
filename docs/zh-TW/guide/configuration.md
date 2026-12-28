@@ -23,7 +23,7 @@
 | `showUsageInFooter` | `true` | CLI 有回報時，在回覆結尾顯示輸入／輸出 token 和上下文用量 |
 | `streamMode` | `auto` | 回覆的串流方式：`auto`、`edit`、`draft`、`rich`。見[狀態與截圖](status-and-screenshots.md#串流streammode) |
 | `screenshot` | 自動偵測 | `fonts`（`mono`、`cjk`、`emoji` 字型路徑）、`fontSize`（14）、`scale`（1.5）、`intervalMs`（10000）、`defaultMode`（`screenshot` 或 `hidden`）、`update`（`resend` 或 `edit`） |
-| `locale` | `en`（見下方） | 介面語言：`en`、`zh-TW` 或 `auto`。也可以每個 bot 各自設定：`bots[].locale` |
+| `locale` | `en`（見下方） | 介面語言：`en`、`zh-TW`、`zh-CN`、`ja`、`ko`、`es` 或 `auto`。也可以每個 bot 各自設定：`bots[].locale` |
 | `timezone` | 主機時區 | 定時任務用的 IANA 時區（例如 `Asia/Taipei`）。`TGMUX_TIMEZONE` 優先 |
 | `workCalendar` | `~/.tgmux/work-calendar.json` | `--workdays` 用的假日檔；見[定時任務](schedules.md#進階選項) |
 | `schedule` | — | `{"permissions": {"create", "manage", "claim"}}`；見[定時任務](schedules.md#進階選項) |
@@ -82,13 +82,16 @@ v0.1 的舊欄位仍可載入：`claudeBin`（設定 `claude` 指令）和 `defa
 
 tgmux 支援英文和繁體中文（`en`、`zh-TW`）。
 
-- **每個聊天室**：`/lang en|zh-TW|auto|reset` 設定目前聊天室的語言（`reset` 移除聊天室的覆寫）。
-- **設定檔**：`locale` 設全域，`bots[].locale` 設每個 bot。`auto` 跟隨發話者的 Telegram App 語言：`zh*` 變成 `zh-TW`，其他都是 `en`。
+- **每個聊天室**：`/lang <代碼>|auto|reset` 設定目前聊天室的語言（`reset` 移除聊天室的設定）；只輸入 `/lang` 會列出所有語言。
+- **設定檔**：`locale` 設全域，`bots[].locale` 設每個 bot。`auto` 跟隨發話者的 Telegram App 語言，tgmux 沒有的語言用英文。簡體字和 `zh-CN`／`zh-SG`／`zh-MY` 用 `zh-CN`，其他中文用 `zh-TW`。
 - **優先順序**：聊天室 > bot > 全域 > 預設。
-- **預設**：新安裝使用英文；若 `LANG` / `TGMUX_LOCALE` 以 `zh` 開頭則使用繁體中文。沒有 `locale` 的既有設定檔維持繁體中文，所以升級不會改變你看到的語言。
+- **預設**：新安裝跟隨 `LANG` / `TGMUX_LOCALE`，否則用英文。沒有 `locale` 的既有設定檔維持繁體中文，所以升級不會改變你看到的語言。
 - **CLI 輸出**跟隨設定檔的 `locale`，否則看 `LANG`。
 - **管理後台**：標題列有語言切換。
-- **Agent 提示詞**：交給 agent 的路由提示詞會跟隨聊天室語言。
+- **給 agent 的提示**：中文聊天室用中文，其他語言一律用英文。
+- **翻譯品質**：英文和繁體中文是人工撰寫；簡體中文由繁體轉換；日文、韓文、西班牙文是機器翻譯。某個語言缺少的文字會顯示英文。歡迎指正。
+
+新增語言：在 `src/i18n/types.ts` 的 `LOCALE_INFO` 和 `web/dashboard/i18n.js` 的 `LOCALE_NAMES` 加上它。接著用 `node --import tsx scripts/i18n.mts missing <代碼> todo.json` 匯出待翻譯的文字，翻完用 `... import <代碼> todo.json` 匯入。之後新增的文字也用這兩個指令補上。
 
 ## 環境變數
 

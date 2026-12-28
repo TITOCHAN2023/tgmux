@@ -119,7 +119,7 @@ interface PendingAsk {
   openedAt?: number;
 }
 
-import { t, withLocale, type Locale } from './i18n/index.js';
+import { localeInfo, parseLocaleSetting, SUPPORTED_LOCALES, t, withLocale, type Locale } from './i18n/index.js';
 import { lastLanguageCode, localeForTarget, resolveLocale, setTargetLocaleResolver, withTargetLocale } from './i18n/resolve.js';
 
 export interface InboundMessage {
@@ -1065,7 +1065,7 @@ export class Manager {
     }
   }
 
-  /** /lang [en|zh-TW|auto|reset]: this chat's UI language (src/i18n/resolve.ts). */
+  /** /lang [language|auto|reset]: this chat's UI language (src/i18n/resolve.ts). */
   private langCommand(target: Target, arg: string): string {
     const a = arg.trim().toLowerCase();
     const bot = botOf(target);
@@ -1073,10 +1073,10 @@ export class Manager {
       this.store.setChatSettings(target.chatId, { locale: undefined }, bot);
       return withLocale(this.localeFor(target), () => t('i18n.lang.reset', { locale: this.localeFor(target) }));
     }
-    const want = a === 'auto' ? 'auto' : a.startsWith('zh') ? 'zh-TW' : a.startsWith('en') ? 'en' : undefined;
+    const want = parseLocaleSetting(a);
     if (!a || !want) {
       const set = this.store.chatSettings(target.chatId, bot).locale;
-      return `${a ? `${t('i18n.lang.unknown', { value: arg.trim() })}\n` : ''}${t('i18n.lang.current', { locale: this.localeFor(target), setting: set ?? t('i18n.lang.inherit') })}\n${t('i18n.lang.usage')}`;
+      return `${a ? `${t('i18n.lang.unknown', { value: escapeHtml(arg.trim()) })}\n` : ''}${t('i18n.lang.current', { locale: this.localeFor(target), setting: set ?? t('i18n.lang.inherit') })}\n${t('i18n.lang.usage', { list: SUPPORTED_LOCALES.map((l) => `${l} ${localeInfo(l).name}`).join(' · ') })}`;
     }
     this.store.setChatSettings(target.chatId, { locale: want }, bot);
     audit('chat.locale', { chatId: target.chatId, bot, locale: want });

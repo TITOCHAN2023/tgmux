@@ -67,7 +67,7 @@ Run `tgmux doctor` to check all of this.
 | `/usage` | Token usage of this session and chat |
 | `/schedule …` | Scheduled tasks, e.g. `/schedule 0 9 * * 1-5 check CI` |
 | `/g <name>` | Create a dedicated group for one task |
-| `/lang en\|zh-TW` | Interface language of this chat |
+| `/lang <code>` | Interface language of this chat (`en`, `zh-TW`, `zh-CN`, `ja`, `ko`, `es`) |
 
 Other messages, images and files go to the CLI. Unknown `/commands` are passed to the CLI as-is (for example `/compact`). Full list: [Commands](docs/guide/commands.md).
 

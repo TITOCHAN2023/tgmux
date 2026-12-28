@@ -16,7 +16,7 @@ import { botIdOf, envOverride, ownerOf, tokenChange } from './bot-token.js';
 import { checkBotToken, findExecutable, looksLikeToken, proxyDescription, type TokenCheck } from './probe.js';
 import { daemonPid, serviceInstall, serviceInstalled, startDaemon } from './service.js';
 import { groupSetupStep, parseWorkspaceId } from './group/setup.js';
-import { getDefaultLocale, parseLocaleSetting, setDefaultLocale, t, type LocaleSetting } from './i18n/index.js';
+import { getDefaultLocale, localeInfo, parseLocaleSetting, SUPPORTED_LOCALES, setDefaultLocale, t, type LocaleSetting } from './i18n/index.js';
 import { defaultLocaleFor } from './i18n/resolve.js';
 
 /** Permission modes offered by setup; `desc` follows the active locale (read at display time). */
@@ -128,7 +128,7 @@ export function parseSetupArgs(argv: string[]): SetupFlags {
       case '--lang': {
         const v = val();
         const loc = parseLocaleSetting(v);
-        if (!loc) throw new Error(t('cli.setup.badLocale', { value: v }));
+        if (!loc) throw new Error(t('cli.setup.badLocale', { value: v, list: SUPPORTED_LOCALES.join(', ') }));
         f.locale = loc;
         break;
       }
@@ -331,8 +331,7 @@ async function chooseLocale(p: Prompter, f: SetupFlags): Promise<LocaleSetting> 
   const loc = (await p.choose(
     t('cli.setup.langQuestion'),
     [
-      { id: 'en', label: 'English' },
-      { id: 'zh-TW', label: t('cli.setup.langNameZh') },
+      ...SUPPORTED_LOCALES.map((l) => ({ id: l, label: `${localeInfo(l).name} (${l})` })),
       { id: 'auto', label: t('cli.setup.langAuto') },
     ],
     current ?? getDefaultLocale(),

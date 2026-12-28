@@ -67,7 +67,7 @@ curl -fsSL https://raw.githubusercontent.com/TITOCHAN2023/tgmux/main/install.sh 
 | `/usage` | 這個會話和聊天室的 token 用量 |
 | `/schedule …` | 定時任務，例如 `/schedule 0 9 * * 1-5 check CI` |
 | `/g <name>` | 為一項任務建立專屬群組 |
-| `/lang en\|zh-TW` | 這個聊天室的介面語言 |
+| `/lang <code>` | 這個聊天室的介面語言（`en`、`zh-TW`、`zh-CN`、`ja`、`ko`、`es`） |
 
 其他訊息、圖片和檔案都會交給 CLI。不認得的 `/指令` 會原樣傳給 CLI（例如 `/compact`）。完整清單見[指令](docs/zh-TW/guide/commands.md)。
 

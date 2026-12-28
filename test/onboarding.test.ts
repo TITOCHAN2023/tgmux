@@ -123,7 +123,7 @@ test('i18n: doctor, setup and config validation speak English under en', async (
     assert.match(sock, /^✗ IPC socket path: 125 bytes, over the unix socket limit/);
     assert.doesNotMatch(D.formatCheck(D.privacyCheck('bot', false)), cjk);
     assert.doesNotMatch(U.setupHelp(), cjk);
-    assert.match(U.setupHelp(), /--locale <en\|zh-TW\|auto>/);
+    assert.match(U.setupHelp(), /--locale <code\|auto>/);
     assert.doesNotMatch(U.PERMISSION_MODES.map((m) => m.desc).join('\n'), cjk);
     assert.throws(() => U.parseSetupArgs(['--bogus']), /^Error: Unknown option: --bogus/);
     const field = CW.fieldOf('idleMinutes')!.field;

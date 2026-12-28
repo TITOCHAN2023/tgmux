@@ -68,7 +68,7 @@ export const zhTW = {
   'dashboard.config.label.bots.*.groupCreation.dir': '/g 預設目錄',
   // ---- src/config-writer.ts (validation)
   'dashboard.config.label.locale': '介面語言',
-  'dashboard.config.help.locale': 'en、zh-TW，或 auto = 跟隨每位 Telegram 使用者的 App 語言；聊天裡可用 /lang 個別設定。',
+  'dashboard.config.help.locale': '介面語言；auto = 跟隨每位 Telegram 使用者的 App 語言；聊天裡可用 /lang 個別設定。',
   'dashboard.config.label.bots.*.locale': '介面語言（覆蓋全域）',
   'dashboard.config.err.budgetShape': '{where} 要是 { usd?, tokens? }',
   'dashboard.config.err.budgetKeys': '{where} 只能有 usd / tokens',
@@ -315,7 +315,7 @@ export const en: Record<keyof typeof zhTW, string> = {
   'dashboard.config.label.bots.*.groupCreation.dir': '/g default directory',
   // ---- src/config-writer.ts (validation)
   'dashboard.config.label.locale': 'Language',
-  'dashboard.config.help.locale': 'en, zh-TW, or auto = each Telegram user\'s app language; a chat can override it with /lang.',
+  'dashboard.config.help.locale': 'Interface language; auto = each Telegram user\'s app language; a chat can override it with /lang.',
   'dashboard.config.label.bots.*.locale': 'Language (overrides global)',
   'dashboard.config.err.budgetShape': '{where} must be { usd?, tokens? }',
   'dashboard.config.err.budgetKeys': '{where} may only have usd / tokens',

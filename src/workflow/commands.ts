@@ -327,9 +327,9 @@ export function formatRun(r: WorkflowRun, detail = true): string {
   return [head, ...(Object.keys(r.params).length ? [t('workflow.cmd.paramsLine', { list: Object.entries(r.params).map(([k, v]) => `${k}=${v}`).join(' ') })] : []), ...nodes, r.reason ? `  ${r.reason}` : ''].filter(Boolean).join('\n');
 }
 
-/** Status column: zh-TW pads with full-width spaces (4 wide), English with spaces. */
+/** Status column: full-width scripts pad with full-width spaces (4 wide), the others with spaces. */
 function padLabel(label: string): string {
-  return currentLocale() === 'en' ? label.padEnd(9, ' ') : label.padEnd(4, '\u3000');
+  return /^[\x20-\u024f]*$/.test(label) ? label.padEnd(9, ' ') : label.padEnd(4, '\u3000');
 }
 
 export function formatWorkflowResult(action: string, res: any, dir: string): string {

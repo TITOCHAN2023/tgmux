@@ -6,9 +6,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AREAS, en, zhTW } from '../src/i18n/catalog/index.ts';
 import { format, placeholders } from '../src/i18n/format.ts';
-import { getDefaultLocale, setDefaultLocale, t, withLocale } from '../src/i18n/index.ts';
+import { dictionary, getDefaultLocale, setDefaultLocale, t, withLocale } from '../src/i18n/index.ts';
 import { defaultLocaleFor, resolveLocale } from '../src/i18n/resolve.ts';
-import { localeFromLanguageCode, parseLocaleSetting } from '../src/i18n/types.ts';
+import { LOCALE_INFO, localeFromLanguageCode, parseLocaleSetting } from '../src/i18n/types.ts';
 import { scanFile, walk } from './fixtures/cjk-scan.ts';
 import { ALLOW } from './i18n-allowlist.ts';
 
@@ -37,6 +37,39 @@ test('catalogs: English values contain no CJK (except intentional examples marke
   const cjk = /[㐀-䶿一-鿿]/;
   const bad = Object.entries(en).filter(([k, v]) => cjk.test(v) && !/\.(zh|cjk|example)[A-Z.]|Zh$|\.zh$/.test(k));
   assert.deepEqual(bad.map(([k]) => k), []);
+});
+
+test('optional languages: known keys, same placeholders, plurals with an "other" branch; the rest falls back to English', () => {
+  const bot = (l: string) => JSON.parse(fs.readFileSync(path.join(root, 'locales', `${l}.json`), 'utf8')) as Record<string, string>;
+  const optional = Object.fromEntries(Object.keys(LOCALE_INFO).filter((l) => l !== 'en' && l !== 'zh-TW').map((l) => [l, bot(l)]));
+  const bad: string[] = [];
+  const check = (where: string, from: Record<string, string>, texts: Record<string, string>) => {
+    for (const [k, v] of Object.entries(texts)) {
+      if (from[k] === undefined) bad.push(`${where} ${k}: unknown key`);
+      else if (placeholders(v).join() !== placeholders(from[k]).join()) bad.push(`${where} ${k}: placeholders differ`);
+      if (/plural,/.test(v) && !/other \{/.test(v)) bad.push(`${where} ${k}: plural without other`);
+    }
+  };
+  const dash = (l: string) => JSON.parse(fs.readFileSync(path.join(root, 'web/dashboard/i18n', `${l}.json`), 'utf8'));
+  for (const [l, texts] of Object.entries(optional)) {
+    check(l, en, texts);
+    check(`${l} dashboard`, dash('en'), dash(l));
+    // Mostly translated: a language that rots away should be noticed.
+    const people = Object.keys(en).filter((k) => !k.startsWith('prompts.'));
+    const have = people.filter((k) => k in texts).length / people.length;
+    if (have < 0.9) bad.push(`${l}: only ${Math.round(have * 100)}% of the bot texts`);
+    if (Object.keys(dash(l)).length / Object.keys(dash('en')).length < 0.9) bad.push(`${l}: dashboard less than 90%`);
+  }
+  assert.deepEqual(bad, []);
+  assert.deepEqual(Object.keys(optional['zh-CN']).sort(), Object.keys(zhTW).sort(), 'zh-CN is generated: node --import tsx scripts/i18n.mts zh-CN');
+  assert.equal(dictionary('ja')['i18n.menu.lang'], optional.ja['i18n.menu.lang']);
+  assert.equal(t('i18n.menu.lang', undefined, 'ko'), optional.ko['i18n.menu.lang']);
+  assert.equal(t('prompts.sendmode.noFinalReminder', { sentinel: 'X' }, 'ja'), t('prompts.sendmode.noFinalReminder', { sentinel: 'X' }, 'en'));
+});
+
+test('the dashboard offers the same languages as the bot', () => {
+  const src = fs.readFileSync(path.join(root, 'web/dashboard/i18n.js'), 'utf8');
+  for (const [l, i] of Object.entries(LOCALE_INFO)) assert.match(src, new RegExp(`'?${l}'?: '${i.name}'`), l);
 });
 
 test('dashboard JSON catalogs: same keys and placeholders', () => {
@@ -78,13 +111,14 @@ test('locale resolution order', () => {
   assert.equal(resolveLocale({ chat: 'en', bot: 'zh-TW', global: 'zh-TW', fallback: 'zh-TW' }), 'en');
   assert.equal(resolveLocale({ bot: 'en', global: 'zh-TW', fallback: 'zh-TW' }), 'en');
   assert.equal(resolveLocale({ global: 'en', fallback: 'zh-TW' }), 'en');
-  assert.equal(resolveLocale({ chat: 'auto', bot: 'en', languageCode: 'zh-hans', fallback: 'en' }), 'zh-TW', 'auto uses language_code');
+  assert.equal(resolveLocale({ chat: 'auto', bot: 'en', languageCode: 'zh-hans', fallback: 'en' }), 'zh-CN', 'auto uses language_code');
   assert.equal(resolveLocale({ global: 'auto', languageCode: 'de', fallback: 'zh-TW' }), 'en', 'non-zh → en');
   assert.equal(resolveLocale({ global: 'auto', fallback: 'zh-TW' }), 'zh-TW', 'auto without a code → default');
   assert.equal(resolveLocale({ fallback: 'zh-TW' }), 'zh-TW');
   assert.equal(localeFromLanguageCode('zh-TW'), 'zh-TW');
   assert.equal(localeFromLanguageCode('en-GB'), 'en');
   assert.equal(parseLocaleSetting('zh_TW.UTF-8'), 'zh-TW');
+  for (const [tag, want] of [['zh', 'zh-TW'], ['zh-HK', 'zh-TW'], ['zh-Hant-SG', 'zh-TW'], ['zh_CN.UTF-8', 'zh-CN'], ['zh-SG', 'zh-CN'], ['zh-Hans', 'zh-CN'], ['ja-JP', 'ja'], ['ko', 'ko'], ['es-419', 'es'], ['ES', 'es']]) assert.equal(parseLocaleSetting(tag), want, tag);
   assert.equal(parseLocaleSetting('fr'), undefined);
 });
 
@@ -94,7 +128,7 @@ test('default locale: fresh install en (or LANG), existing config without locale
   assert.equal(defaultLocaleFor(undefined, false, { LANG: 'C.UTF-8' }), 'en');
   assert.equal(defaultLocaleFor(undefined, true, { LANG: 'en_US.UTF-8' }), 'zh-TW', 'existing users keep Chinese');
   assert.equal(defaultLocaleFor('en', true, { LANG: 'zh_TW.UTF-8' }), 'en');
-  assert.equal(defaultLocaleFor('auto', true, { LANG: 'zh_CN.UTF-8' }), 'zh-TW');
+  assert.equal(defaultLocaleFor('auto', true, { LANG: 'zh_CN.UTF-8' }), 'zh-CN');
   assert.equal(defaultLocaleFor(undefined, false, { TGMUX_LOCALE: 'zh-TW', LANG: 'en_US.UTF-8' }), 'zh-TW');
 });
 
@@ -110,12 +144,14 @@ test('command menus: one list per language_code', async () => {
   const m = new CommandMenus({ api } as any, (loc: string) => [{ command: 'lang', description: t('i18n.menu.lang') }, { command: 'help', description: loc }], () => [7], () => [], () => 'zh-TW');
   await m.init();
   setDefaultLocale(prev);
+  const codes = calls.map((c) => (c as string[])[1]);
+  assert.deepEqual(codes.slice(0, 6), ['default', 'en', 'zh', 'ja', 'ko', 'es'], 'one list per Telegram language code');
   assert.deepEqual(calls.slice(0, 3), [
     ['set', 'default', `${en['i18n.menu.lang']}|en`],
     ['set', 'en', `${en['i18n.menu.lang']}|en`],
     ['set', 'zh', `${zhTW['i18n.menu.lang']}|zh-TW`],
   ]);
-  assert.match(String((calls[3] as string[])[2]), /zh-TW$/, 'admin menu in the admin chat locale');
+  assert.match(String((calls[6] as string[])[2]), /zh-TW$/, 'admin menu in the admin chat locale');
 });
 
 test('no CJK string literals outside the catalogs (allowlist: test/i18n-allowlist.ts)', () => {

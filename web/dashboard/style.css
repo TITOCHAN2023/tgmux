@@ -57,6 +57,7 @@ h1 { font-size: 24px; font-weight: 600; letter-spacing: -.03em; line-height: 1.2
 }
 .brand { font-size: 15px; font-weight: 600; letter-spacing: -.03em; }
 .search { margin-left: auto; color: var(--muted); min-width: 240px; text-align: left; background: var(--surface); }
+.search svg { display: none; }
 .search kbd { float: right; font: 11px/20px var(--mono); color: var(--subtle); margin-left: 12px; }
 .bar select { font-size: 12px; padding: 4px 6px; color: var(--muted); border-color: transparent; background: transparent; }
 .bar select:hover, .bar select:focus { border-color: var(--line); }
@@ -290,7 +291,13 @@ html.embed #controls .keys { padding-top: 4px; }
   .search { min-width: 0; }
   .bar select { width: 66px; padding: 4px 0; }
   h1 { font-size: 20px; }
-  .search kbd, #who { display: none; }
+  .search kbd, #who, .search span { display: none; }
+  /* Room for long words in any language: the search box is an icon, the two lists shrink. */
+  .search { flex: none; width: 34px; padding: 0; }
+  .search svg { display: block; margin: 0 auto; }
+  body.authed .brand { display: none; }
+  .bar #logout, .bar #menu { white-space: nowrap; }
+  .bar .theme, .bar .lang { flex: 0 1 auto; min-width: 0; max-width: 84px; text-overflow: ellipsis; }
   #nav { display: none; position: fixed; top: 57px; left: 0; max-height: none; bottom: 0; background: var(--bg); border-right: 1px solid var(--line); z-index: 20; padding-right: 16px; width: 200px; }
   body.nav-open #nav { display: block; }
   main { padding: 16px 14px; }
