@@ -48,7 +48,8 @@ tgmux hub token revoke <id>
 // 也可以不用 tokenFile：tgmux secret set hub-token，或環境變數 TGMUX_HUB_TOKEN
 ```
 
-- daemon 一律保留本機紀錄；推送前先寫進本機暫存佇列，hub 連不上時以退避方式重試，重啟後繼續推送，所以不會遺失資料。讀不到 hub 時，改讀本機。
+- daemon 一律保留本機紀錄；推送前先寫進本機暫存佇列，hub 連不上時以退避方式重試，重啟後繼續推送，所以不會遺失資料。hub 確定不收的事件（超出 token 範圍、格式錯誤）會移到 `<spool>.rejected` 並記一筆警告，不會擋住其他事件。讀不到 hub 時，改讀本機；還有事件沒推送完時，查詢結果會補上本機的紀錄。
+- Telegram 回報同一個 bot 有其他程式在輪詢（409）時，daemon 會記錄並重試（先等 3 秒，之後最多每 30 秒一次），不會從此沒有反應。bot token 被拒（401）則不重試。
 - API：`POST /v1/events`（批次，依訊息鍵具冪等性）、`GET /v1/history`、`GET /v1/search`、`GET /healthz`。驗證用 `Authorization: Bearer <token>`，hub 只儲存 token 的 SHA-256。每個 token 可以依 bot、聊天室和讀／寫權限加以限制。
 - API 也有 `GET /v1/search?q=…`（全文搜尋，規則同上）或 `?reply_to=<訊息編號>`，`GET /v1/history` 也接受 `reply_to`；紀錄裡的 `replyTo` 欄位原樣儲存。`GET|POST /v1/bots` 是跨機器的 bot 名冊（見[多 bot](multi-bot.md#其他機器上的-bot-與-hub-名冊)）。
 - **TLS**：`tgmux hub serve --tls-cert cert.pem --tls-key key.pem` 直接提供 HTTPS（PEM 檔變更時會重新讀取，所以換憑證不需要重啟）。你也仍然可以在前面放 TLS 反向代理（Caddy、nginx），或走 SSH 通道／WireGuard；不要把明文連接埠直接暴露到網路上。

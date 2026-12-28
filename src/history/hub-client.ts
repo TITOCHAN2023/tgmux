@@ -7,6 +7,28 @@ import type { RosterBot } from '../hub/roster.js';
 import type { HistoryEvent, HistoryQuery } from './types.js';
 
 const BATCH = 200;
+/** Request size to stay under (the hub accepts 4 MiB by default). */
+const BATCH_BYTES = 1024 * 1024;
+/**
+ * The hub refused these events themselves (malformed, outside the token's scope, too large). A 403 about the
+ * whole connection (read-only token, revoked certificate, a proxy's login page) is not that: keep and retry.
+ */
+function refusesEvents(e: unknown): boolean {
+  if (!(e instanceof HubError)) return false;
+  return e.status === 413 || (e.status === 400 && /invalid event/.test(e.message)) || (e.status === 403 && /may not write/.test(e.message));
+}
+
+/** How many lines from `from` fit into one request (at least one). */
+function batchSize(lines: string[], from: number): number {
+  let bytes = 0;
+  let n = 0;
+  while (n < BATCH && from + n < lines.length) {
+    bytes += Buffer.byteLength(lines[from + n]);
+    if (n && bytes > BATCH_BYTES) break;
+    n++;
+  }
+  return n;
+}
 
 export interface HubClientOpts {
   url: string;
@@ -91,45 +113,81 @@ export class HubClient {
     return readNoFollow(this.o.spool).split('\n').filter(Boolean).length;
   }
 
+  /** Events the hub refused for good (kept in `<spool>.rejected`, never sent again). */
+  get hasRejected(): boolean {
+    try {
+      return fs.statSync(this.rejectedFile).size > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  private get rejectedFile(): string {
+    return `${this.o.spool}.rejected`;
+  }
+
   flush(): Promise<void> {
     if (!this.flushing) {
       this.flushing = this.doFlush().finally(() => {
         this.flushing = undefined;
+        // Something queued after the last read of the spool; a failed flush has its retry timer.
+        if (!this.closed && !this.timer && this.pending()) void this.flush();
       });
     }
     return this.flushing;
   }
 
   private async doFlush(): Promise<void> {
-    const lines = readNoFollow(this.o.spool).split('\n').filter(Boolean);
-    if (!lines.length) return;
-    let sent = 0;
     try {
-      while (sent < lines.length) {
-        const chunk = lines.slice(sent, sent + BATCH);
-        const events = chunk.flatMap((l) => {
-          try {
-            return [JSON.parse(l)];
-          } catch {
-            return []; // torn line: drop it
+      // Again until the spool is empty: events queued during a request go out right after it.
+      for (;;) {
+        const lines = readNoFollow(this.o.spool).split('\n').filter(Boolean);
+        if (!lines.length) break;
+        let sent = 0;
+        try {
+          while (sent < lines.length) {
+            const n = batchSize(lines, sent);
+            await this.push(lines.slice(sent, sent + n));
+            sent += n;
           }
-        });
-        if (events.length) await this.req('POST', '/v1/events', { events });
-        sent += chunk.length;
+        } finally {
+          if (sent) this.dropSent(sent);
+        }
       }
       this.backoff = this.o.minRetryMs ?? 2000;
     } catch (e: any) {
-      // 4xx other than 408/429 will never succeed as-is; keep the data but say so loudly.
-      if (e instanceof HubError && e.status && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) {
-        warn('hub rejected events (check token scope); keeping them in the spool:', e.message);
-      } else {
-        warn('hub push failed, will retry:', e?.message);
-      }
+      warn('hub push failed, will retry:', e?.message);
       // 429: wait at least as long as the hub asked.
       if (e instanceof HubError && e.retryAfter) this.backoff = Math.max(this.backoff, Math.min(e.retryAfter * 1000, this.o.maxRetryMs ?? 5 * 60_000));
       this.scheduleRetry();
-    } finally {
-      if (sent) this.dropSent(sent);
+    }
+  }
+
+  /**
+   * Send one batch. The hub refuses a batch as a whole, so a refused one is halved until the event at
+   * fault is alone; that one is put aside instead of holding up everything behind it.
+   */
+  private async push(lines: string[]): Promise<void> {
+    const events = lines.flatMap((l) => {
+      try {
+        return [JSON.parse(l)];
+      } catch {
+        return []; // torn line: drop it
+      }
+    });
+    if (!events.length) return;
+    try {
+      await this.req('POST', '/v1/events', { events });
+    } catch (e: any) {
+      if (!refusesEvents(e)) throw e;
+      if (lines.length > 1) {
+        const half = lines.length >> 1;
+        await this.push(lines.slice(0, half));
+        await this.push(lines.slice(half));
+        return;
+      }
+      appendPrivate(this.rejectedFile, lines[0] + '\n');
+      warn(`hub refused an event (check token scope); kept in ${this.rejectedFile}:`, e.message);
     }
   }
 
