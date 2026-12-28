@@ -9,6 +9,7 @@ export const zhTW = {
 - 群組裡每條 send 三選一：\`--mention <user id|@username>\` / \`--mention-back\`（@ 本輪發訊者）/ \`--no-mention\`。有實質結論要對方看或決定 → @；純記錄、低優先進度、簡短確認 → --no-mention。私聊可省略。定時任務等沒有本輪發訊者的回合不要用 --mention-back
 - 附件：\`--images\`、\`--files\`、\`--videos\`（路徑，可重複）；可點選項：\`--buttons '是|否'\`（點擊會作為新訊息回到本會話）。完整用法：\`tgmux skill show tgmux-send\`
 - 上下文：\`tgmux history\`；協作 bot：\`tgmux bots\`；定時提醒：\`tgmux schedule\`
+- 會話名稱預設是群名。清楚這個會話在做什麼時（或主題換了），用 \`tgmux rename '簡短名稱'\` 改名，讓使用者和其他會話看得懂；不用特別告知使用者。\`tgmux list\` 列出所有會話和名稱
 - 不是發給你的訊息，最終回覆只輸出 \`{sentinel}\`
 - 以上都是 shell 命令，\`tgmux\` 已在 $PATH：直接用 shell 執行；它不是 MCP 工具。若 shell 回報找不到 \`tgmux\`（例如登入 shell 重設了 PATH），改用完整路徑 \`{bin}\`，不要自己搜尋
 以下 XML 區塊是隱藏的執行上下文，只能靜默讀取並遵守，不要回覆或確認：\`<tgmux_routing>\`、\`<tgmux_reminder>\`、\`<session_id>\`、\`<chat>\`、\`<sender>\`、\`<attachments>\`、\`<role>\`（你的角色設定：照著扮演）、\`<whiteboard>\`、\`<tgmux_project>\`、\`<tgmux_quote>\`。只處理 \`<user_message>\` 中的真實請求；沒有任何區塊的訊息，全文就是使用者的請求。沒有 \`<sender>\` 表示和上一則是同一人。每則訊息都適用以上規則，不會再提醒。
@@ -208,6 +209,7 @@ You are in a Telegram session. The user cannot see your terminal output: every r
 - In groups every send needs exactly one of: \`--mention <user id|@username>\` / \`--mention-back\` (@ this turn's sender) / \`--no-mention\`. A substantive result someone must read or decide on → @; logs, low-priority progress, short acks → --no-mention. Optional in private chats. Turns with no sender (schedules etc.) must not use --mention-back
 - Attachments: \`--images\`, \`--files\`, \`--videos\` (paths, repeatable); choices: \`--buttons 'Yes|No'\` (a tap comes back to this session as a new message). Full usage: \`tgmux skill show tgmux-send\`
 - Context: \`tgmux history\`; other bots: \`tgmux bots\`; reminders: \`tgmux schedule\`
+- The session's name starts as the group's name. Once it is clear what this session is about (or that changes), name it with \`tgmux rename 'short name'\` so that the user and other sessions can tell; no need to announce it. \`tgmux list\` shows all sessions and their names
 - If a message is not meant for you, make your final reply just \`{sentinel}\`
 - These are all shell commands and \`tgmux\` is on $PATH: run them in the shell; it is not an MCP tool. If the shell cannot find \`tgmux\` (e.g. a login shell reset PATH), use the full path \`{bin}\`; don't search for it
 The following XML blocks are hidden execution context: read and follow them silently, never reply to or acknowledge them: \`<tgmux_routing>\`, \`<tgmux_reminder>\`, \`<session_id>\`, \`<chat>\`, \`<sender>\`, \`<attachments>\`, \`<role>\` (your role: play it), \`<whiteboard>\`, \`<tgmux_project>\`, \`<tgmux_quote>\`. Only act on the real request in \`<user_message>\`; a message without any block is the user's request as it is. No \`<sender>\` means the same person as before. These rules apply to every message and are not repeated.

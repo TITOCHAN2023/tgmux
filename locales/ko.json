@@ -1440,6 +1440,8 @@
  "core.manager.q.pickOne": "옵션을 하나 이상 고르세요",
  "core.manager.q.sendText": "텍스트 메시지를 보내세요",
  "core.manager.q.expiredTurnEnd": "만료됨 (턴이 끝남)",
+ "core.manager.rename.agentEmpty": "이름을 입력하세요",
+ "core.manager.rename.agentUser": "사용자가 /rename으로 \"{title}\"(이)라고 이름을 정했으므로 바꾸지 않습니다",
  "core.manager.rename.synced": " 그리고 CLI 세션 이름에도 반영했습니다",
  "core.manager.rename.queued": "; CLI가 바쁘므로 이번 턴이 끝난 뒤 이름을 CLI에 반영합니다",
  "core.manager.rename.syncFailed": " (CLI 세션 이름 반영에 실패했습니다. tgmux 이름만 바뀌었습니다)",

@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-sess-'));
 process.env.TGMUX_HOME = home;
 const { Manager } = await import('../src/manager.ts');
-const { Store } = await import('../src/store.ts');
+const { Store, keyOf } = await import('../src/store.ts');
 const { UsageLedger, summarize } = await import('../src/usage/ledger.ts');
 import type { Runner, RunnerEvents } from '../src/runners/types.ts';
 import type { SendOpts, Transport } from '../src/transport.ts';
@@ -429,4 +429,22 @@ test('i18n: a chat set to English gets English command output (no CJK), zh-TW ch
   assert.match(list, /topic 3 · closed (just now|1 minute ago)/);
   assert.doesNotMatch(list, CJK);
   assert.match((await m.command(E, 'resume', ''))!, /^Resumed session <code>\w+<\/code> "job"/);
+});
+
+test('tgmux rename: the agent names its session, numbered when taken; a /rename name stays', async () => {
+  const { store, m } = setup();
+  await m.onMessage({ target: T, text: 'a' });
+  await tick();
+  const other: Target = { chatId: -777 };
+  await m.onMessage({ target: other, text: 'b' });
+  await tick();
+  const a = store.activeFor(keyOf(T))!;
+  const b = store.activeFor(keyOf(other))!;
+  assert.deepEqual(m.agentRename(a, '  login \n fix '), { title: 'login fix' });
+  assert.deepEqual(m.agentRename(a, 'login fix'), { title: 'login fix' });
+  assert.deepEqual(m.agentRename(b, 'login fix'), { title: 'login fix 1' });
+  assert.throws(() => m.agentRename(b, ' '));
+  await m.command(T, 'rename', 'mine');
+  assert.throws(() => m.agentRename(a, 'x'), /mine/);
+  assert.equal(a.title, 'mine');
 });

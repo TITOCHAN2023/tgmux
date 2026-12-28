@@ -1440,6 +1440,8 @@
  "core.manager.q.pickOne": "Elige al menos una opción",
  "core.manager.q.sendText": "Envía un mensaje de texto",
  "core.manager.q.expiredTurnEnd": "Caducado (el turno terminó)",
+ "core.manager.rename.agentEmpty": "Indica un nombre",
+ "core.manager.rename.agentUser": "El usuario llamó a esta sesión \"{title}\" con /rename; se queda así",
  "core.manager.rename.synced": " y se sincronizó con el nombre de sesión de la CLI",
  "core.manager.rename.queued": "; la CLI está ocupada, el nombre se sincronizará con la CLI después de este turno",
  "core.manager.rename.syncFailed": " (falló la sincronización del nombre de sesión de la CLI; solo cambió el nombre de tgmux)",

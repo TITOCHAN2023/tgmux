@@ -39,6 +39,7 @@ export type IpcRequest =
   | (ScheduleIpcReq & { turn?: string })
   | ({ op: 'bots'; remote?: boolean } & SessionCred)
   | ({ op: 'handoff'; bot: string; text: string } & SessionCred)
+  | ({ op: 'rename'; name: string } & SessionCred)
   // ---- workflows (src/workflow/)
   | (WorkflowIpcReq & { turn?: string });
 

@@ -65,6 +65,8 @@ Telegram bot 無法自己建立群組（Bot API 10.5 沒有建群的方法），
 - 回條會回到你下指令的地方：話題連結或邀請連結（如果指令是在群組下的，連結會貼在該群組）。
 - 同一個群組裡有多個 bot 時，由第一個被 @ 的 bot 負責建立；沒有 @ 時，由 `bots` 中第一個在這個群組裡的 bot 負責。
 
+**會話名稱**：`/g` 空間裡的會話用空間的名稱；已有其他會話同名時，後面加上數字（`fleet`、`fleet 1`、`fleet 2`…）。群組或話題改名時，裡面的會話跟著改名，用 `/rename` 取過名字的除外。agent 清楚工作內容後，可以用 `tgmux rename '<名稱>'` 替自己的會話改名，`tgmux list` 和管理台就看得出每個會話在做什麼；用 `/rename` 取的名字不會被改掉。daemon 啟動時，會替以前沒有名稱的會話補上。
+
 **自動標題**：沒有給名稱時，會用一次便宜的 CLI 單次呼叫產生不超過 20 字的標題，並重新命名話題（真群組則是群組名稱），同時重新命名 tgmux 會話。Claude 用 `claude -p --model haiku`（不載入工具或 MCP，不儲存會話），Codex 用 `codex exec`，Antigravity、OpenCode 和 Gemini 用各自的單次模式；子行程的環境會先清掉 `TGMUX_*`、`BOTMUX_*`、`CLAUDECODE` 和 `CLAUDE_CODE_*`，並有逾時限制。失敗時會在之後的訊息重試（至少間隔 30 秒和 2 分鐘，共三次），最後退回取前 20 個字。如果 agent 啟用了沙箱、設了 `group.autoTitle.enabled: false`，或該 CLI 沒有單次模式，就直接取前 20 個字。一旦有人手動重新命名話題／群組，就不會再自動改名。
 
 ```json

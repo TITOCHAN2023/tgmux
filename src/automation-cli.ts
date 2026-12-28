@@ -73,6 +73,23 @@ export async function handoffCmd(args: string[]): Promise<number> {
   return 0;
 }
 
+/** `tgmux rename <name>`: the agent names its own session. */
+export async function renameCmd(args: string[]): Promise<number> {
+  const auth = sessionAuth();
+  if (!auth) {
+    console.error('tgmux rename only works inside a tgmux session (TGMUX_SESSION is not set)');
+    return 1;
+  }
+  const name = args.join(' ').trim();
+  if (!name || name.startsWith('-')) {
+    console.error("usage: tgmux rename '<short name>'");
+    return 1;
+  }
+  const r = await callIpc(paths.sock, { op: 'rename', ...auth, name }, 30_000);
+  console.log(r.title);
+  return 0;
+}
+
 /** `tgmux workflow ...`: inside a session (its own chat) or on the host (needs --chat for run). */
 export async function workflowCmd(args: string[]): Promise<number> {
   return workflowClient(args, {

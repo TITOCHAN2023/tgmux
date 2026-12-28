@@ -19,7 +19,7 @@ export interface SendRunnerOptions extends TuiRunnerOptions {
 }
 
 /** tgmux commands Claude may run without a permission prompt (per-process --allowedTools). */
-export const CLAUDE_ALLOWED = ['Bash(tgmux send:*)', 'Bash(tgmux history:*)', 'Bash(tgmux skill:*)', 'Bash(tgmux bots:*)'];
+export const CLAUDE_ALLOWED = ['Bash(tgmux send:*)', 'Bash(tgmux history:*)', 'Bash(tgmux skill:*)', 'Bash(tgmux bots:*)', 'Bash(tgmux rename:*)', 'Bash(tgmux list:*)'];
 
 /** Claude Code TUI (2.1.x) screen: the composer line sits under a rule; busy shows "esc to interrupt". */
 export const CLAUDE_READY = /^\s*❯(?!\s*\d+\.)/m;

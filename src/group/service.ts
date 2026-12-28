@@ -79,7 +79,18 @@ export class GroupService {
   /** Topic close / reopen, in order per conversation. */
   private topicJobs = new Map<string, Promise<unknown>>();
 
-  constructor(private d: GroupServiceDeps) {}
+  constructor(private d: GroupServiceDeps) {
+    d.store.nameFor = (target) => {
+      const rec = d.groups.spaceOf(target.chatId, target.threadId);
+      return rec && rec.titleState !== 'placeholder' ? rec.title : undefined;
+    };
+  }
+
+  /** Daemon start: name the sessions of /g groups that have no name yet (created before names were taken over). */
+  nameSessions(): void {
+    // Open sessions first: a closed one in another group must not take the plain name.
+    for (const openOnly of [true, false]) for (const rec of this.d.groups.all()) this.syncSessionTitle(rec, undefined, openOnly);
+  }
 
   /** Wire the optional hooks into other features (roles, project card, history, sessions). */
   attach(extras: GroupExtras): void {
@@ -154,7 +165,11 @@ export class GroupService {
     const rec = this.d.groups.get(keyOf(m.target));
     if (m.serviceTitle !== undefined) {
       // A person renamed the topic / chat: never auto-rename it again.
-      if (rec && rec.bot === me && m.serviceTitle && m.serviceTitle !== rec.title) this.d.groups.update(rec, { title: m.serviceTitle, titleState: 'fixed' });
+      if (rec && rec.bot === me && m.serviceTitle && m.serviceTitle !== rec.title) {
+        const old = rec.title;
+        this.d.groups.update(rec, { title: m.serviceTitle, titleState: 'fixed' });
+        this.syncSessionTitle(rec, old);
+      }
       return true;
     }
     const text = m.text.trim();
@@ -1038,8 +1053,9 @@ export class GroupService {
       const final = withPrefix(rec.prefix ?? '', title ?? truncateTitle(text, plan.maxLen));
       if ((rec.titleState as string) === 'fixed') return; // renamed by a person meanwhile
       if (final && final !== rec.title) await this.rename(rec, final);
+      const old = rec.title;
       this.d.groups.update(rec, { title: final || rec.title, titleState: 'done', titleNextAt: undefined });
-      this.syncSessionTitle(rec);
+      this.syncSessionTitle(rec, old);
     } finally {
       this.titleBusy.delete(rec.key);
     }
@@ -1056,10 +1072,10 @@ export class GroupService {
     }
   }
 
-  /** The tgmux session title follows the group / topic title. */
-  private syncSessionTitle(rec: GroupRec): void {
-    const s = this.d.store.activeFor(rec.key);
-    if (s && rec.titleState !== 'placeholder' && s.title !== rec.title) this.d.store.update(s, { title: rec.title.slice(0, 64) });
+  /** Sessions are named after their group / topic, and follow when it is renamed from `old`. */
+  private syncSessionTitle(rec: GroupRec, old?: string, openOnly = false): void {
+    if (rec.titleState === 'placeholder') return;
+    this.d.store.nameSessions((r) => (!openOnly || r.status === 'active') && this.d.groups.spaceOf(r.target.chatId, r.target.threadId) === rec, rec.title, old);
   }
 
   // ---------------------------------------------------------------- bots

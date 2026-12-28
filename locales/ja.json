@@ -1440,6 +1440,8 @@
  "core.manager.q.pickOne": "少なくとも 1 つの選択肢を選んでください",
  "core.manager.q.sendText": "テキストメッセージを送ってください",
  "core.manager.q.expiredTurnEnd": "期限切れ（ターンが終了しました）",
+ "core.manager.rename.agentEmpty": "名前を指定してください",
+ "core.manager.rename.agentUser": "ユーザーが /rename で「{title}」と名付けたため、変更しません",
  "core.manager.rename.synced": "。CLI のセッション名にも同期しました",
  "core.manager.rename.queued": "；CLI は処理中のため、このターンの後に名前を CLI へ同期します",
  "core.manager.rename.syncFailed": "（CLI のセッション名の同期に失敗しました。変わったのは tgmux 上の名前だけです）",
