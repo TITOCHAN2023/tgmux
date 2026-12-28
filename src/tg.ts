@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { keepPolling } from './polling.js';
 import { loopbackHint } from './dashboard/public-url.js';
 import http from 'node:http';
 import https from 'node:https';
@@ -933,13 +934,15 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   if (hooks.lifecycle !== false) await manager.restore();
   // Long polling: no public endpoint or webhook needed.
-  // A polling failure (401 revoked token, 409 another poller) rejects bot.start(): log it instead of
-  // crashing the daemon (and every other bot with it).
-  bot
-    .start({ allowed_updates: ['message', 'edited_message', 'callback_query', 'stopped_message_generation', 'my_chat_member'], onStart: () => log('telegram: polling') })
-    .catch((e) => warn(`telegram${hooks.bot?.name ? ` (${hooks.bot.name})` : ''}: polling stopped: ${e?.description ?? e?.message ?? e}`));
+  // A polling failure (409 another poller) is retried; it never crashes the daemon (and every other bot with it).
+  const polling = keepPolling({
+    start: () => bot.start({ allowed_updates: ['message', 'edited_message', 'callback_query', 'stopped_message_generation', 'my_chat_member'], onStart: () => log('telegram: polling') }),
+    warn,
+    label: hooks.bot?.name ? ` (${hooks.bot.name})` : '',
+  });
 
   return async () => {
+    polling.stop();
     boundTelegramCalls();
     accessEvents.off('admins', onAdmins);
     offMenu?.();

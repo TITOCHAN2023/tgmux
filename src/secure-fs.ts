@@ -65,7 +65,18 @@ export function appendPrivate(file: string, data: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | NOFOLLOW, 0o600);
   try {
-    fs.writeSync(fd, data);
+    const buf = Buffer.from(data, 'utf8');
+    const before = fs.fstatSync(fd).size;
+    let done = 0;
+    try {
+      while (done < buf.length) done += fs.writeSync(fd, buf, done); // a full disk can also write only a part
+    } catch (e) {
+      // Take back a partial line, unless someone else appended after it: the next append would be glued to it.
+      try {
+        if (done && fs.fstatSync(fd).size === before + done) fs.ftruncateSync(fd, before);
+      } catch {}
+      throw e;
+    }
   } finally {
     fs.closeSync(fd);
   }

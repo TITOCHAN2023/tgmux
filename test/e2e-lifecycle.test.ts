@@ -9,10 +9,17 @@ import { after, before, test } from 'node:test';
 import { E2E, OWNER, waitFor } from './fixtures/e2e.ts';
 
 const e = new E2E('life');
+let conflict = true;
+let refused = 0;
+let polled = 0;
 before(async () => {
-  // A second bot whose polling is refused (409: another poller): logged, the daemon keeps running.
+  // A second bot whose polling is refused at first (409: another poller): logged, retried, the daemon keeps running.
   e.tg.overrides.getUpdates = (bot) => {
-    if (bot.username === 'brokenbot') throw { code: 409, description: 'Conflict: terminated by other getUpdates request' };
+    if (bot.username === 'brokenbot' && conflict) {
+      refused++;
+      throw { code: 409, description: 'Conflict: terminated by other getUpdates request' };
+    }
+    if (bot.username === 'brokenbot') polled++;
     return undefined;
   };
   await e.start({ extraBots: { broken: ['333333:CCCC', 'brokenbot'] } });
@@ -33,11 +40,14 @@ function assertCleanExit(code: number | null, ms: number): void {
 let cookie = '';
 let csrf = '';
 
-test('a bot whose polling fails is logged; the daemon and the other bot keep working', async () => {
-  await waitFor(() => /polling stopped/.test(e.out), 15000, 'polling failure logged');
+test('a bot whose polling fails is logged and polls again once the conflict is over; the other bot keeps working', async () => {
+  await waitFor(() => /polling failed: Conflict/.test(e.out), 15000, 'polling failure logged');
   e.say('echo still-alive');
   await e.waitMsg(/still-alive/);
   assert.equal(e.proc?.exitCode, null);
+  assert.ok(refused >= 1);
+  conflict = false;
+  await waitFor(() => polled > 0, 20000, 'the refused bot polls again');
 });
 
 test('dashboard: token login sets a cookie; /api/me, /api/sessions, /api/overview; CSRF enforced', async () => {

@@ -62,22 +62,26 @@ export class LocalHistory implements HistoryBackend {
   appendSync(events: HistoryEvent[]): { accepted: number; duplicates: number } {
     let accepted = 0;
     let duplicates = 0;
-    const byFile = new Map<string, string[]>();
+    const byFile = new Map<string, { lines: string[]; revs: Map<string, number> }>();
     for (const e of events) {
       const file = this.fileOf(e.bot, e.chatId);
-      const idx = this.indexOf(file);
-      const prev = idx.get(e.key);
+      const add = byFile.get(file) ?? { lines: [], revs: new Map<string, number>() };
+      const prev = add.revs.get(e.key) ?? this.indexOf(file).get(e.key);
       if (prev !== undefined && prev >= e.rev) {
         duplicates++;
         continue;
       }
-      idx.set(e.key, e.rev);
       accepted++;
-      const lines = byFile.get(file) ?? [];
-      lines.push(JSON.stringify(e));
-      byFile.set(file, lines);
+      add.revs.set(e.key, e.rev);
+      add.lines.push(JSON.stringify(e));
+      byFile.set(file, add);
     }
-    for (const [file, lines] of byFile) appendPrivate(file, lines.join('\n') + '\n');
+    // Known only once written: after a failed write (disk full) the sender's retry must not count as a duplicate.
+    for (const [file, add] of byFile) {
+      appendPrivate(file, add.lines.join('\n') + '\n');
+      const idx = this.indexOf(file);
+      for (const [key, rev] of add.revs) idx.set(key, rev);
+    }
     return { accepted, duplicates };
   }
 

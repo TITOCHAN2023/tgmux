@@ -5,7 +5,7 @@ import { warn } from '../log.js';
 import { readPrivateFile } from '../secure-fs.js';
 import { HubClient, tlsFetch, type HubTlsFiles } from './hub-client.js';
 import { LocalHistory, type Retention } from './local.js';
-import type { HistoryBackend, HistoryEvent, HistoryQuery } from './types.js';
+import { tail, type HistoryBackend, type HistoryEvent, type HistoryQuery } from './types.js';
 
 export * from './types.js';
 export { LocalHistory } from './local.js';
@@ -14,6 +14,16 @@ export { HubClient, tlsFetch } from './hub-client.js';
 export interface HistoryConfig extends Retention {
   /** Default true. */
   enabled?: boolean;
+}
+
+/** Two answers to one query as one: the newest revision of each message, the last `limit` in time order. */
+export function mergeEvents(a: HistoryEvent[], b: HistoryEvent[], limit: number | undefined): HistoryEvent[] {
+  const latest = new Map<string, HistoryEvent>();
+  for (const e of [...a, ...b]) {
+    const p = latest.get(e.key);
+    if (!p || p.rev < e.rev) latest.set(e.key, e);
+  }
+  return tail([...latest.values()], limit);
 }
 
 /**
@@ -65,7 +75,9 @@ export class HistoryService implements HistoryBackend {
   async query(q: HistoryQuery): Promise<HistoryEvent[]> {
     if (this.hub) {
       try {
-        return await this.hub.query(q);
+        const remote = await this.hub.query(q);
+        // The hub does not have everything yet (or refused some): add what this machine recorded itself.
+        return this.hub.pending() || this.hub.hasRejected ? mergeEvents(remote, this.local.querySync(q), q.limit) : remote;
       } catch (e: any) {
         warn('hub read failed, using local history:', e?.message);
       }
