@@ -4,7 +4,7 @@ Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
 Excalifont (excalifont.woff2)
 Copyright (c) 2024 by Excalidraw. All rights reserved. (https://plus.excalidraw.com/excalifont)
 
-Tgmux Hand CJK (hand-cjk.woff2): the characters of the page titles, cut from Xiaolai
+Tgmux Hand CJK (hand-cjk.woff2): the characters of the overview headline, cut from Xiaolai
 Copyright 2020-2024 LXGW (https://github.com/lxgw/kose-font)
 Copyright 2014 Nozomi Seto (https://ja.osdn.net/projects/setofont/)
 

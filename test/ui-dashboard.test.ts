@@ -237,7 +237,7 @@ test('dashboard i18n: catalogs and i18n.js are served; pages carry data-i18n', a
   assert.match(html, /data-i18n="login.title"/);
 });
 
-test('dashboard fonts: served with a cache, allowed by the CSP, and the handwriting has every title character', async () => {
+test('dashboard fonts: served with a cache, allowed by the CSP, and the handwriting has every character of the headline', async () => {
   for (const f of ['inter', 'excalifont', 'hand-cjk']) {
     const r = await fetch(`${base}/assets/fonts/${f}.woff2`);
     assert.equal(r.status, 200, f);
@@ -249,5 +249,5 @@ test('dashboard fonts: served with a cache, allowed by the CSP, and the handwrit
   assert.match((await fetch(`${base}/`)).headers.get('content-security-policy')!, /font-src 'self'/);
   const { handCharacters } = await import('../scripts/fonts.mts');
   const have = new Set(fs.readFileSync(new URL('../web/dashboard/fonts/hand-cjk.txt', import.meta.url), 'utf8'));
-  assert.deepEqual([...handCharacters()].filter((c) => !have.has(c)), [], 'a title changed: run scripts/fonts.mts');
+  assert.deepEqual([...handCharacters()].filter((c) => !have.has(c)), [], 'the headline changed: run scripts/fonts.mts');
 });
