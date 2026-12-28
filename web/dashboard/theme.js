@@ -17,14 +17,17 @@
   system.addEventListener('change', apply);
   apply();
   document.addEventListener('DOMContentLoaded', () => {
-    const sel = document.getElementById('theme');
-    if (!sel) return;
-    sel.value = choice();
-    sel.addEventListener('change', () => {
-      try {
-        localStorage.setItem(KEY, sel.value);
-      } catch {}
-      apply();
-    });
+    const buttons = [...document.querySelectorAll('[data-theme-set]')];
+    const mark = () => buttons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeSet === choice())));
+    mark();
+    for (const b of buttons) {
+      b.addEventListener('click', () => {
+        try {
+          localStorage.setItem(KEY, b.dataset.themeSet);
+        } catch {}
+        apply();
+        mark();
+      });
+    }
   });
 })();
