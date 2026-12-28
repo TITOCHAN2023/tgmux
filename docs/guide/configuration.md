@@ -23,7 +23,7 @@ The data directory is `~/.tgmux` unless `TGMUX_HOME` is set.
 | `showUsageInFooter` | `true` | Show input / output tokens and context use at the end of a reply, when the CLI reports them |
 | `streamMode` | `auto` | How replies stream: `auto`, `edit`, `draft`, `rich`. See [Status and screenshots](status-and-screenshots.md#streaming-streammode) |
 | `screenshot` | auto-detected | `fonts` (`mono`, `cjk`, `emoji` font paths), `fontSize` (14), `scale` (1.5), `intervalMs` (10000), `defaultMode` (`screenshot` or `hidden`), `update` (`resend` or `edit`) |
-| `locale` | `en` (see below) | Interface language: `en`, `zh-TW` or `auto`. Also per bot: `bots[].locale` |
+| `locale` | `en` (see below) | Interface language: `en`, `zh-TW`, `zh-CN`, `ja`, `ko`, `es` or `auto`. Also per bot: `bots[].locale` |
 | `timezone` | host time zone | IANA time zone for schedules (e.g. `Asia/Taipei`). `TGMUX_TIMEZONE` wins |
 | `workCalendar` | `~/.tgmux/work-calendar.json` | Holiday file for `--workdays`; see [Schedules](schedules.md#advanced-options) |
 | `schedule` | — | `{"permissions": {"create", "manage", "claim"}}`; see [Schedules](schedules.md#advanced-options) |
@@ -82,13 +82,16 @@ Set `HTTPS_PROXY` (or `TGMUX_PROXY`, which wins; `https_proxy` and `ALL_PROXY` a
 
 tgmux speaks English and Traditional Chinese (`en`, `zh-TW`).
 
-- **Per chat**: `/lang en|zh-TW|auto|reset` sets the language of the current chat (`reset` removes the chat override).
-- **Config**: `locale` sets it globally, `bots[].locale` per bot. `auto` follows the sender's Telegram app language: `zh*` becomes `zh-TW`, anything else `en`.
+- **Per chat**: `/lang <code>|auto|reset` sets the language of the current chat (`reset` removes the chat override); `/lang` alone lists the languages.
+- **Config**: `locale` sets it globally, `bots[].locale` per bot. `auto` follows the sender's Telegram app language, or English when tgmux does not have it. Simplified script and `zh-CN` / `zh-SG` / `zh-MY` become `zh-CN`, other Chinese `zh-TW`.
 - **Priority**: chat > bot > global > default.
-- **Default**: a new install uses English, or Traditional Chinese when `LANG` / `TGMUX_LOCALE` starts with `zh`. An existing config without `locale` keeps Traditional Chinese, so upgrades do not change what you see.
+- **Default**: a new install follows `LANG` / `TGMUX_LOCALE`, else English. An existing config without `locale` keeps Traditional Chinese, so upgrades do not change what you see.
 - **CLI output** follows the config `locale`, else `LANG`.
 - **Dashboard**: language switch in the header.
-- **Agent prompts**: the routing prompts given to the agent follow the chat language.
+- **Agent prompts**: the routing prompts given to the agent are Chinese in Chinese chats and English in all others.
+- **Quality**: English and Traditional Chinese are written by hand. Simplified Chinese is converted from Traditional; Japanese, Korean and Spanish are machine translated. A text that a language lacks is shown in English. Corrections are welcome.
+
+To add a language: add it to `LOCALE_INFO` in `src/i18n/types.ts` and to `LOCALE_NAMES` in `web/dashboard/i18n.js`. Then `node --import tsx scripts/i18n.mts missing <code> todo.json` writes the texts to translate, and `... import <code> todo.json` adds them. The same two commands fill in texts added later.
 
 ## Environment variables
 

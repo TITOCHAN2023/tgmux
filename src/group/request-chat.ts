@@ -11,7 +11,7 @@
  * The button works in private chats only.
  */
 import crypto from 'node:crypto';
-import { t } from '../i18n/index.js';
+import { SUPPORTED_LOCALES, t } from '../i18n/index.js';
 import type { GroupBotApi } from './backends.js';
 
 /** ChatAdministratorRights asked for the bot (and, as a superset requirement, the user). */
@@ -70,7 +70,7 @@ export function requestChatKeyboard(requestId: number, o: { forum?: boolean } = 
 /** Is this text the cancel button (in any locale: the keyboard may predate a /lang switch)? */
 export function isCancelLabel(text: string): boolean {
   const s = text.trim();
-  return !!s && (['en', 'zh-TW'] as const).some((l) => t('automation.group.rc.cancel', undefined, l) === s);
+  return !!s && SUPPORTED_LOCALES.some((l) => t('automation.group.rc.cancel', undefined, l) === s);
 }
 
 export const REMOVE_KEYBOARD = { remove_keyboard: true };

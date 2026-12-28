@@ -20,6 +20,7 @@
     "dist/",
     "scripts/run.sh",
     "web/",
+    "locales/",
     "docs/pricing.example.json",
     "install.sh",
     "THIRD_PARTY_NOTICES.md"

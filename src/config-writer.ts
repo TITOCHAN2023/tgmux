@@ -19,7 +19,7 @@ import { EventEmitter } from 'node:events';
 import { accessEvents } from './admin.js';
 import { audit } from './audit.js';
 import { BUILTIN_AGENTS, ensureHome, paths, type Config } from './config.js';
-import { hasKey, t, tDyn } from './i18n/index.js';
+import { hasKey, SUPPORTED_LOCALES, t, tDyn } from './i18n/index.js';
 
 /** When a change takes effect. */
 export type ApplyMode = 'live' | 'new-sessions' | 'restart';
@@ -125,7 +125,7 @@ function budgetCheck(v: unknown): string | undefined {
   if (b.warnAt !== undefined && (typeof b.warnAt !== 'number' || b.warnAt <= 0 || b.warnAt >= 1)) return t('dashboard.config.err.warnAt');
 }
 
-const LOCALE_SETTINGS = ['en', 'zh-TW', 'auto'];
+const LOCALE_SETTINGS: string[] = [...SUPPORTED_LOCALES, 'auto'];
 
 /** Settings page groups; the id is stable, the name follows the request's locale. */
 export type ConfigGroupId = 'access' | 'sessions' | 'messages' | 'groups' | 'schedules' | 'history' | 'budgets' | 'dashboard' | 'monitoring' | 'common' | 'security';

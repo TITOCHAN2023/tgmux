@@ -31,7 +31,7 @@ import plugins from './tabs/plugins.js';
 import decisions from './tabs/decisions.js';
 import modelProxy from './tabs/model-proxy.js';
 import { openPalette } from './palette.js';
-import { t as tr, applyI18n, choice, initialLocale, locale, setLocale, useLocale } from './i18n.js';
+import { t as tr, applyI18n, choice, initialLocale, locale, LOCALES, LOCALE_NAMES, setLocale, useLocale } from './i18n.js';
 
 /** Navigation order and groups (botmux nav-items: overview / collab / staff / analytics / admin). */
 export const TABS = [
@@ -138,6 +138,7 @@ async function miniAppLogin(initData) {
 function langSwitch() {
   const sel = $('lang');
   if (!sel) return;
+  sel.prepend(...LOCALES.map((l) => el('option', { value: l, text: LOCALE_NAMES[l] })));
   sel.value = choice() || 'auto';
   sel.addEventListener('change', () => {
     setLocale(sel.value);

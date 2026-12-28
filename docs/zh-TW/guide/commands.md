@@ -81,7 +81,7 @@
 | `/dash` | 以 Telegram Mini App 開啟管理後台 |
 | `/dash local\|public [port]` | 監聽模式：只限本機（自己接 tunnel）／對外開放（管理者，立即生效） |
 | `/dash url [<網域>\|<ip:port>\|off]` | 連結使用的自訂網址；不帶參數時顯示目前設定並測試 |
-| `/lang en\|zh-TW\|auto\|reset` | 這個聊天室的介面語言；見[設定](configuration.md#語言) |
+| `/lang <code>\|auto\|reset` | 這個聊天室的介面語言；見[設定](configuration.md#語言) |
 | `/pair <code>` | 用配對碼加入白名單 |
 | `/admin …` | 僅限管理者，見下方 |
 | `/help` | 指令清單 |

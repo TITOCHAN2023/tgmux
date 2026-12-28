@@ -399,9 +399,15 @@ test('i18n: a chat set to English gets English command output (no CJK), zh-TW ch
   assert.match((await m.command(E, 'lang', 'en'))!, /English|en/);
   const help = (await m.command(E, 'help', ''))!;
   assert.match(help, /\/new \[path\] start a new session/);
-  assert.match(help, /\/lang en\|zh-TW\|auto/);
+  // Replies are HTML: Telegram refuses the whole message over one stray "<".
+  const tags = (h: string) => h.replace(/<\/?(b|i|u|code|pre|a)\b[^<>]*>/g, '');
+  for (const l of ['zh-TW', 'zh-CN', 'ja', 'ko', 'es', 'en']) {
+    await m.command(E, 'lang', l);
+    for (const out of [await m.command(E, 'help', ''), await m.command(E, 'lang', ''), await m.command(E, 'lang', '<x>')]) assert.doesNotMatch(tags(out!), /[<>]/, l);
+  }
+  assert.match(help, /\/lang &lt;language code&gt;\|auto/);
   assert.doesNotMatch(help, CJK);
-  assert.match((await m.command(T, 'help', ''))!, /\/new \[路徑\] 開新會話[\s\S]*\/lang en\|zh-TW\|auto/);
+  assert.match((await m.command(T, 'help', ''))!, /\/new \[路徑\] 開新會話[\s\S]*\/lang &lt;[^&]+&gt;\|auto/);
   assert.equal(await m.command(E, 'stop', ''), 'No turn is running.');
   assert.match((await m.command(E, 'status', ''))!, /^No session here yet\./);
   await m.onMessage({ target: E, text: 'hello' });

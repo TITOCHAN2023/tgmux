@@ -3,35 +3,41 @@
 // Same template syntax as src/i18n/format.ts: `{name}` and `{n, plural, =0 {…} one {# x} other {# xs}}`.
 
 export const LANG_KEY = 'tgmux_lang';
-export const LOCALES = ['en', 'zh-TW'];
+/** Shipped languages, each named in itself (same list as src/i18n/types.ts; test/i18n.test.ts compares them). */
+export const LOCALE_NAMES = { en: 'English', 'zh-TW': '繁體中文', 'zh-CN': '简体中文', ja: '日本語', ko: '한국어', es: 'Español' };
+export const LOCALES = Object.keys(LOCALE_NAMES);
 
-/** Resolved UI locale ('en' | 'zh-TW'). */
+/** Resolved UI locale. */
 export let locale = 'zh-TW';
 let catalog = {};
 
-/** Stored choice: 'en' | 'zh-TW' | 'auto' | '' (not chosen). */
+/** Stored choice: a locale, 'auto' or '' (not chosen). */
 export function choice() {
   try {
     const v = localStorage.getItem(LANG_KEY) || '';
-    return v === 'en' || v === 'zh-TW' || v === 'auto' ? v : '';
+    return LOCALES.includes(v) || v === 'auto' ? v : '';
   } catch {
     return '';
   }
 }
 
-/** navigator.language → locale: zh* → zh-TW, anything else → en. */
-export function browserLocale() {
-  const l = (navigator.languages && navigator.languages[0]) || navigator.language || '';
-  return /^zh/i.test(l) ? 'zh-TW' : 'en';
+/** The shipped locale for a language tag, or ''. Hans / mainland China / Singapore / Malaysia → zh-CN, other Chinese → zh-TW. */
+function match(tag) {
+  const v = String(tag || '').toLowerCase().replace(/_/g, '-');
+  const lang = v.split('-')[0];
+  if (lang === 'zh') return /-(hans|cn|sg|my)\b/.test(v) && !/-hant\b/.test(v) ? 'zh-CN' : 'zh-TW';
+  return LOCALES.find((l) => l === lang) || '';
 }
 
-/** 'en' | 'zh-TW' | 'auto' | anything → a supported locale. */
+/** The first of the browser's languages that tgmux has, else en. */
+export function browserLocale() {
+  const all = navigator.languages?.length ? navigator.languages : [navigator.language];
+  return all.map(match).find(Boolean) || 'en';
+}
+
+/** A tag or 'auto' → a supported locale; anything else → ''. */
 export function normalize(v) {
-  const s = String(v || '').replace('_', '-');
-  if (/^zh/i.test(s)) return 'zh-TW';
-  if (/^en/i.test(s)) return 'en';
-  if (s === 'auto') return browserLocale();
-  return '';
+  return v === 'auto' ? browserLocale() : match(v);
 }
 
 const rulesCache = new Map();
@@ -136,32 +142,34 @@ function setCookie(loc) {
 export async function useLocale(loc) {
   const l = LOCALES.includes(loc) ? loc : 'en';
   try {
-    const r = await fetch(`/assets/i18n/${l}.json`, { credentials: 'same-origin' });
-    catalog = r.ok ? await r.json() : {};
+    const get = (x) => fetch(`/assets/i18n/${x}.json`, { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : {}));
+    // Texts a language does not have yet are shown in English.
+    const [base, own] = await Promise.all([l === 'en' || l === 'zh-TW' ? {} : get('en'), get(l)]);
+    catalog = { ...base, ...own };
   } catch {
     catalog = {};
   }
   locale = l;
-  document.documentElement.lang = l === 'zh-TW' ? 'zh-Hant-TW' : 'en';
+  document.documentElement.lang = ({ 'zh-TW': 'zh-Hant-TW', 'zh-CN': 'zh-Hans-CN' })[l] || l;
   setCookie(l);
   return l;
 }
 
 /**
- * Initial locale: stored choice (en | zh-TW), 'auto' → browser; nothing stored → the server's
+ * Initial locale: stored choice, 'auto' → browser; nothing stored → the server's
  * locale (serverLocale, from /api/me) when given, else the browser language.
  */
 export function initialLocale(serverLocale) {
   const c = choice();
-  if (c === 'en' || c === 'zh-TW') return c;
   if (c === 'auto') return browserLocale();
+  if (c) return c;
   return normalize(serverLocale) || browserLocale();
 }
 
-/** Store the user's choice ('en' | 'zh-TW' | 'auto'). */
+/** Store the user's choice (a locale or 'auto'). */
 export function setLocale(v) {
   try {
-    if (v === 'en' || v === 'zh-TW' || v === 'auto') localStorage.setItem(LANG_KEY, v);
+    if (LOCALES.includes(v) || v === 'auto') localStorage.setItem(LANG_KEY, v);
     else localStorage.removeItem(LANG_KEY);
   } catch {
     /* storage disabled */

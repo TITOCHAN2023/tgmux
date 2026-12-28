@@ -24,7 +24,7 @@ import type { CommandMeta, RouteMessage } from './group/types.js';
 import type { ChatCmdCtx, ChatTgHooks, UserRef, Verdict } from './chatcmd/types.js';
 // ---- events (src/events.ts) / integrations (src/hooks/telegram.ts, src/voice/)
 import { onMyChatMember } from './hooks/telegram.js';
-import { getDefaultLocale, SUPPORTED_LOCALES, t, withLocale, type Locale } from './i18n/index.js';
+import { getDefaultLocale, localeInfo, SUPPORTED_LOCALES, t, withLocale, type Locale } from './i18n/index.js';
 import { rememberLanguageCode } from './i18n/resolve.js';
 import { batchMarkdown, InboundCoalescer } from './inbound.js'; // ---- chatcore
 
@@ -1019,9 +1019,12 @@ export class CommandMenus {
     this.sent = this.fingerprint(this.base);
     await this.bot.api.setMyCommands(this.list(getDefaultLocale())).catch((e) => warn('setMyCommands', e.message));
     if (typeof this.base === 'function') {
-      // Users whose Telegram app language is zh* / en see that list (Telegram matches ISO 639-1 codes).
+      // Users whose Telegram app is in one of our languages see that list (Telegram matches ISO 639-1 codes).
       for (const loc of SUPPORTED_LOCALES) {
-        await this.bot.api.setMyCommands(this.list(loc), { language_code: loc === 'zh-TW' ? 'zh' : 'en' }).catch((e) => warn(`setMyCommands (${loc})`, e.message));
+        // Telegram has one "zh": it gets the Chinese this installation uses.
+        const code = loc === 'zh-CN' || loc === 'zh-TW' ? (loc === (getDefaultLocale() === 'zh-CN' ? 'zh-CN' : 'zh-TW') ? 'zh' : undefined) : localeInfo(loc).menuCode;
+        if (!code) continue;
+        await this.bot.api.setMyCommands(this.list(loc), { language_code: code as 'en' }).catch((e) => warn(`setMyCommands (${loc})`, e.message));
       }
     }
     // Demoted while the daemon was down: their private menu still lists /admin. Telegram keeps

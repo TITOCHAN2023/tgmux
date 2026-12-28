@@ -31,7 +31,7 @@ export const zhTW = {
   'cli.setup.perm.bypassPermissions': '全部自動允許，只建議在隔離環境使用',
   'cli.setup.needsValue': '{flag} 需要一個值',
   'cli.setup.badUserId': '--allowed-users：{id} 不是 Telegram user id',
-  'cli.setup.badLocale': '--locale 只能是 en、zh-TW 或 auto（收到 {value}）',
+  'cli.setup.badLocale': '--locale 只能是 {list} 或 auto（收到 {value}）',
   'cli.setup.unknownFlag': '不認得的參數：{flag}（tgmux setup --help）',
   'cli.setup.help': `tgmux setup — 互動式設定（語言、token、預設 agent、工作目錄、權限模式、配對碼）
 
@@ -45,7 +45,7 @@ export const zhTW = {
     --cwd <路徑>               預設工作目錄（必須已存在）
     --permission-mode <模式>   default | acceptEdits | plan | bypassPermissions
     --allowed-users <id,...>   直接加入白名單（第一位成為管理者）
-    --locale <en|zh-TW|auto>   介面語言（auto = 跟隨每位 Telegram 使用者的 App 語言）
+    --locale <code|auto>       介面語言（auto = 跟隨每位 Telegram 使用者的 App 語言）
     --skip-verify              不呼叫 Telegram getMe 驗證 token
     --no-pair                  不產生配對碼
     --start                    完成後在背景啟動 daemon
@@ -121,7 +121,6 @@ export const zhTW = {
   'cli.setup.pairLater': 'daemon 啟動後，執行 tgmux pair 取得配對碼。',
   'cli.setup.askService': '開機時自動啟動 tgmux、當掉自動重啟嗎？（tgmux service install）',
   'cli.setup.langQuestion': '語言 / Language',
-  'cli.setup.langNameZh': '繁體中文 (zh-TW)',
   'cli.setup.langAuto': 'auto：跟隨每位 Telegram 使用者的 App 語言',
   'cli.setup.tokenTaken': '這是已有的 bot「{name}」的 token；每個 bot 要用自己的 token（到 @BotFather /newbot 再建一個）',
   'cli.setup.otherBot': '⚠️ 這個 token 屬於另一個 bot（{id}），不是目前的「{name}」（id {old}）。取代後，{name} 會離線，它的 {groups} 個群組都連不上。',
@@ -352,7 +351,7 @@ export const en: Record<keyof typeof zhTW, string> = {
   'cli.setup.perm.bypassPermissions': 'Allow everything automatically; only for isolated environments',
   'cli.setup.needsValue': '{flag} needs a value',
   'cli.setup.badUserId': '--allowed-users: {id} is not a Telegram user id',
-  'cli.setup.badLocale': '--locale must be en, zh-TW or auto (got {value})',
+  'cli.setup.badLocale': '--locale must be one of {list} or auto (got {value})',
   'cli.setup.unknownFlag': 'Unknown option: {flag} (tgmux setup --help)',
   'cli.setup.help': `tgmux setup — interactive setup (language, token, default agent, working directory, permission mode, pairing code)
 
@@ -366,7 +365,7 @@ Scripted use (no questions):
     --cwd <path>               default working directory (must exist)
     --permission-mode <mode>   default | acceptEdits | plan | bypassPermissions
     --allowed-users <id,...>   add to the allow-list directly (the first becomes an admin)
-    --locale <en|zh-TW|auto>   interface language (auto = each Telegram user's app language)
+    --locale <code|auto>       interface language (auto = each Telegram user's app language)
     --skip-verify              don't verify the token with Telegram getMe
     --no-pair                  don't create a pairing code
     --start                    start the daemon in the background when done
@@ -442,7 +441,6 @@ The code is valid for {minutes} min (until {until}) and works once. The first pe
   'cli.setup.pairLater': 'Once the daemon is running, run tgmux pair for a pairing code.',
   'cli.setup.askService': 'Start tgmux on boot and restart it after a crash? (tgmux service install)',
   'cli.setup.langQuestion': 'Language',
-  'cli.setup.langNameZh': '繁體中文 (zh-TW)',
   'cli.setup.langAuto': 'auto: follow each Telegram user\'s app language',
   'cli.setup.tokenTaken': 'This token belongs to the bot "{name}", which is already set up; every bot needs its own token (create another one with @BotFather /newbot)',
   'cli.setup.otherBot': '⚠️ This token belongs to a different bot ({id}), not to "{name}" (id {old}). Replacing it takes {name} offline, and its {groups, plural, one {# group} other {# groups}} with it.',

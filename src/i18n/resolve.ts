@@ -1,16 +1,16 @@
 /**
  * Which locale a chat sees. Priority:
- *   1. per-chat setting (/lang en|zh-TW|auto, ChatSettings.locale)
+ *   1. per-chat setting (/lang <language>|auto, ChatSettings.locale)
  *   2. per-bot config `locale`
  *   3. global config `locale`
- *   4. when the first setting found is "auto": Telegram from.language_code (zh* → zh-TW, else en)
+ *   4. when the first setting found is "auto": Telegram from.language_code (else en)
  *   5. the process default (en for fresh installs, zh-TW when an existing config has no locale)
  *
  * The manager registers a resolver for targets (it owns the store and config), so code that
  * only has a Target (scheduler, IPC, session events) can run in the chat's locale.
  */
 import { currentLocale, getDefaultLocale, withLocale } from './index.js';
-import { type Locale, type LocaleSetting, isLocaleSetting, localeFromLanguageCode, parseLocaleSetting } from './types.js';
+import { type Locale, type LocaleSetting, isLocaleSetting, localeFromEnv, localeFromLanguageCode, parseLocaleSetting } from './types.js';
 
 export interface LocaleInputs {
   chat?: LocaleSetting | string;
@@ -39,11 +39,9 @@ export function defaultLocaleFor(configLocale: unknown, configExists: boolean, e
   const fromEnv = (): Locale | undefined => {
     const t = parseLocaleSetting(env.TGMUX_LOCALE);
     if (t && t !== 'auto') return t;
-    const v = env.LC_ALL || env.LC_MESSAGES || env.LANG;
-    if (!v || v === 'C' || v === 'POSIX' || v.startsWith('C.')) return undefined;
-    return v.toLowerCase().startsWith('zh') ? 'zh-TW' : 'en';
+    return localeFromEnv(env);
   };
-  if (set === 'en' || set === 'zh-TW') return set;
+  if (set && set !== 'auto') return set;
   if (set === 'auto') return fromEnv() ?? 'en';
   if (configExists) return 'zh-TW';
   return fromEnv() ?? 'en';
