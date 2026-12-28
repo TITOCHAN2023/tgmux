@@ -42,6 +42,7 @@ import { sanitizePerBotEnv } from '../core/per-bot-env.js';
 import { hasInstalledSessionReadyHook, installHook } from '../hook-installer.js';
 import { hookCommandFor } from '../hook-command.js';
 import { readStatuslineSnapshot } from '../services/statusline-snapshot.js';
+import { archiveZcodeSessionMarker } from '../services/zcode-session.js';
 import { resolveBotmuxDataDir } from '../core/data-dir.js';
 import { lookupCliDisplayName } from '../cli/display-names.js';
 import { tmuxHasSession, TMUX_SOCKET } from '../../runners/tmux.js';
@@ -87,6 +88,8 @@ const VERSIONED_CLIS = new Set(['antigravity', 'opencode', 'opencode2']);
  */
 const KEEPS_RULES = new Set(['claude-code', 'codex', 'antigravity']);
 /** The CLI's own commands that start an empty conversation in the same process. */
+/** Launched with the session id tgmux picked (`--session-id`, `--set-session`, `--session`): the id is known from the start. */
+const PINS_SESSION_ID = new Set(['claude-code', 'seed', 'relay', 'genius', 'coco', 'mtr', 'codem', 'ebsd']);
 const CLEARS_CONTEXT = /^\/(?:clear|new|reset)(?:\s|$)/;
 const SLASH_COMMAND = /^\/[\w:-]+(?:\s|$)/;
 const TRANSCRIPT_TERMINAL_GRACE_MS = 30_000;
@@ -159,6 +162,8 @@ export class AdapterRunner implements Runner {
       log(`adapter: reattach ${this.o.sessionName} (${this.adapter.id})`);
       this.cliSessionId = this.o.resumeId;
       this.pinTranscript();
+      // The ZCode adapter learns its receipt id from buildArgs, which a reattach does not run.
+      if (this.adapter.id === 'zcode') this.adapter.buildArgs({ sessionId: this.zcodeSession(true), resume: false } as Parameters<CliAdapter['buildArgs']>[0]);
       this.backend.reattach();
       this.ready = true;
       this.detector.adoptPromptReady();
@@ -173,7 +178,7 @@ export class AdapterRunner implements Runner {
   /** botmux structured bridge (adapter `bridgeSpec`): CoT, native session id, transcript turn terminal, usage. */
   private startBridge(reattached: boolean): void {
     const spec = this.adapter.bridgeSpec;
-    if (!spec || this.adapter.id === 'claude-code') return;
+    if (!spec || this.adapter.claudeDataDir) return; // the Claude family is read by startCot()
     this.bridge = new StructuredBridge({
       spec,
       cwd: this.o.cwd,
@@ -219,6 +224,7 @@ export class AdapterRunner implements Runner {
     this.programStatus = programStatusEnabledForLaunch(a, { cliVersion, env: { ...this.o.env, ...agentEnv } as Record<string, string> });
     const model = typeof this.o.agentOptions?.model === 'string' ? this.o.agentOptions.model : undefined;
     const effort = await this.launchEffort(model);
+    const zcodeSession = a.id === 'zcode' ? this.zcodeSession(resume) : undefined;
     const args = withTgmuxSystemPrompt(this.o.systemPrompt, () =>
       a.buildArgs({
         sessionId,
@@ -237,7 +243,7 @@ export class AdapterRunner implements Runner {
         bypassHookTrust: true,
         hideRateLimitModelNudge: true,
         // Codex does not hand its env to shell commands by default: `tgmux send` needs the session.
-        shellSubprocessEnv: { TGMUX_SESSION: this.o.env.TGMUX_SESSION, TGMUX_SOCK: this.o.env.TGMUX_SOCK, TGMUX_HOME: this.o.env.TGMUX_HOME },
+        shellSubprocessEnv: { TGMUX_SESSION: this.o.env.TGMUX_SESSION, TGMUX_SOCK: this.o.env.TGMUX_SOCK, TGMUX_HOME: this.o.env.TGMUX_HOME, ...(zcodeSession ? { TGMUX_ZCODE_SESSION: zcodeSession } : {}) },
         onResumeTarget: (sid: string) => {
           this.backend.expectedCodexSessionId = sid;
         },
@@ -246,7 +252,7 @@ export class AdapterRunner implements Runner {
     // tgmux: without bypass, keep tgmux's configured permission mode and let its own commands through.
     if (disableCliBypass && this.hints.allowedTools) args.push('--permission-mode', this.o.permissionMode, '--allowedTools', ...this.hints.allowedTools);
     args.push(...passArgs);
-    if (a.id === 'claude-code') {
+    if (PINS_SESSION_ID.has(a.id)) {
       // Claude takes the id tgmux picks (--session-id); a fork gets its id from SessionStart.
       if (!forkSession) this.cliSessionId = sessionId;
     } else {
@@ -264,6 +270,7 @@ export class AdapterRunner implements Runner {
       const shadowed = resolveShadowedStatusLine({ workingDir: this.o.cwd, userSettingsPath: `${DEFAULT_CLAUDE_DATA_DIR}/settings.json` });
       if (shadowed.command) inject.TGMUX_STATUSLINE_CHAIN = shadowed.command;
     }
+    if (zcodeSession) inject.TGMUX_ZCODE_SESSION = zcodeSession;
     this.spawnedAt = Date.now();
     await this.backend.spawn(a.resolvedBin, args, { cwd: this.o.cwd, env: this.o.env, cols: 200, rows: 50, sandbox: this.o.sandbox, injectEnv: inject });
     this.backend.cliCwd = this.o.cwd;
@@ -272,6 +279,17 @@ export class AdapterRunner implements Runner {
     log(`adapter: started ${this.o.sessionName}: ${a.id} ${resume ? `--resume ${sessionId}` : sessionId}`);
     if (this.cliSessionId) this.ev.init(this.cliSessionId);
     void this.waitStartup();
+  }
+
+  /**
+   * ZCode's lifecycle hook files its native session id and submit receipts under this id: one per tgmux
+   * session, so a reattach finds them. A fresh conversation puts the previous one's records aside.
+   */
+  private zcodeSession(resume: boolean): string {
+    const h = crypto.createHash('sha256').update(this.o.sessionName).digest('hex');
+    const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+    if (!resume) archiveZcodeSessionMarker(id, { reason: 'new-conversation' });
+    return id;
   }
 
   /**
@@ -298,17 +316,23 @@ export class AdapterRunner implements Runner {
 
   /** botmux: the Claude bridge watches `<data>/projects/<cwd>/<sid>.jsonl` (worker.ts claudeJsonlPath). */
   private pinTranscript(sid = this.cliSessionId): void {
-    if (!sid || this.adapter.id !== 'claude-code') return;
-    this.backend.claudeJsonlPath = claudeJsonlPathForSession(sid, this.o.cwd);
+    if (!sid || !this.adapter.claudeDataDir) return;
+    this.backend.claudeJsonlPath = claudeJsonlPathForSession(sid, this.o.cwd, this.adapter.claudeDataDir);
   }
 
   /** CoT side channel for CLIs whose bridge does not carry it: Claude's transcript, OpenCode's database. */
+  /** Where claudeCot looks: a Claude Code fork (seed, relay, genius) keeps its transcripts in its own data dir. */
+  private transcriptEnv(): NodeJS.ProcessEnv {
+    const dir = this.adapter.claudeDataDir;
+    return dir && this.adapter.id !== 'claude-code' ? { ...this.o.env, CLAUDE_CONFIG_DIR: dir } : this.o.env;
+  }
+
   private startCot(): void {
-    const factory = this.adapter.id === 'claude-code' ? claudeCot : this.adapter.id === 'opencode' || this.adapter.id === 'opencode2' ? opencodeCot : undefined;
+    const factory = this.adapter.claudeDataDir ? claudeCot : this.adapter.id === 'opencode' || this.adapter.id === 'opencode2' ? opencodeCot : undefined;
     if (this.o.cot === false || !factory) return;
     try {
       this.cot = factory(
-        { cwd: this.o.cwd, env: this.o.env, sessionId: this.cliSessionId ?? this.o.resumeId, marker: `tgmux:${this.o.sessionName}`, startedAt: this.spawnedAt || Date.now() },
+        { cwd: this.o.cwd, env: this.transcriptEnv(), sessionId: this.cliSessionId ?? this.o.resumeId, marker: `tgmux:${this.o.sessionName}`, startedAt: this.spawnedAt || Date.now() },
         { thinking: (d) => this.ev.thinking?.(d), tool: (s, id) => this.ev.tool(s, id), toolResult: (id, ok) => this.ev.toolResult?.(id, ok) },
       );
     } catch (e: any) {

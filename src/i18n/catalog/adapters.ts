@@ -10,6 +10,8 @@ export const zhTW = {
   'adapters.blocked.folderUnknown': '目前資料夾',
   'adapters.blocked.first_run': '⚠️ {cli} 卡在首次啟動設定，這則訊息還沒開始處理，tgmux 不會替你作答。畫面如下：\n\n{screen}\n\n請在這台機器的終端機手動執行一次 `{bin}`，完成設定（含接受條款）後再傳訊息。',
   // ---- input submission (botmux worker.submit_unconfirmed)
+  'adapters.ebsd.empty': 'ebsd 的輸入清掉控制字元後是空的，沒有送出。',
+  'adapters.ebsd.dirty': 'ebsd 的輸入框可能留有不完整的訊息，自動清理失敗；請在終端按 Ctrl+C 清空後再試。',
   'adapters.submitFailed': '⚠️ {cli} 無法送出這則訊息：{reason}',
   'adapters.unknownCli': '未知的 CLI 適配器：{cli}',
   // ---- Codex launch-time reasoning effort gate (botmux codexReasoningEffortDroppedNotice)
@@ -30,6 +32,8 @@ export const en: Record<keyof typeof zhTW, string> = {
   'adapters.blocked.permission_mode': '⚠️ {cli} is stuck on a default permission mode question: it asks whether to make auto mode the default permission mode ("Yes" changes the default setting of {cli} on this machine; "No" keeps things as they are). This message has not been processed yet, and tgmux will not choose for you. Make the choice with tmux attach to continue.',
   'adapters.blocked.folderUnknown': 'the current folder',
   'adapters.blocked.first_run': '⚠️ {cli} is stuck on its first-run setup, so this message has not been processed yet, and tgmux will not answer it for you. The screen shows:\n\n{screen}\n\nRun `{bin}` once in a terminal on this machine to finish the setup (including accepting the terms), then send your message again.',
+  'adapters.ebsd.empty': 'The ebsd input was empty after removing control characters; nothing was sent.',
+  'adapters.ebsd.dirty': 'The ebsd input box may still hold a partial message and could not be cleared; press Ctrl+C in the terminal, then try again.',
   'adapters.submitFailed': '⚠️ {cli} could not submit this message: {reason}',
   'adapters.unknownCli': 'unknown CLI adapter: {cli}',
   'adapters.effortDropped.unconfirmed': 'This launch does not use reasoning effort {effort} for now: support for that level on {model} is not confirmed yet, so the CLI started with its default effort. Your setting is unchanged.',

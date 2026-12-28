@@ -85,6 +85,7 @@ export const CLI_MODEL_CHOICES: Readonly<Record<CliId, readonly string[] | undef
   ],
   'dsh': DSH_MODEL_CHOICES,
   'dsh-tui': DSH_MODEL_CHOICES,
+  'dsh-web': [],
   'mojo': [
     'doubao-seed-2.0-dogfooding',
     'glm-5-turbo',
@@ -111,4 +112,6 @@ export const CLI_MODEL_CHOICES: Readonly<Record<CliId, readonly string[] | undef
   // Personal providers are discovered on demand; never perform I/O here.
   zcode: undefined,
   doubao: undefined, // tgmux: internal-only CLI, not ported
+  onlyloops: ['auto'],
+  linbo: undefined,
 };

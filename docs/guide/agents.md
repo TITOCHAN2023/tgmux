@@ -21,7 +21,7 @@ An agent is one AI CLI plus the way tgmux drives it. Switch with `/agent <id>`; 
 | `claude-headless` / `codex-headless` | stream-json / app-server stdio | Structured events | Tested |
 | `agy-acp` / `opencode-acp` / `gemini-acp` / `qoder-acp` | ACP | Structured events | agy tested |
 
-Rows with a profile name (`grok`, `pi`, ...) are not in the default list; add them yourself (see below).
+Rows with a profile name (`grok`, `pi`, ...) are listed once installed; `qwen` you add yourself (see below).
 
 ## Adding or changing an agent
 
@@ -58,7 +58,11 @@ Other per-agent fields: `description`, `models` and `efforts` (lists for the `/m
 
 **Default.** The built-in agents `claude`, `codex`, `agy`, `opencode`, `cursor`, `kimi` and `copilot` use `"driver": "adapter"`. An agent in your config that names a tmux driver keeps it: in observe mode that driver runs as before, and in send mode `claude-tmux`, `codex-tmux` and the `tui` profiles `agy`, `opencode`, `cursor`, `kimi`, `copilot`, `grok`, `pi`, `codebuddy` and `kiro` run through the matching adapter (the older send-mode runners for them are gone). Add `"options": { "adapter": false }` to keep the plain TUI runner, e.g. for a wrapper script that only imitates a CLI's screen. An agent entry without a `driver` is migrated on load: under a built-in name it is layered on the built-in agent (so `{ "claude": { "command": ["/opt/claude"] } }` keeps the adapter), and with a `cli` it becomes an adapter agent.
 
-Ported so far: `claude-code`, `codex`, `antigravity` (terminal transport), `opencode`, `opencode2`, `cursor`, `kimi`, `copilot`, `grok`, `kiro-cli`, `reasonix`, `pi`, `oh-my-pi`, `codebuddy`, `hermes`, `mimocode`. Not ported: botmux's internal-only CLIs, `zcode` (its submit receipts need botmux's ZCode hook bridge), and the CLIs that only run over ACP or a remote runner (`codex-app`, `qodercli`, `atomcode`, `minimax`; tgmux's own `codex-app` / `acp` drivers cover those routes). Readers that need `node:sqlite` (Hermes, Cursor usage) degrade on Node 20. `env` is botmux's per-bot `env`: tgmux/botmux variables, Claude session markers, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and similar are dropped.
+Ported terminal CLIs: `claude-code`, `codex`, `antigravity`, `opencode`, `opencode2`, `cursor`, `kimi`, `copilot`, `grok`, `kiro-cli`, `reasonix`, `pi`, `oh-my-pi`, `codebuddy`, `hermes`, `mimocode`, `seed`, `relay`, `genius`, `aiden`, `coco`, `traex`, `mtr`, `codem`, `ebsd`, `nca`, `zcode`, `doubao`, `dsh-tui`. CLIs botmux runs over ACP or an app-server use tgmux's own drivers: `codex-headless`, `agy-acp`, `qoder-acp`, `atomcode`, `minimax`, `onlyloops`, `doubao-acp`. Not ported yet: `linbo`, `mir`, `mira`, `dsh`, `dsh-web` (each needs a bridge program of its own) and `riff`, `mojo`, `remote-runner` (they run on another service or host).
+
+**Installed CLIs show up by themselves.** A CLI that is not in the built-in table above is listed by `/agent` as soon as its program is on the daemon's PATH, with no config change (restart tgmux after installing one). An entry of the same name in `agents` wins. `seed` through `dsh-tui` have only been run against the ported tests, not the real CLIs. `aiden` and `dsh-tui` do not report a session id, so restarting one of them starts a new conversation.
+
+Readers that need `node:sqlite` (Hermes, Cursor usage) degrade on Node 20. `env` is botmux's per-bot `env`: tgmux/botmux variables, Claude session markers, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and similar are dropped.
 
 **What it writes** (the same as botmux):
 
@@ -72,6 +76,7 @@ Ported so far: `claude-code`, `codex`, `antigravity` (terminal transport), `open
 | `~/.gemini/config/hooks.json` (entry `tgmux`) | Antigravity `PreToolUse` (matcher `ask_question`) → `tgmux hook antigravity` (questions go to the chat). The same entry `tgmux agy-hook install` writes; botmux's own `botmux` entry is left alone. Antigravity also gets `AGY_CLI_OSC7501=on` (program status) on versions that support it, and `--log-file` under `~/.gemini/antigravity-cli/tgmux/` for turn and fork tracking. Unlike botmux, tgmux does not give each session an isolated Antigravity data dir: sessions share `~/.gemini/antigravity-cli`. |
 | `~/.config/opencode/plugin/tgmux-ask.js`, `~/.config/opencode/plugins/tgmux-ask.js`, `~/.config/mimocode/plugin/tgmux-ask.js` | The OpenCode (1.x), OpenCode 2 and MiMo Code (an OpenCode fork) plugins that forward the native `question` tool to `tgmux hook opencode` / `opencode2` (botmux's `botmux-ask.js` next to them is left alone). Outside a tgmux session the hook prints nothing and OpenCode shows its own picker. OpenCode's own database is read only (Node 22+ `node:sqlite`; on older Node submit confirmation falls back to the screen). |
 | `$GROK_HOME/hooks/tgmux-session-ready.json` (default `~/.grok`) | Grok `SessionStart` → `tgmux session-ready` (fail-open outside tgmux). botmux's `botmux-session-ready.json` next to it is left alone. |
+| `~/.zcode/cli/config.json` (`hooks.events`) | ZCode `SessionStart` / `UserPromptSubmit` / `Stop` → `tgmux zcode-lifecycle-hook`: records the session id and submit receipts (digests, never the text) under `$TGMUX_HOME/zcode-runtime/`. Does nothing outside a tgmux session; botmux's entries are left alone. |
 | `$TGMUX_HOME/pi-skills/extensions/`, `$TGMUX_HOME/omp-plugin/`, `$TGMUX_HOME/cursor-plugin/` | Pi's turn-boundary extension (passed with `--extension`) and the per-CLI plugin dirs; botmux keeps these under `~/.botmux`. |
 
 Without `bypassPermissions`, tgmux passes `--permission-mode <permissionMode>` and lets its own commands (`tgmux send`, `history`, `skill`, `bots`) run without a prompt.

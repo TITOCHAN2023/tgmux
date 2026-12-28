@@ -191,6 +191,10 @@ async function main(argv: string[]): Promise<number> {
     case '__claude-compaction-v1':
     case '__claude-stop-failure-v1':
       return (await import('./adapters/glue/hook-clients.js')).runAdapterHook(cmd);
+    case 'zcode-lifecycle-hook':
+      await (await import('./adapters/services/zcode-session-hook.js')).runZcodeSessionHookCli();
+      process.stdout.write('{}\n');
+      return 0;
     case 'statusline':
       await (await import('./adapters/services/statusline-command.js')).runStatusline();
       return 0;
