@@ -99,9 +99,9 @@ export interface TerminalIo {
 
 const defaultIo: TerminalIo = { capture: captureScreen, keys: sendKeys, text: sendText, paste: pasteText };
 
-/** /assets/<file>.js|css and /assets/tabs/<tab>.js (per-tab modules). */
-const ASSET_RE = /^\/assets\/((?:tabs\/)?[a-z0-9][a-z0-9-]*)\.(js|css)$/;
-const ASSET_TYPES: Record<string, string> = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8' };
+/** /assets/<file>.js|css, /assets/tabs/<tab>.js (per-tab modules) and /assets/fonts/<font>.woff2. */
+const ASSET_RE = /^\/assets\/((?:tabs\/)?[a-z0-9][a-z0-9-]*(?=\.(?:js|css)$)|fonts\/[a-z0-9-]+(?=\.woff2$))\.(js|css|woff2)$/;
+const ASSET_TYPES: Record<string, string> = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', woff2: 'font/woff2' };
 /**
  * i18n: the dashboard's UI language for a request: X-Tgmux-Lang header (the page sends it),
  * else the tgmux_lang cookie, else Accept-Language when it is zh* / en, else the process default.
@@ -123,7 +123,7 @@ const MINIAPP_FRAME = "frame-ancestors https://web.telegram.org https://*.telegr
 
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Frame-Options': 'DENY',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
@@ -697,7 +697,8 @@ export class Dashboard {
     } catch {
       return this.text(res, 404, 'not found');
     }
-    res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length });
+    // Fonts rarely change; without a cache every page load would flash the fallback font.
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length, ...(type === 'font/woff2' ? { 'Cache-Control': 'private, max-age=86400' } : {}) });
     res.end(body);
   }
 

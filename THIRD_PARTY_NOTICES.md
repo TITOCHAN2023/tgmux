@@ -272,3 +272,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Fonts of the dashboard
+
+In `web/dashboard/fonts/`, under the SIL Open Font License 1.1 (`OFL.txt` there): Inter, Excalifont,
+and a subset of Xiaolai (`hand-cjk.woff2`, rebuilt by `scripts/fonts.mts`).

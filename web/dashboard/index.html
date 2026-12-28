@@ -6,6 +6,7 @@
 <meta name="referrer" content="no-referrer">
 <title data-i18n="app.title">tgmux</title>
 <script src="/assets/theme.js"></script>
+<link rel="preload" href="/assets/fonts/excalifont.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/style.css">
 <script type="module" src="/assets/app.js"></script>
 </head>
@@ -13,14 +14,14 @@
 <header class="bar">
   <button id="menu" class="link only-auth only-narrow" data-i18n="app.menu" data-i18n-aria-label="app.menu"></button>
   <span class="brand">tgmux</span>
-  <button id="search" class="search only-auth" type="button" data-i18n-aria-label="app.search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span data-i18n="app.search"></span> <kbd>⌘K</kbd></button>
+  <button id="search" class="search only-auth" type="button" data-i18n-aria-label="app.search"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span data-i18n="app.search"></span> <kbd>⌘K</kbd></button>
   <span id="who" class="muted small only-auth"></span>
   <button id="logout" class="link only-auth" data-i18n="app.logout"></button>
-  <select id="theme" class="theme" data-i18n-aria-label="app.theme" data-i18n-title="app.theme">
-    <option value="auto" data-i18n="app.theme.auto"></option>
-    <option value="light" data-i18n="app.theme.light"></option>
-    <option value="dark" data-i18n="app.theme.dark"></option>
-  </select>
+  <div id="theme" class="seg theme" role="group" data-i18n-aria-label="app.theme">
+    <button type="button" data-theme-set="light" data-i18n-aria-label="app.theme.light" data-i18n-title="app.theme.light"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/></svg></button>
+    <button type="button" data-theme-set="dark" data-i18n-aria-label="app.theme.dark" data-i18n-title="app.theme.dark"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg></button>
+    <button type="button" data-theme-set="auto" data-i18n-aria-label="app.theme.auto" data-i18n-title="app.theme.auto"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M6 13.5h4"/></svg></button>
+  </div>
   <select id="lang" class="lang" data-i18n-aria-label="app.lang" data-i18n-title="app.lang">
     <option value="auto" data-i18n="app.lang.auto">Auto</option>
   </select>
