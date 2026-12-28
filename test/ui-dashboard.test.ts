@@ -231,5 +231,8 @@ test('dashboard i18n: catalogs and i18n.js are served; pages carry data-i18n', a
   assert.equal((await fetch(`${base}/assets/i18n.js`)).status, 200);
   const html = await (await fetch(`${base}/`)).text();
   assert.match(html, /<select id="lang"/);
+  // the theme is set before the stylesheet, so a dark page does not flash white
+  assert.ok(html.indexOf('/assets/theme.js') > 0 && html.indexOf('/assets/theme.js') < html.indexOf('/assets/style.css'));
+  assert.equal((await fetch(`${base}/assets/theme.js`)).status, 200);
   assert.match(html, /data-i18n="login.title"/);
 });

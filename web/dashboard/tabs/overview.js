@@ -32,8 +32,8 @@ export default {
     ui = { h: head(t('nav.overview')), stats: el('div', { class: 'stats' }), needs: el('div'), running: el('div'), bots: el('div') };
     root.append(ui.h, ui.stats,
       el('div', { class: 'cols2' },
-        el('div', {}, el('h2', { text: t('overview.needsYou') }), ui.needs, el('h2', { text: t('common.running') }), ui.running),
-        el('div', {}, el('h2', { text: 'Bot' }), ui.bots),
+        el('div', {}, el('div', { class: 'box' }, el('h2', { text: t('overview.needsYou') }), ui.needs), el('div', { class: 'box' }, el('h2', { text: t('common.running') }), ui.running)),
+        el('div', { class: 'box' }, el('h2', { text: 'Bot' }), ui.bots),
       ),
     );
   },
