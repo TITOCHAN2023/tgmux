@@ -244,6 +244,7 @@ export class Manager {
       maxUpload: MAX_UPLOAD,
       finalExtras: (rec) => this.chat?.finalExtras?.(rec), // chat features
       runtime: (rec) => runtimeText(this.runtimeOf(rec), { ctx: false }),
+      leanPrompts: (rec) => opt(this.cfg, botOf(rec.target), 'turnReminder') !== true,
       onFinal: (rec, id) => this.chat?.onFinal?.(rec, id),
     });
   }

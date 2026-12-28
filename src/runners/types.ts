@@ -72,6 +72,15 @@ export interface PermissionRequest {
 }
 
 export interface Runner {
+  /**
+   * The routing rules stay in the CLI's context for the whole session (system prompt, or sent again
+   * after a compaction): messages do not repeat them (send mode's lean envelope).
+   */
+  readonly keepsRules?: boolean;
+  /** True once after the CLI compacted its context: the next message introduces the chat again. */
+  takeCompacted?(): boolean;
+  /** The agent's last text of the running turn from the CLI's own transcript; undefined = not known. */
+  lastText?(): string | undefined;
   /** Whether the process survives a daemon restart (tmux) or must be resumed (everything else). */
   readonly persistent: boolean;
   start(): Promise<void>;

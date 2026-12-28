@@ -32,6 +32,8 @@ function shellCmd(cmd: unknown): string {
  */
 abstract class CodexBase implements Runner {
   abstract readonly persistent: boolean;
+  /** The rules are in the system prompt / developer instructions. */
+  readonly keepsRules = true;
   protected rpc?: RpcPeer;
   protected threadId?: string;
   private turnId?: string;

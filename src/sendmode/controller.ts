@@ -27,8 +27,10 @@ import {
   countSentinelLines,
   envelope,
   noFinalNotice,
+  isSentinelLine,
   noFinalReminder,
   routingBlock,
+  senderKey,
   type ChatInfo,
   type ResponseKind,
   type SenderInfo,
@@ -78,6 +80,8 @@ export interface SendHost {
   finalExtras?(rec: SessionRec): { rows: Button[][]; footer?: string } | undefined;
   /** chat features: a final answer was posted (feedback coverage). */
   onFinal?(rec: SessionRec, messageId: number): void;
+  /** Bot option `turnReminder: true`: repeat the reminder and the sender with every message. */
+  leanPrompts?(rec: SessionRec): boolean;
   /** Runtime identity for the final footer (model · effort · dir (branch)). */
   runtime?(rec: SessionRec): string;
 }
@@ -138,7 +142,8 @@ const MAX_BUTTONS = 8;
 
 export class SendModeController {
   private turns = new Map<string, SendTurn>();
-  private introduced = new WeakSet<Runner>();
+  /** CLI processes that got the full envelope, and the sender they were last told about. */
+  private introduced = new WeakMap<Runner, string>();
   private sentinelBase = new Map<string, Promise<number>>();
   /** Newest final message per session: keeps 🔁 / 📸 until the next turn starts. */
   private lastFinal = new Map<string, { target: Target; id: number; html: string; keep?: Button[][]; reply?: ReplyStream }>();
@@ -180,10 +185,15 @@ export class SendModeController {
     if ((runner as { adoptedFrom?: string }).adoptedFrom) return m.text;
     const text = m.text.trim();
     if (/^\/[\w:-]+(\s|$)/.test(text) && !m.attachments?.length && !m.context) return text;
-    const first = !this.introduced.has(runner);
-    this.introduced.add(runner);
+    const compacted = runner.takeCompacted?.() ?? false;
+    const first = compacted || !this.introduced.has(runner);
+    const who = senderKey(m.sender, m.automated);
+    const sameSender = this.introduced.get(runner) === who;
+    this.introduced.set(runner, who);
     return envelope({
       first,
+      lean: !!runner.keepsRules && this.host.leanPrompts?.(live.rec) !== false,
+      sameSender,
       sessionId: live.rec.id,
       text,
       sender: m.sender,
@@ -248,7 +258,7 @@ export class SendModeController {
       return false;
     }
     const headless = this.host.isHeadless(live.rec);
-    const sentinel = !headless && t.open && !t.finalSent ? await this.sawSentinel(live.rec) : false;
+    const sentinel = !headless && t.open && !t.finalSent ? await this.sawSentinel(live) : false;
     const v = t.judge({ sentinel, headless });
     return this.apply(live, t, v, error);
   }
@@ -357,8 +367,15 @@ export class SendModeController {
     }
   }
 
-  /** A new sentinel line appeared on screen since the turn (or the reminder) started. */
-  private async sawSentinel(rec: SessionRec): Promise<boolean> {
+  /**
+   * The agent chose silence. The CLI's transcript says so exactly; the screen is the fallback for CLIs
+   * without one: a new sentinel line since the turn (or the reminder) started. The count alone misses
+   * it in a full-screen TUI, which keeps no scrollback: an older line scrolls off as the new one appears.
+   */
+  private async sawSentinel(live: SendLive): Promise<boolean> {
+    const rec = live.rec;
+    const last = live.runner?.lastText?.()?.trimEnd().split('\n').pop();
+    if (last && isSentinelLine(last)) return true;
     const base = await (this.sentinelBase.get(rec.id) ?? Promise.resolve(0));
     return (await this.sentinelCount(rec)) > base;
   }

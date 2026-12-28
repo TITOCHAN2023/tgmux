@@ -18,6 +18,8 @@ export class StreamRunner implements Runner {
   /** stop(): how long the CLI gets after SIGTERM before SIGKILL. */
   stopGraceMs = STOP_GRACE_MS;
   readonly persistent = false;
+  /** The rules are in the system prompt / developer instructions. */
+  readonly keepsRules = true;
   private proc?: ChildProcessWithoutNullStreams;
   private stderrTail: string[] = [];
   private inTurn = false;

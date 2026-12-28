@@ -81,6 +81,14 @@ const IDLE_PROBE_INTERVAL_MS = 1000;
 const STARTUP_POLL_MS = 300;
 /** Adapters whose launch flags or input path read `cliVersion` (botmux buildArgs). */
 const VERSIONED_CLIS = new Set(['antigravity', 'opencode', 'opencode2']);
+/**
+ * CLIs whose messages need no repeated reminder: Claude has the rules in its system prompt; Codex and
+ * Antigravity record compactions, so the rules are sent again after one.
+ */
+const KEEPS_RULES = new Set(['claude-code', 'codex', 'antigravity']);
+/** The CLI's own commands that start an empty conversation in the same process. */
+const CLEARS_CONTEXT = /^\/(?:clear|new|reset)(?:\s|$)/;
+const SLASH_COMMAND = /^\/[\w:-]+(?:\s|$)/;
 const TRANSCRIPT_TERMINAL_GRACE_MS = 30_000;
 /** botmux worker SUBMIT_DEFERRED_RECHECK_MS. */
 const SUBMIT_DEFERRED_RECHECK_MS = Number(process.env.TGMUX_TEST_SUBMIT_DEFERRED_RECHECK_MS) || 20_000;
@@ -96,6 +104,7 @@ const DEFAULT_DIALOG = /\b(Do you want|Allow|Approve|Proceed)\b.*\?|\(y\/n\)|\[Y
 
 export class AdapterRunner implements Runner {
   readonly persistent = true;
+  readonly keepsRules: boolean;
   readonly adapter: CliAdapter;
   private backend: TmuxPipeBackend;
   private detector: IdleDetector;
@@ -111,6 +120,7 @@ export class AdapterRunner implements Runner {
   private spawnedAt = 0;
   private lastDataAt = 0;
   private needsPreamble = false;
+  private compacted = false;
   private reportedBlockers = new Set<string>();
   private prompted = false;
   private lastScreen = '';
@@ -129,6 +139,7 @@ export class AdapterRunner implements Runner {
   constructor(private o: AdapterRunnerOptions, private ev: RunnerEvents) {
     const bin = o.command[0];
     this.adapter = createCliAdapterSync(o.cli as CliId, bin);
+    this.keepsRules = KEEPS_RULES.has(this.adapter.id);
     this.cliName = lookupCliDisplayName(o.cli) ?? o.cli;
     this.backend = new TmuxPipeBackend(o.sessionName);
     this.detector = new IdleDetector(this.adapter, () => this.backend.captureViewport());
@@ -175,6 +186,7 @@ export class AdapterRunner implements Runner {
         this.cliSessionId = sid;
         this.ev.init(sid);
       },
+      onCompacted: () => this.contextLost(),
       onTerminal: (term) => {
         if (this.turn !== 'open') return;
         if (term.status === 'failed') this.finishTurn({ ok: false, error: term.error || 'failed' });
@@ -405,7 +417,7 @@ export class AdapterRunner implements Runner {
       await sleep(STARTUP_POLL_MS);
     }
     if (this.dead) throw new Error('CLI exited');
-    if (this.needsPreamble) {
+    if (this.needsPreamble && !SLASH_COMMAND.test(text)) {
       text = `<tgmux_instructions tgmux:${this.o.sessionName}>\n${this.o.systemPrompt}\n</tgmux_instructions>\n\n${text}`;
       this.needsPreamble = false;
     }
@@ -416,6 +428,7 @@ export class AdapterRunner implements Runner {
     this.openTurn();
     this.cliPid();
     const res = await this.adapter.writeInput(this.backend, text);
+    if (CLEARS_CONTEXT.test(text)) this.contextLost();
     if (!res) return;
     if (res.cliSessionId && res.cliSessionId !== this.cliSessionId) {
       this.cliSessionId = res.cliSessionId;
@@ -444,6 +457,23 @@ export class AdapterRunner implements Runner {
       setTimeout(() => void poll(), SUBMIT_DEFERRED_RECHECK_MS).unref?.();
     };
     setTimeout(() => void poll(), SUBMIT_DEFERRED_RECHECK_MS).unref?.();
+  }
+
+  /** The conversation was compacted or cleared: repeat the rules (unless they are in the system prompt) and introduce the chat again. */
+  private contextLost(): void {
+    if (!this.keepsRules) return;
+    this.compacted = true;
+    if (!this.adapter.injectsSessionContext) this.needsPreamble = true;
+  }
+
+  takeCompacted(): boolean {
+    const was = this.compacted;
+    this.compacted = false;
+    return was;
+  }
+
+  lastText(): string | undefined {
+    return this.bridge?.lastText ?? this.cot?.lastText?.();
   }
 
   private openTurn(): void {
@@ -482,7 +512,7 @@ export class AdapterRunner implements Runner {
    */
   private awaitTranscriptTerminal(): boolean {
     if (!this.bridge || !this.adapter.reliableTurnTerminal) return false;
-    this.bridge.poll();
+    this.bridge.poll(true);
     if (this.turn !== 'open') return true;
     if (!this.bridge.located) return false;
     if (!this.idleSince) this.idleSince = Date.now();
@@ -606,6 +636,7 @@ export class AdapterRunner implements Runner {
       }
       return;
     }
+    if (event === 'compaction') return this.contextLost();
     if (event === 'stop-failure') {
       const msg = typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : typeof payload.error === 'string' ? payload.error : 'error';
       this.finishTurn({ ok: false, error: msg });
