@@ -554,7 +554,7 @@ test('manager (send mode): a message after the final waits for the CLI to go idl
   assert.equal(m.sendMode.turn(rec.id).finalSent, false, 'a fresh turn, not the delivered one');
   // Each queued message gets its own answer (none is left without a reply): the /retry first, then 'second'.
   const f = await m.sendMode.handleSend(rec, { kind: 'final', text: 'answer two' });
-  assert.match(f.hint, /排隊|下一/);
+  assert.match(f.hint, /新訊息/);
   await m.sendMode.handleSend(rec, { kind: 'final', text: 'answer three' });
   await m.sendMode.handleSend(rec, { kind: 'final', text: 'answer four' });
   assert.match(tx.all(), /answer two/);

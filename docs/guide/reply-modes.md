@@ -39,14 +39,21 @@ tgmux send --response-kind final --buttons 'Apply|Not now' --mention-back 'Apply
 
 ### What the agent is told
 
-Claude gets `<tgmux_routing>` from the system prompt (how to reply, reply kinds, the silent marker, @ rules) and the four skills `tgmux-send`, `tgmux-history`, `tgmux-schedule`, and `tgmux-bots` from `--plugin-dir`. Codex gets the same routing rules from the thread's developer instructions; other CLIs get the routing rules in the first message of the session and read skill content with `tgmux skill show <name>`. Every message is wrapped in a short envelope: the first message of a session has `<session_id>`, `<chat>`, `<sender>`, and `<attachments>`; after that there is only a one-line `<tgmux_reminder>` and `<sender>`. The CLI's own slash commands (for example `/compact`) are sent as-is, with no envelope and no expected reply.
+Claude gets `<tgmux_routing>` from the system prompt (how to reply, reply kinds, the silent marker, @ rules) and the four skills `tgmux-send`, `tgmux-history`, `tgmux-schedule`, and `tgmux-bots` from `--plugin-dir`. Codex gets the same routing rules from the thread's developer instructions; other CLIs get the routing rules in the first message of the session and read skill content with `tgmux skill show <name>`. The first message of a session is wrapped in a short envelope with `<session_id>`, `<chat>`, `<sender>` and `<attachments>`. After that it depends on the CLI:
+
+- **Claude, Codex, Antigravity**: the message is your text alone. `<sender>` comes back when somebody else speaks (or a schedule does), other blocks only when there is something in them, and text that a terminal could take for a command (`!…`, `@file`, `/path`) keeps its `<user_message>` wrapper. The rules stay in context: Claude has them in its system prompt; Codex and Antigravity get them again after a compaction or `/clear`. A turn that ends without a final is reminded once ([below](#how-a-turn-ends)), so nothing is repeated up front.
+- **Other CLIs**: a one-line `<tgmux_reminder>` and `<sender>` with every message, because tgmux cannot tell when they compact their context.
+
+`"turnReminder": true` (global or per bot, also in the dashboard) brings the reminder back for every CLI; it takes effect with the next message.
+
+The CLI's own slash commands (for example `/compact`) are sent as-is, with no envelope and no expected reply.
 
 ### How a turn ends
 
 For tmux agents (no Stop hook): sending a message starts the turn; the end is detected from the screen: the screen has not changed for a few seconds, the CLI's input box is visible, and there is no "esc to interrupt" (Claude), or the CLI's own OSC 7501 status (agy). When the turn ends:
 
 1. A final was sent → the turn is complete.
-2. A `TGMUX_NOTHING_TO_SEND` line appeared on screen (the message was not addressed to it, or it already answered fully with a regular send) → silent end, and the status card is removed.
+2. The agent's last line is `TGMUX_NOTHING_TO_SEND`, read from the CLI's own transcript (Claude, Codex, Antigravity) or, without one, a new such line on screen (the message was not addressed to it, or it already answered fully with a regular send) → silent end, and the status card is removed.
 3. Neither → a reminder is pasted into the CLI once, asking it to deliver with `tgmux send --response-kind final` or print the silent marker; if there is still neither, the chat receives an explanation and a terminal screenshot, and the turn ends.
 
 Permission prompts and menus (Claude's "Do you want to proceed?" and AskUserQuestion menus, agy's approval dialogs) are detected from the screen (agy: its OSC 7501 `blocked` state); Telegram shows "🔐 <agent> is waiting for you: <what it asks>" with the CLI screen and matching number buttons, and pressing one sends the keystroke. For a menu without numbers (agy), the Enter button is labelled with the highlighted option.

@@ -5,6 +5,7 @@
  *   - CoT entries (thinking / tool steps) for the status card,
  *   - the native session id (turn_bind / sourceSessionId),
  *   - the transcript turn terminal (botmux `reliableTurnTerminal`: assistant_final + terminalStatus),
+ *   - the agent's last text (only checked for the silent marker, never shown) and context compactions,
  *   - the served model and, for Codex rollouts, token usage (event_msg token_count).
  * It never writes anything and never turns transcript text into a reply.
  */
@@ -32,8 +33,13 @@ export interface StructuredBridgeOptions {
   events: Partial<Pick<RunnerEvents, 'thinking' | 'tool' | 'toolResult'>>;
   onSessionId?: (sid: string) => void;
   onTerminal?: (t: BridgeTerminal) => void;
+  /** The CLI compacted its context (what the first message said may be gone). */
+  onCompacted?: () => void;
   pollMs?: number;
 }
+
+/** Compaction records: Codex rollouts (`compacted`), Antigravity transcripts (`CHECKPOINT`: "Resuming from a compaction"). */
+const COMPACTED = /^\{[^{]*"type":\s*"(?:compacted|CHECKPOINT)"/;
 
 export class StructuredBridge {
   private path?: string;
@@ -44,6 +50,11 @@ export class StructuredBridge {
   private codexUsage = new CodexUsage();
   private model?: string;
   private turnOpen = false;
+  /** A prompt was just written and its record has not been read yet: a final before it is the previous turn's. */
+  private awaitingPrompt = false;
+  private seesPrompts = false;
+  /** The agent's last text of the running turn. */
+  lastText?: string;
 
   constructor(private o: StructuredBridgeOptions) {
     this.feed = new CotFeed(o.events);
@@ -65,6 +76,8 @@ export class StructuredBridge {
   turnStart(): void {
     this.poll(); // anything before the prompt belongs to the previous turn
     this.feed.reset();
+    this.lastText = undefined;
+    this.awaitingPrompt = this.seesPrompts;
     this.codexUsage.flush();
     this.turnOpen = true;
   }
@@ -97,12 +110,16 @@ export class StructuredBridge {
     }
   }
 
-  poll(): void {
+  /**
+   * Read what is new. `quiet`: the CLI's screen is idle, so a final the parser still holds back is the
+   * turn's (Antigravity marks no turn end: its last text only counts once nothing follows it).
+   */
+  poll(quiet = false): void {
     try {
       if (!this.path) this.locate();
       if (!this.path) return;
       const from = this.offset;
-      const r = this.o.spec.drain(this.path, from, { adoptMode: false, state: this.state });
+      const r = this.o.spec.drain(this.path, from, { adoptMode: false, state: this.state, ...(quiet ? { flushTrailingFinal: true } : {}) });
       if (r.state !== undefined || this.o.spec.stateCommit === 'drain') this.state = r.state;
       this.offset = r.newOffset;
       const latestModel = (r as { latestModel?: string }).latestModel;
@@ -120,7 +137,12 @@ export class StructuredBridge {
     if (e.replyModel) this.model = e.replyModel;
     if (e.cotEntries?.length && this.turnOpen) this.feed.push(e.cotEntries as CotEntry[]);
     // botmux: an assistant_final is the turn terminal (Codex: task_complete); terminalStatus marks failures.
-    if (e.kind === 'assistant_final') {
+    if (e.kind === 'user') {
+      this.seesPrompts = true;
+      this.awaitingPrompt = false;
+    } else if (e.kind === 'assistant_final') {
+      if (this.awaitingPrompt && e.terminalStatus !== 'failed') return;
+      this.lastText = e.text || undefined;
       const status = e.terminalStatus ?? 'completed';
       this.o.onTerminal?.({ status, error: status === 'failed' ? e.terminalErrorSummary || e.terminalErrorCode : undefined });
     } else if (e.kind === 'turn_aborted') {
@@ -128,7 +150,7 @@ export class StructuredBridge {
     }
   }
 
-  /** Codex rollouts: `event_msg` token_count → the same accounting as the app-server driver. */
+  /** Compactions, and for Codex rollouts: `event_msg` token_count → the same accounting as the app-server driver. */
   private scanUsage(file: string, from: number, to: number): void {
     if (to - from > 8 * 1024 * 1024) return;
     let text: string;
@@ -145,6 +167,7 @@ export class StructuredBridge {
       return;
     }
     for (const line of text.split('\n')) {
+      if (COMPACTED.test(line)) this.o.onCompacted?.();
       if (!line.includes('"token_count"')) continue;
       try {
         const o = JSON.parse(line);

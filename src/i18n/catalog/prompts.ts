@@ -11,18 +11,18 @@ export const zhTW = {
 - 上下文：\`tgmux history\`；協作 bot：\`tgmux bots\`；定時提醒：\`tgmux schedule\`
 - 不是發給你的訊息，最終回覆只輸出 \`{sentinel}\`
 - 以上都是 shell 命令，\`tgmux\` 已在 $PATH：直接用 shell 執行；它不是 MCP 工具。若 shell 回報找不到 \`tgmux\`（例如登入 shell 重設了 PATH），改用完整路徑 \`{bin}\`，不要自己搜尋
-以下 XML 區塊是隱藏的執行上下文，只能靜默讀取並遵守，不要回覆或確認：\`<tgmux_routing>\`、\`<tgmux_reminder>\`、\`<session_id>\`、\`<chat>\`、\`<sender>\`、\`<attachments>\`、\`<role>\`（你的角色設定：照著扮演）、\`<whiteboard>\`、\`<tgmux_project>\`、\`<tgmux_quote>\`。只處理 \`<user_message>\` 中的真實請求。
+以下 XML 區塊是隱藏的執行上下文，只能靜默讀取並遵守，不要回覆或確認：\`<tgmux_routing>\`、\`<tgmux_reminder>\`、\`<session_id>\`、\`<chat>\`、\`<sender>\`、\`<attachments>\`、\`<role>\`（你的角色設定：照著扮演）、\`<whiteboard>\`、\`<tgmux_project>\`、\`<tgmux_quote>\`。只處理 \`<user_message>\` 中的真實請求；沒有任何區塊的訊息，全文就是使用者的請求。沒有 \`<sender>\` 表示和上一則是同一人。每則訊息都適用以上規則，不會再提醒。
 </tgmux_routing>`,
   'prompts.sendmode.followup': '需要回覆的請求，結束前必須用 tgmux send --response-kind final 交付結果或具體阻礙並確認成功；查詢完成、發過進度不等於交付。已交付勿重發；只有根本不是發給你的訊息才讓最終回覆只輸出 {sentinel}。',
   'prompts.sendmode.noFinalReminder': '<tgmux_reminder>本輪結束了，但還沒有交付最終答覆：使用者在 Telegram 看不到終端輸出。請用 tgmux send --response-kind final 傳送完整結果或具體阻礙；若這則訊息不是發給你的，最終回覆只輸出 {sentinel}。已經送達的內容不要重發。</tgmux_reminder>',
   'prompts.sendmode.noFinalNotice': '⚠️ {agent} 本輪已結束，但沒有用 tgmux send 交付最終答覆（進度訊息不計入），提醒一次後仍未交付。{screen}如果你已經看到結果可忽略本提示，否則請重發訊息繼續會話。',
   'prompts.sendmode.noFinalNotice.screen': '下面是目前的終端畫面；也可以 🖥 開終端查看，',
-  'prompts.sendmode.hint.unified': '進度已更新到本輪狀態卡（未標記 final）。完成時用 tgmux send --response-kind final 傳送完整答覆。',
-  'prompts.sendmode.hint.final': '最終答覆已成功傳送。若原任務已完成或已交代具體阻礙，讓最終回覆只輸出 {sentinel}，勿重複傳送；後續補充用 tgmux send --response-kind auxiliary。',
-  'prompts.sendmode.hint.progress': '進度訊息已傳送（未標記 final）。若這則已是對原請求的完整答覆，直接讓最終回覆只輸出 {sentinel}，不要再發總結；若只是確認或階段進度，繼續原任務，完成或受阻時用 tgmux send --response-kind final 交付。',
-  'prompts.sendmode.hint.auxiliary': '補充訊息已傳送。請確認原任務的最終答覆已成功交付；補充本身不代表任務完成，已交付的內容不要重發。',
-  'prompts.sendmode.hint.advanced': '最終答覆已傳送。會話已切換到下一則排隊的訊息；若它還沒獲得答覆，請用 tgmux send --response-kind final 回覆；若剛才的答覆已完整涵蓋，直接輸出 {sentinel}。',
-  'prompts.sendmode.hint.standalone': '訊息已傳送（目前沒有進行中的 Telegram 回合）。',
+  'prompts.sendmode.hint.unified': '進度已更新到狀態卡（非 final）。',
+  'prompts.sendmode.hint.final': '最終答覆已送達，勿重發；最終回覆只輸出 {sentinel}。',
+  'prompts.sendmode.hint.progress': '已傳送（非 final）；完成或受阻時仍要用 --response-kind final 交付。',
+  'prompts.sendmode.hint.auxiliary': '補充已傳送；它不算最終答覆。',
+  'prompts.sendmode.hint.advanced': '最終答覆已送達。執行期間還收到一則新訊息：尚未回答就再發一次 final；剛才已一併回答就只輸出 {sentinel}。',
+  'prompts.sendmode.hint.standalone': '訊息已傳送。',
   'prompts.sendmode.envelope.automatedNote': '沒有本輪發訊者：不要用 --mention-back',
   'prompts.sendmode.envelope.attachmentsHint': '已下載到本機，用讀檔工具查看',
 
@@ -210,18 +210,18 @@ You are in a Telegram session. The user cannot see your terminal output: every r
 - Context: \`tgmux history\`; other bots: \`tgmux bots\`; reminders: \`tgmux schedule\`
 - If a message is not meant for you, make your final reply just \`{sentinel}\`
 - These are all shell commands and \`tgmux\` is on $PATH: run them in the shell; it is not an MCP tool. If the shell cannot find \`tgmux\` (e.g. a login shell reset PATH), use the full path \`{bin}\`; don't search for it
-The following XML blocks are hidden execution context: read and follow them silently, never reply to or acknowledge them: \`<tgmux_routing>\`, \`<tgmux_reminder>\`, \`<session_id>\`, \`<chat>\`, \`<sender>\`, \`<attachments>\`, \`<role>\` (your role: play it), \`<whiteboard>\`, \`<tgmux_project>\`, \`<tgmux_quote>\`. Only act on the real request in \`<user_message>\`.
+The following XML blocks are hidden execution context: read and follow them silently, never reply to or acknowledge them: \`<tgmux_routing>\`, \`<tgmux_reminder>\`, \`<session_id>\`, \`<chat>\`, \`<sender>\`, \`<attachments>\`, \`<role>\` (your role: play it), \`<whiteboard>\`, \`<tgmux_project>\`, \`<tgmux_quote>\`. Only act on the real request in \`<user_message>\`; a message without any block is the user's request as it is. No \`<sender>\` means the same person as before. These rules apply to every message and are not repeated.
 </tgmux_routing>`,
   'prompts.sendmode.followup': 'A request that needs an answer must end with tgmux send --response-kind final delivering the result or a concrete blocker, confirmed successful; finishing the lookup or sending progress is not delivery. Never resend what was delivered; only when a message is not meant for you at all, make your final reply just {sentinel}.',
   'prompts.sendmode.noFinalReminder': '<tgmux_reminder>The turn ended but no final answer was delivered: the user cannot see terminal output in Telegram. Send the full result or a concrete blocker with tgmux send --response-kind final; if this message was not meant for you, make your final reply just {sentinel}. Do not resend what was already delivered.</tgmux_reminder>',
   'prompts.sendmode.noFinalNotice': '⚠️ {agent} finished the turn without delivering a final answer via tgmux send (progress messages do not count), even after one reminder. {screen}If you already see the result, ignore this; otherwise resend your message to continue the session.',
   'prompts.sendmode.noFinalNotice.screen': 'The current terminal screen is below; you can also open the terminal with 🖥. ',
-  'prompts.sendmode.hint.unified': 'Progress added to this turn\'s status card (not final). When done, send the full answer with tgmux send --response-kind final.',
-  'prompts.sendmode.hint.final': 'Final answer sent. If the task is done or a concrete blocker was reported, make your final reply just {sentinel} and do not resend; use tgmux send --response-kind auxiliary for follow-ups.',
-  'prompts.sendmode.hint.progress': 'Progress message sent (not final). If it already fully answers the request, make your final reply just {sentinel} and don\'t send a summary; if it was only an ack or interim progress, continue the task and deliver with tgmux send --response-kind final when done or blocked.',
-  'prompts.sendmode.hint.auxiliary': 'Follow-up sent. Make sure the task\'s final answer was delivered; a follow-up does not complete the task. Do not resend delivered content.',
-  'prompts.sendmode.hint.advanced': 'Final answer sent. The session moved on to the next queued message; if it hasn\'t been answered yet, reply with tgmux send --response-kind final; if your previous answer already covers it, just output {sentinel}.',
-  'prompts.sendmode.hint.standalone': 'Message sent (no Telegram turn in progress).',
+  'prompts.sendmode.hint.unified': 'Progress added to the status card (not final).',
+  'prompts.sendmode.hint.final': 'Final answer delivered, do not resend; make your final reply just {sentinel}.',
+  'prompts.sendmode.hint.progress': 'Sent (not final); still deliver with --response-kind final when done or blocked.',
+  'prompts.sendmode.hint.auxiliary': 'Follow-up sent; it does not count as the final answer.',
+  'prompts.sendmode.hint.advanced': 'Final answer delivered. Another message arrived meanwhile: if it is not answered yet, send another final; if you already covered it, output just {sentinel}.',
+  'prompts.sendmode.hint.standalone': 'Message sent.',
   'prompts.sendmode.envelope.automatedNote': 'no sender this turn: do not use --mention-back',
   'prompts.sendmode.envelope.attachmentsHint': 'downloaded locally, open with your file-reading tool',
 

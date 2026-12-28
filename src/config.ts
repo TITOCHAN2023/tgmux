@@ -170,6 +170,11 @@ export interface ChatOptions {
    * at all (new sessions); a chat's `/cot off` only hides it, `/cot show` shows it once.
    */
   cotEnabled?: boolean;
+  /**
+   * Send mode: repeat the "deliver with tgmux send" reminder and the sender with every message, also for
+   * CLIs that keep the rules in context (Claude, Codex, Antigravity). Default false.
+   */
+  turnReminder?: boolean;
   /** Up to 4 slash-command buttons on the running status card, e.g. [{label:"🗜 壓縮", command:"/compact"}]. */
   cardCommandButtons?: { label: string; command: string }[];
   /** Post a reminder when a turn has been running this many minutes (repeats). 0 = off. */

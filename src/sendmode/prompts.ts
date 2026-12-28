@@ -10,8 +10,12 @@ import { t } from '../i18n/index.js';
  *   - Claude Code (tmux and stream-json): the routing block goes into `--append-system-prompt`.
  *   - Codex: thread `developerInstructions` (protocol field).
  *   - Every other CLI: the routing block rides on the first message of the session (TUI / ACP preamble).
- * Every inbound message is wrapped in a small envelope: full on the first message of a CLI process
- * (<session_id>, <chat>, <sender>, <attachments>), compact on later ones (<tgmux_reminder>, <sender>).
+ * The first message of a CLI process (and the first one after its context was compacted) carries the
+ * full envelope: <session_id>, <chat>, <sender>, <attachments>. Later ones depend on the runner:
+ *   - lean (the rules stay in context, see Runner.keepsRules): the user's text alone; <sender> only when
+ *     the sender changed, other blocks only when there is something in them. A turn that ends without a
+ *     final is reminded once (noFinalReminder), so the rule is not repeated with every message.
+ *   - otherwise: <tgmux_reminder> and <sender> with every message.
  */
 
 export const SENTINEL = 'TGMUX_NOTHING_TO_SEND';
@@ -84,6 +88,10 @@ export interface EnvelopeInput {
   context?: string;
   /** Automated turn (schedule / workflow / hand-off): no human sender to @. */
   automated?: boolean;
+  /** Later messages without <tgmux_reminder>, and without <sender> when it is the same as before. */
+  lean?: boolean;
+  /** lean: the sender is the one of the previous message. */
+  sameSender?: boolean;
 }
 
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[\r\n]+/g, ' ');
@@ -106,19 +114,38 @@ function chatTag(c: ChatInfo | undefined): string {
   return `<chat ${parts.join(' ')}/>`;
 }
 
+/** Tags the routing block tells the model to trust: a user's own text must not pass for one. */
+const OWN_TAG = /<\/?(?:tgmux_\w+|session_id|chat|sender|attachments|role|whiteboard|user_message)\b/i;
+
+/**
+ * May this text go into the CLI's input box as it is? Not when it could be read as something else:
+ * a leading `!` (shell), `#`, `/` or `?` is a TUI command, `@x` / `/x` / `$x` opens a completion menu that
+ * takes the Enter, and tgmux's own tags would look like hidden context.
+ */
+export function plainInputSafe(text: string): boolean {
+  return /^[\p{L}\p{N}]/u.test(text) && !/(?:^|\s)[@/$]\S*/u.test(text) && !OWN_TAG.test(text);
+}
+
+/** Who the CLI was last told is talking (EnvelopeInput.sameSender). */
+export function senderKey(s: SenderInfo | undefined, automated?: boolean): string {
+  return senderTag(s, automated);
+}
+
 /** Wrap one inbound message (the text the CLI sees). */
 export function envelope(i: EnvelopeInput): string {
   const out: string[] = [];
+  const lean = !i.first && !!i.lean;
   if (i.first) {
     out.push(`<session_id>${i.sessionId.slice(0, 8)}</session_id>`, chatTag(i.chat));
-  } else {
+  } else if (!lean) {
     out.push(`<tgmux_reminder>${followupReminder()}</tgmux_reminder>`);
   }
-  out.push(senderTag(i.sender, i.automated));
+  if (!lean || !i.sameSender) out.push(senderTag(i.sender, i.automated));
   if (i.attachments?.length) {
     out.push(`<attachments hint="${attr(t('prompts.sendmode.envelope.attachmentsHint'))}">\n${i.attachments.map((p) => `- ${p}`).join('\n')}\n</attachments>`);
   }
   if (i.context) out.push(i.context);
+  if (lean && !out.length && plainInputSafe(i.text)) return i.text;
   out.push(`<user_message>\n${i.text}\n</user_message>`);
   return out.join('\n');
 }

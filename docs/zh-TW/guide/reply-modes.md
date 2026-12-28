@@ -39,14 +39,21 @@ tgmux send --response-kind final --buttons 'Apply|Not now' --mention-back 'Apply
 
 ### agent 被告知什麼
 
-Claude 從系統提示詞拿到 `<tgmux_routing>`（怎麼回覆、回覆種類、靜默標記、@ 規則），並從 `--plugin-dir` 拿到四個技能 `tgmux-send`、`tgmux-history`、`tgmux-schedule` 和 `tgmux-bots`。Codex 從 thread 的開發者指示拿到同樣的路由規則；其他 CLI 在會話的第一則訊息拿到路由規則，並用 `tgmux skill show <name>` 讀取技能內容。每則訊息都包在一個簡短的信封裡：會話的第一則訊息有 `<session_id>`、`<chat>`、`<sender>` 和 `<attachments>`；之後只有一行 `<tgmux_reminder>` 和 `<sender>`。CLI 自己的斜線指令（例如 `/compact`）原樣傳送，不加信封，也不期待回覆。
+Claude 從系統提示詞拿到 `<tgmux_routing>`（怎麼回覆、回覆種類、靜默標記、@ 規則），並從 `--plugin-dir` 拿到四個技能 `tgmux-send`、`tgmux-history`、`tgmux-schedule` 和 `tgmux-bots`。Codex 從 thread 的開發者指示拿到同樣的路由規則；其他 CLI 在會話的第一則訊息拿到路由規則，並用 `tgmux skill show <name>` 讀取技能內容。會話的第一則訊息包在一個簡短的信封裡，有 `<session_id>`、`<chat>`、`<sender>` 和 `<attachments>`。之後看是哪個 CLI：
+
+- **Claude、Codex、Antigravity**：只送你的原文。換人說話（或定時任務觸發）才再附 `<sender>`，其他區塊有內容才附；終端可能誤認成指令的文字（`!…`、`@file`、`/path`）仍包在 `<user_message>` 裡。規則一直在上下文中：Claude 放在系統提示詞，Codex 和 Antigravity 在壓縮對話或 `/clear` 後會再送一次。沒有 final 就結束的回合會提醒一次（[見下](#回合如何結束)），所以平常不用重複。
+- **其他 CLI**：每則訊息都附一行 `<tgmux_reminder>` 和 `<sender>`，因為 tgmux 無法得知它們何時壓縮了對話。
+
+`"turnReminder": true`（全域或單一 bot，Dashboard 也能設）讓所有 CLI 都恢復每則提醒，下一則訊息生效。
+
+CLI 自己的斜線指令（例如 `/compact`）原樣傳送，不加信封，也不期待回覆。
 
 ### 回合如何結束
 
 tmux agent（沒有 Stop hook）：送出一則訊息就開始一個回合；結束是從畫面偵測的：畫面有幾秒沒變、看得到 CLI 的輸入框，而且沒有「esc to interrupt」（Claude），或是 CLI 自己的 OSC 7501 狀態（agy）。回合結束時：
 
 1. 已送出 final → 回合完成。
-2. 畫面上出現一行 `TGMUX_NOTHING_TO_SEND`（訊息不是對它說的，或它已經用一般傳送完整回答了）→ 靜默結束，並移除狀態卡。
+2. agent 的最後一行是 `TGMUX_NOTHING_TO_SEND`：Claude、Codex、Antigravity 從 CLI 自己的 transcript 讀，沒有 transcript 的看畫面上有沒有新出現這一行（訊息不是對它說的，或它已經用一般傳送完整回答了）→ 靜默結束，並移除狀態卡。
 3. 兩者都沒有 → 向 CLI 貼一次提醒，請它用 `tgmux send --response-kind final` 交付，或印出靜默標記；如果仍然兩者都沒有，聊天室會收到說明和一張終端截圖，回合就此結束。
 
 權限確認和選單（Claude 的「Do you want to proceed?」和 AskUserQuestion 選單、agy 的審批對話框）從畫面偵測（agy：它的 OSC 7501 `blocked` 狀態）；Telegram 會顯示「🔐 <agent> 在等你：<它在問什麼>」，附上 CLI 畫面和對應的數字按鈕，按一個就會送出按鍵。對於沒有編號的選單（agy），Enter 按鈕會標上被反白的選項。

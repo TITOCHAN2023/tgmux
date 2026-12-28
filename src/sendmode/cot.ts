@@ -114,6 +114,8 @@ export interface CotChannel {
   turnStart(): void;
   /** Read what is there now (turn end, before the runner reports it). */
   drain(): void;
+  /** The agent's last text since turnStart, when nothing else followed it. Only checked for the silent marker. */
+  lastText?(): string | undefined;
   /** Usage (and model) of the turn that just ended. */
   flushUsage?(): UsageDelta | undefined;
   stop(): void;
@@ -225,6 +227,7 @@ export function claudeCot(ctx: CotContext, ev: CotEvents, opts: { cap?: number }
   const feed = new CotFeed(ev, opts.cap);
   const usage = new ClaudeTranscriptUsage();
   let model: string | undefined;
+  let last: string | undefined;
   const existed = !!findClaudeTranscript(sid, ctx.env);
   const tail = new JsonlTail(
     () => findClaudeTranscript(sid, ctx.env),
@@ -236,6 +239,10 @@ export function claudeCot(ctx: CotContext, ev: CotEvents, opts: { cap?: number }
       model = servingModelFromAssistantEvent(e) ?? model;
       const role = e.message?.role ?? e.type;
       if (role !== 'assistant' && role !== 'user') return;
+      for (const b of role === 'assistant' && Array.isArray(e.message?.content) ? (e.message!.content as any[]) : []) {
+        if (b?.type === 'text' && typeof b.text === 'string') last = b.text;
+        else if (b?.type === 'tool_use') last = undefined;
+      }
       // A user record only contributes tool results (its prompt is never a CoT node).
       const entries = extractCotEntries(e).filter((x) => (role === 'user' ? x.kind === 'tool_result' : x.kind !== 'tool_result'));
       const ok = new Map<string, boolean>();
@@ -250,8 +257,10 @@ export function claudeCot(ctx: CotContext, ev: CotEvents, opts: { cap?: number }
     turnStart: () => {
       tail.read(true);
       feed.reset();
+      last = undefined;
     },
     drain: () => tail.read(),
+    lastText: () => last,
     flushUsage: () => {
       const u = usage.flush();
       if (u && model && !u.model) u.model = model;
