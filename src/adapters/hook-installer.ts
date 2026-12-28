@@ -1023,7 +1023,7 @@ function installGrokHooks(configPath: string, sessionStartCommand: string | unde
 // carrying our bridge marker are replaced in place so re-running is idempotent
 // and never stacks duplicate hooks.
 
-const ZCODE_HOOK_MARKER = 'zcode-session-hook';
+const ZCODE_HOOK_MARKER = 'zcode-lifecycle-hook';
 const ZCODE_HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop'] as const;
 const ZCODE_HOOK_TIMEOUT_MS = 3000;
 

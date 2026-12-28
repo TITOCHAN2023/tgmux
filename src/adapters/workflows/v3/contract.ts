@@ -16,3 +16,8 @@ export const GOAL_ENV = {
    *  stay silent (codex point 4). */
   V3_MARKER: 'BOTMUX_V3_GOAL',
 } as const;
+
+/** botmux workflow goals never run in tgmux. */
+export function isBotmuxGoalObjective(_text: string): boolean {
+  return false;
+}

@@ -6,6 +6,7 @@ import { SecretStore } from './secrets.js';
 import { readPrivateFile } from './secure-fs.js';
 import type { GroupConfig, GroupCreationDefaults } from './group/types.js';
 import { setDefaultLocale, t, type LocaleSetting, type MessageKey } from './i18n/index.js';
+import { knownAgents } from './known-agents.js';
 import { defaultLocaleFor } from './i18n/resolve.js';
 
 /** How tgmux drives an agent CLI. */
@@ -426,7 +427,9 @@ export function loadConfig(): Config {
     if (Array.isArray(b.admins)) b.admins = b.admins.map(Number).filter(Number.isFinite);
     if (Array.isArray(b.allowedUsers)) b.allowedUsers = b.allowedUsers.map(Number).filter(Number.isFinite);
   }
-  cfg.agents = { ...BUILTIN_AGENTS, ...migrateAgents(raw.agents) };
+  // CLIs beyond the built-in ones: offered when installed, and always when the config relies on them.
+  const wanted = new Set([cfg.defaultAgent, ...(cfg.bots ?? []).map((b) => b.defaultAgent)].filter((x): x is string => typeof x === 'string'));
+  cfg.agents = { ...BUILTIN_AGENTS, ...knownAgents(wanted), ...migrateAgents(raw.agents) };
   // v0.1 compatibility
   if (raw.claudeBin) {
     cfg.agents.claude = { ...cfg.agents.claude, command: [raw.claudeBin] };

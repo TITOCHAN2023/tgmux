@@ -1395,6 +1395,10 @@ export interface CliAdapter {
    *  listing a path absent on this host is a no-op. Missing/empty → nothing extra
    *  exposed. Return ONLY paths safe to reveal read-only (never credentials). */
   sandboxReadonlyPaths?(env?: NodeJS.ProcessEnv): readonly string[];
+  /** One read-only DIRECTORY (never a symlink) the CLI needs inside the sandbox; missing → no grant. */
+  /** Submit evidence is a history file every pane shares (TRAE). */
+  readonly sharedHistorySubmitEvidence?: true;
+  sandboxPinnedReadonlyPath?(env?: NodeJS.ProcessEnv): string | undefined;
 
   /** Single FILES (never directories) the CLI must be able to open read-write
    *  inside the oncall file sandbox even though their parent dir stays hidden
@@ -1673,6 +1677,8 @@ export interface StructuredBridgeSpec {
    *  - absent: the driver is stateless.
    */
   readonly stateCommit?: 'drain' | 'ingest';
+  /** A fresh attach of this path contains rebuilt history and needs a proven byte floor (NCA v2). */
+  readonly requiresPositiveFreshAttachFloor?: (path: string) => boolean;
   /** Transcript discovery. Lookups by session id are tried before pid. */
   readonly locate: {
     bySessionId(sessionId: string, cwd?: string, nativeSessionDir?: string): string | undefined;
@@ -1712,7 +1718,7 @@ export interface StructuredBridgeSpec {
   };
 }
 
-export type CliId = 'claude-code' | 'seed' | 'relay' | 'aiden' | 'coco' | 'codex' | 'codex-app' | 'cursor' | 'genius' | 'opencode' | 'opencode2' | 'mimocode' | 'antigravity' | 'mtr' | 'hermes' | 'mira' | 'mir' | 'traex' | 'pi' | 'copilot' | 'oh-my-pi' | 'ebsd' | 'kimi' | 'grok' | 'kiro-cli' | 'riff' | 'reasonix' | 'dsh' | 'dsh-tui' | 'mojo' | 'minimax' | 'remote-runner' | 'codem' | 'zcode' | 'doubao' | 'nca' | 'atomcode' | 'codebuddy' | 'qodercli';
+export type CliId = 'claude-code' | 'seed' | 'relay' | 'aiden' | 'coco' | 'codex' | 'codex-app' | 'cursor' | 'genius' | 'opencode' | 'opencode2' | 'mimocode' | 'antigravity' | 'mtr' | 'hermes' | 'mira' | 'mir' | 'traex' | 'pi' | 'copilot' | 'oh-my-pi' | 'ebsd' | 'kimi' | 'grok' | 'kiro-cli' | 'riff' | 'reasonix' | 'dsh' | 'dsh-tui' | 'dsh-web' | 'mojo' | 'minimax' | 'remote-runner' | 'codem' | 'zcode' | 'doubao' | 'nca' | 'atomcode' | 'codebuddy' | 'qodercli' | 'onlyloops' | 'linbo';
 
 /**
  * "这个 CLI 是不是 Codex App" 的唯一字面量出口（CliId 级判定）。

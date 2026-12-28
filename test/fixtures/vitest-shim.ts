@@ -172,6 +172,9 @@ function matchers(actual: unknown, negate: boolean) {
     toHaveBeenCalled: () => check(callsOf(actual).length > 0, 'expected the mock to have been called'),
     toHaveBeenCalledTimes: (n: number) => check(callsOf(actual).length === n, `expected ${n} calls, got ${callsOf(actual).length}`),
     toHaveBeenCalledWith: (...args: unknown[]) => check(callsOf(actual).some((c) => looseEqual(c, args)), `expected a call with ${JSON.stringify(args)}`),
+    toHaveBeenCalledOnce: () => check(callsOf(actual).length === 1, `expected 1 call, got ${callsOf(actual).length}`),
+    toHaveBeenCalledExactlyOnceWith: (...args: unknown[]) => check(callsOf(actual).length === 1 && looseEqual(callsOf(actual)[0], args), `expected exactly one call, with ${JSON.stringify(args)}`),
+    toBeTypeOf: (type: string) => check(typeof actual === type, `expected a ${type}, got ${typeof actual}`),
     toHaveLength: (n: number) => check((actual as any)?.length === n, `expected length ${n}, got ${(actual as any)?.length}`),
   };
 }
@@ -179,7 +182,11 @@ function matchers(actual: unknown, negate: boolean) {
 export function expect(actual: unknown) {
   // vitest `expect(promise).resolves.<matcher>(…)`: the matcher runs on the settled value.
   const resolves = new Proxy({}, { get: (_t, key: string) => async (...args: unknown[]) => (matchers(await (actual as Promise<unknown>), false) as any)[key](...args) });
-  return { ...matchers(actual, false), not: matchers(actual, true), resolves };
+  const rejects = new Proxy({}, { get: (_t, key: string) => async (...args: unknown[]) => {
+    const e = await (actual as Promise<unknown>).then(() => assert.fail('expected the promise to reject'), (x) => x);
+    return key === 'toThrow' ? (matchers(() => { throw e; }, false) as any).toThrow(...args) : (matchers(e, false) as any)[key](...args);
+  } });
+  return { ...matchers(actual, false), not: matchers(actual, true), resolves, rejects };
 }
 
 expect.any = (ctor: unknown) => new AnyOf(ctor);
@@ -191,6 +198,11 @@ class StringMatching extends Asym {
   constructor(readonly pattern: string | RegExp) { super(); }
   test(v: unknown): boolean { return typeof v === 'string' && (typeof this.pattern === 'string' ? v.includes(this.pattern) : this.pattern.test(v)); }
 }
+class ArrayContaining extends Asym {
+  constructor(readonly expected: unknown[]) { super(); }
+  test(v: unknown): boolean { return Array.isArray(v) && this.expected.every((e) => v.some((x) => looseEqual(x, e))); }
+}
+expect.arrayContaining = (a: unknown[]) => new ArrayContaining(a);
 expect.objectContaining = (o: object) => new ObjectContaining(o);
 expect.stringMatching = (p: string | RegExp) => new StringMatching(p);
 
@@ -201,6 +213,7 @@ type MockFn = ((...args: unknown[]) => unknown) & {
   mockReturnValue(v: unknown): MockFn;
   mockResolvedValue(v: unknown): MockFn;
   mockRejectedValue(v: unknown): MockFn;
+  getMockImplementation(): ((...args: any[]) => unknown) | undefined;
   mockRestore(): void;
 };
 function callsOf(f: unknown): unknown[][] {
@@ -226,6 +239,7 @@ function makeMock(impl?: (...args: any[]) => unknown, restore?: () => void): Moc
   f.mockReturnValue = (v) => { current = () => v; return f; };
   f.mockResolvedValue = (v) => { current = () => Promise.resolve(v); return f; };
   f.mockRejectedValue = (v) => { current = () => Promise.reject(v); return f; };
+  f.getMockImplementation = () => current;
   f.mockRestore = () => restore?.();
   return f;
 }

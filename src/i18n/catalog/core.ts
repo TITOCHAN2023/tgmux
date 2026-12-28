@@ -301,6 +301,8 @@ export const zhTW = {
   'core.config.agent.opencode-acp': 'OpenCode（ACP，無終端）',
   'core.config.agent.gemini-acp': 'Gemini CLI（ACP，無終端）',
   'core.config.agent.qoder-acp': 'Qoder CLI（ACP，無終端）',
+  'core.config.agent.known.adapter': '{name}（tmux TUI；未實測）',
+  'core.config.agent.known.acp': '{name}（ACP，無終端；未實測）',
   // ---- src/display.ts
   'core.display.scrolled': ' · 捲動檢視（往上 {n} 行）',
   'core.display.caption.live': '🖥 <b>終端畫面</b> · {mode} · {time}{note}',
@@ -766,6 +768,8 @@ Send text, images or files and they go to the CLI.`,
   'core.config.agent.opencode-acp': 'OpenCode (ACP, no terminal)',
   'core.config.agent.gemini-acp': 'Gemini CLI (ACP, no terminal)',
   'core.config.agent.qoder-acp': 'Qoder CLI (ACP, no terminal)',
+  'core.config.agent.known.adapter': '{name} (tmux TUI; untested)',
+  'core.config.agent.known.acp': '{name} (ACP, no terminal; untested)',
   // ---- src/display.ts
   'core.display.scrolled': ' · scrolled view ({n, plural, one {# line} other {# lines}} up)',
   'core.display.caption.live': '🖥 <b>Terminal</b> · {mode} · {time}{note}',

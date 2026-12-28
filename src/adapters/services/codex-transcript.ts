@@ -345,6 +345,10 @@ export function readCursorInputMarker(text: string): string | undefined {
 }
 
 export interface CodexBridgeEvent {
+  /** NCA v2: start of the committed group this user admission belongs to (a safe attach floor). */
+  transcriptFloorOffset?: number;
+  /** Explicit public commentary (botmux); tgmux never sets it. */
+  publicCommentary?: string;
   verifiedCursorHcInput?: true;
   /** Synthetic uuid for dedup: `<absPath>:<byteOffset>` of the line start.
    *  Stable across re-drains because rollout files are append-only. The
@@ -486,8 +490,11 @@ export type CodexCotEntry =
     /** 截断前从原始 arguments / input / action 提取的单行主题（≤1000）；
      *  无可用字段时不带此键。 */
     subject?: string;
+    /** Doubao export matching: the call's own description / deterministic export text. */
+    toolDescription?: string;
+    toolExportAnchor?: string;
   }
-  | { kind: 'tool_result'; id: string; result: string };
+  | { kind: 'tool_result'; id: string; result: string; toolExportAnchor?: string };
 
 /** Per-entry truncation caps for the CoT tool timeline (same rationale and
  *  values as claude-transcript's): args/outputs can be hundreds of KB, the

@@ -139,7 +139,8 @@ export function claudeCompactionHookCommand(): string {
  * （`{type:'process', command, args}`），因为 ZCode 直接 exec 数组、不过 shell。
  */
 export function zcodeSessionHookCommandParts(): { cmd: string; args: string[] } {
-  return botmuxInvocation(['zcode-session-hook']);
+  // tgmux: its own subcommand name, so tgmux's and botmux's installers leave each other's entries alone.
+  return botmuxInvocation(['zcode-lifecycle-hook']);
 }
 
 /**

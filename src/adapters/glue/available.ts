@@ -16,6 +16,19 @@ export const TGMUX_CLI_ADAPTERS: readonly string[] = [
   'codebuddy',
   'hermes',
   'mimocode',
+  'seed',
+  'relay',
+  'aiden',
+  'coco',
+  'genius',
+  'mtr',
+  'traex',
+  'ebsd',
+  'codem',
+  'dsh-tui',
+  'zcode',
+  'doubao',
+  'nca',
 ];
 
 export function hasCliAdapter(cli: string): boolean {

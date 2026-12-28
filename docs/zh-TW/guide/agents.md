@@ -21,7 +21,7 @@ agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切
 | `claude-headless` / `codex-headless` | stream-json / app-server stdio | 結構化事件 | 已測試 |
 | `agy-acp` / `opencode-acp` / `gemini-acp` / `qoder-acp` | ACP | 結構化事件 | agy 已測試 |
 
-有 profile 名稱的列（`grok`、`pi` 等）不在預設清單裡，要自己加（見下方）。
+有 profile 名稱的列（`grok`、`pi` 等）安裝後才會出現在清單裡；`qwen` 要自己加（見下方）。
 
 ## 新增或修改 agent
 
@@ -58,7 +58,11 @@ agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切
 
 **預設。** 內建 agent `claude`、`codex`、`agy`、`opencode`、`cursor`、`kimi`、`copilot` 都用 `"driver": "adapter"`。設定裡明確寫了 tmux driver 的 agent 保留原本的 driver：observe 模式照舊跑那個 driver；send 模式下，`claude-tmux`、`codex-tmux` 以及 `tui` 的 `agy`、`opencode`、`cursor`、`kimi`、`copilot`、`grok`、`pi`、`codebuddy`、`kiro` profile 會改由對應的 adapter 執行（這些 CLI 舊的 send 模式 runner 已刪除）。加上 `"options": { "adapter": false }` 可以保留單純的 TUI runner，例如只是模仿 CLI 畫面的包裝腳本。沒有寫 `driver` 的 agent 會在載入時遷移：名稱和內建 agent 相同時疊加在內建設定上（所以 `{ "claude": { "command": ["/opt/claude"] } }` 仍然走 adapter），有 `cli` 的則變成 adapter agent。
 
-目前已移植：`claude-code`、`codex`、`antigravity`（終端機模式）、`opencode`、`opencode2`、`cursor`、`kimi`、`copilot`、`grok`、`kiro-cli`、`reasonix`、`pi`、`oh-my-pi`、`codebuddy`、`hermes`、`mimocode`。沒有移植：botmux 的內部專用 CLI、`zcode`（送出確認依賴 botmux 的 ZCode hook 橋接），以及只走 ACP 或遠端 runner 的 CLI（`codex-app`、`qodercli`、`atomcode`、`minimax`；這些路線由 tgmux 自己的 `codex-app`／`acp` driver 負責）。需要 `node:sqlite` 的讀取（Hermes、Cursor 用量）在 Node 20 下會降級。`env` 就是 botmux 的 per-bot `env`：tgmux／botmux 變數、Claude 會話標記、`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等保留名稱會被丟掉。
+已移植的終端機 CLI：`claude-code`、`codex`、`antigravity`、`opencode`、`opencode2`、`cursor`、`kimi`、`copilot`、`grok`、`kiro-cli`、`reasonix`、`pi`、`oh-my-pi`、`codebuddy`、`hermes`、`mimocode`、`seed`、`relay`、`genius`、`aiden`、`coco`、`traex`、`mtr`、`codem`、`ebsd`、`nca`、`zcode`、`doubao`、`dsh-tui`。botmux 走 ACP 或 app-server 的 CLI，由 tgmux 自己的 driver 執行：`codex-headless`、`agy-acp`、`qoder-acp`、`atomcode`、`minimax`、`onlyloops`、`doubao-acp`。還沒移植：`linbo`、`mir`、`mira`、`dsh`、`dsh-web`（各自需要專用的橋接程式），以及 `riff`、`mojo`、`remote-runner`（在別的服務或主機上執行）。
+
+**已安裝的 CLI 會自動出現。** 不在上面內建表格裡的 CLI，只要程式在 daemon 的 PATH 上，`/agent` 就會列出來，不必改設定（裝好後重啟 tgmux）。`agents` 裡的同名項目優先。`seed` 到 `dsh-tui` 這批只跑過移植來的測試，沒有用真的 CLI 實測。`aiden` 與 `dsh-tui` 不會回報自己的會話 id，tgmux 重啟這兩個 CLI 時會開新對話。
+
+需要 `node:sqlite` 的讀取（Hermes、Cursor 用量）在 Node 20 下會降級。`env` 就是 botmux 的 per-bot `env`：tgmux／botmux 變數、Claude 會話標記、`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等保留名稱會被丟掉。
 
 **會寫入的地方**（與 botmux 相同）：
 
@@ -72,6 +76,7 @@ agent 是一個 AI CLI，加上 tgmux 驅動它的方式。用 `/agent <id>` 切
 | `~/.gemini/config/hooks.json`（`tgmux` 項目） | Antigravity `PreToolUse`（matcher `ask_question`）→ `tgmux hook antigravity`（問題轉到聊天室）。與 `tgmux agy-hook install` 寫的是同一個項目；botmux 自己的 `botmux` 項目不動。Antigravity 在支援的版本會加上 `AGY_CLI_OSC7501=on`（程式狀態），並在 `~/.gemini/antigravity-cli/tgmux/` 下加 `--log-file` 追蹤回合與分支。和 botmux 不同，tgmux 不替每個會話建立獨立的 Antigravity 資料夾：會話共用 `~/.gemini/antigravity-cli`。 |
 | `~/.config/opencode/plugin/tgmux-ask.js`、`~/.config/opencode/plugins/tgmux-ask.js`、`~/.config/mimocode/plugin/tgmux-ask.js` | OpenCode（1.x）、OpenCode 2 與 MiMo Code（OpenCode 的分支）的外掛，把原生 `question` 工具轉給 `tgmux hook opencode`／`opencode2`（旁邊 botmux 的 `botmux-ask.js` 不動）。不在 tgmux 會話裡時 hook 什麼都不輸出，由 OpenCode 自己的選單處理。OpenCode 的資料庫只讀不寫（需要 Node 22+ 的 `node:sqlite`；較舊的 Node 下改用畫面判斷是否送出）。 |
 | `$GROK_HOME/hooks/tgmux-session-ready.json`（預設 `~/.grok`） | Grok `SessionStart` → `tgmux session-ready`（不在 tgmux 裡時直接放行）。旁邊 botmux 的 `botmux-session-ready.json` 不動。 |
+| `~/.zcode/cli/config.json`（`hooks.events`） | ZCode 的 `SessionStart`／`UserPromptSubmit`／`Stop` → `tgmux zcode-lifecycle-hook`：把會話 id 和送出確認（只存雜湊，不存內容）記在 `$TGMUX_HOME/zcode-runtime/`。在 tgmux 會話之外不做任何事，botmux 的項目不動。 |
 | `$TGMUX_HOME/pi-skills/extensions/`、`$TGMUX_HOME/omp-plugin/`、`$TGMUX_HOME/cursor-plugin/` | Pi 的回合邊界擴充（用 `--extension` 傳入）與各 CLI 的外掛資料夾；botmux 把它們放在 `~/.botmux`。 |
 
 沒有設 `bypassPermissions` 時，tgmux 會傳 `--permission-mode <permissionMode>`，並讓自己的指令（`tgmux send`、`history`、`skill`、`bots`）不必確認就能執行。

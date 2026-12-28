@@ -1,29 +1,10 @@
 /** Small environment probes shared by `tgmux setup`, `tgmux doctor` and service management. */
 import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
 import { Bot, GrammyError } from 'grammy';
 import { proxyAgent } from './tg.js';
 import { t } from './i18n/index.js';
 
-/** Absolute path of `cmd` on PATH (or `cmd` itself if it is a path and executable). */
-export function findExecutable(cmd: string, envPath = process.env.PATH || ''): string | undefined {
-  const isExec = (p: string) => {
-    try {
-      fs.accessSync(p, fs.constants.X_OK);
-      return fs.statSync(p).isFile();
-    } catch {
-      return false;
-    }
-  };
-  if (cmd.includes('/')) return isExec(cmd) ? path.resolve(cmd) : undefined;
-  for (const dir of envPath.split(path.delimiter)) {
-    if (!dir) continue;
-    const p = path.join(dir, cmd);
-    if (isExec(p)) return p;
-  }
-  return undefined;
-}
+export { findExecutable } from './find-executable.js';
 
 /** First line of `<cmd> --version`, or undefined if it fails / times out. */
 export function versionOf(cmd: string, args = ['--version'], timeoutMs = 8000): string | undefined {

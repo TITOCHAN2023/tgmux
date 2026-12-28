@@ -11,6 +11,7 @@
  *   user-prompt-hook          UserPromptSubmit → no per-turn context in tgmux; empty output
  *   __claude-compaction-v1    PreCompact → noted
  *   __claude-stop-failure-v1  StopFailure → the turn ends with the API error
+ *   zcode-lifecycle-hook      ZCode lifecycle → native session id and submit receipts (services/zcode-session-hook.ts)
  *   statusline                Claude statusLine → snapshot for usage (services/statusline-command.ts)
  */
 import fs from 'node:fs';

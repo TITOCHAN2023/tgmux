@@ -23,6 +23,19 @@ import { createGrokAdapter, grokBridgeSpec } from './grok.js';
 import { createKiroCliAdapter } from './kiro-cli.js';
 import { createReasonixAdapter } from './reasonix.js';
 import { codebuddyBridgeSpec, createCodebuddyAdapter } from './codebuddy.js';
+import { createSeedAdapter } from './seed.js';
+import { createRelayAdapter } from './relay.js';
+import { createAidenAdapter } from './aiden.js';
+import { createCocoAdapter, cocoBridgeSpec } from './coco.js';
+import { createGeniusAdapter } from './genius.js';
+import { createMtrAdapter } from './mtr.js';
+import { createTraexAdapter, traexBridgeSpec } from './traex.js';
+import { createEbsdAdapter, ebsdBridgeSpec } from './ebsd.js';
+import { createCodemAdapter, defaultCodemExecutable } from './codem.js';
+import { createDshTuiAdapter } from './dsh-tui.js';
+import { createZcodeAdapter } from './zcode.js';
+import { createDoubaoAdapter, doubaoBridgeSpec } from './doubao.js';
+import { createNcaAdapter, ncaBridgeSpec } from './nca.js';
 
 /**
  * The first CLI executable (or nested runner dependency) before shell
@@ -70,6 +83,7 @@ const RAW_CLI_EXECUTABLES: Readonly<Record<CliId, string | undefined>> = {
   // PTY-driven TUI variant of the harness CLI. Selected via the bot's dshRuntime='tui'
   // toggle, not directly from the CLI dropdown (absent from CLI_ID_CHOICES).
   'dsh-tui': 'dsh-tui',
+  'dsh-web': undefined,
   // The worker never spawns this (MojoBackend shells out per turn), but the
   // binary DOES have to exist locally — unlike riff and other HTTP-only CLIs, which are pure HTTP.
   // Declaring it lets `botmux setup` fail fast on a missing install instead of
@@ -89,6 +103,8 @@ const RAW_CLI_EXECUTABLES: Readonly<Record<CliId, string | undefined>> = {
   codebuddy: 'codebuddy',
   // Qoder CLI — native ACP over stdio, wrapped by qoder-runner.
   qodercli: 'qodercli',
+  onlyloops: 'onlyloops',
+  linbo: 'linbo',
 };
 
 /**
@@ -108,7 +124,7 @@ export const ALL_CLI_IDS: readonly CliId[] = Object.keys(RAW_CLI_EXECUTABLES) as
 export function rawCliExecutable(id: CliId, pathOverride?: string): string | undefined {
   const normalized = id.toLowerCase() as CliId;
   const override = pathOverride?.trim();
-  return override || RAW_CLI_EXECUTABLES[normalized];
+  return override || (normalized === 'codem' ? defaultCodemExecutable() : RAW_CLI_EXECUTABLES[normalized]);
 }
 
 /**
@@ -152,6 +168,7 @@ const CLI_SHORT_ALIASES: Readonly<Record<CliId, readonly string[]>> = {
   reasonix: [],
   dsh: [],
   'dsh-tui': [],
+  'dsh-web': [],
   mojo: [],
   minimax: [],
   'remote-runner': [],
@@ -162,6 +179,8 @@ const CLI_SHORT_ALIASES: Readonly<Record<CliId, readonly string[]>> = {
   atomcode: [],
   codebuddy: ['cbc'],
   qodercli: ['qoder'],
+  onlyloops: [],
+  linbo: ['lb'],
 };
 
 /** Every non-id name of each CLI: its program name, then its short aliases. */
@@ -434,6 +453,19 @@ export function createCliAdapterSync(id: CliId, pathOverride?: string, opts?: Cl
     case 'kiro-cli': return createKiroCliAdapter(pathOverride);
     case 'reasonix': return createReasonixAdapter(pathOverride);
     case 'codebuddy': return createCodebuddyAdapter(pathOverride);
+    case 'seed': return createSeedAdapter(pathOverride);
+    case 'relay': return createRelayAdapter(pathOverride);
+    case 'aiden': return createAidenAdapter(pathOverride);
+    case 'coco': return createCocoAdapter(pathOverride);
+    case 'genius': return createGeniusAdapter(pathOverride);
+    case 'mtr': return createMtrAdapter(pathOverride);
+    case 'traex': return createTraexAdapter(pathOverride);
+    case 'ebsd': return createEbsdAdapter(pathOverride);
+    case 'codem': return createCodemAdapter(pathOverride);
+    case 'dsh-tui': return createDshTuiAdapter(pathOverride);
+    case 'zcode': return createZcodeAdapter(pathOverride);
+    case 'doubao': return createDoubaoAdapter(pathOverride);
+    case 'nca': return createNcaAdapter(pathOverride);
     default:
       // A session persisted on a removed CLI (e.g. switched with `/cli gemini`)
       // fails with the migration notice, not a bare "unknown adapter".
@@ -480,6 +512,11 @@ export function bridgeSpecFor(cliId: string | undefined): StructuredBridgeSpec |
     case 'oh-my-pi': return ompBridgeSpec;
     case 'grok': return grokBridgeSpec;
     case 'codebuddy': return codebuddyBridgeSpec;
+    case 'traex': return traexBridgeSpec;
+    case 'coco': return cocoBridgeSpec;
+    case 'ebsd': return ebsdBridgeSpec;
+    case 'doubao': return doubaoBridgeSpec;
+    case 'nca': return ncaBridgeSpec;
     default: return undefined;
   }
 }
