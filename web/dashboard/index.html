@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title data-i18n="app.title">tgmux</title>
+<script src="/assets/theme.js"></script>
 <link rel="stylesheet" href="/assets/style.css">
 <script type="module" src="/assets/app.js"></script>
 </head>
@@ -15,6 +16,11 @@
   <button id="search" class="search only-auth" type="button"><span data-i18n="app.search"></span> <kbd>⌘K</kbd></button>
   <span id="who" class="muted small only-auth"></span>
   <button id="logout" class="link only-auth" data-i18n="app.logout"></button>
+  <select id="theme" class="theme" data-i18n-aria-label="app.theme" data-i18n-title="app.theme">
+    <option value="auto" data-i18n="app.theme.auto"></option>
+    <option value="light" data-i18n="app.theme.light"></option>
+    <option value="dark" data-i18n="app.theme.dark"></option>
+  </select>
   <select id="lang" class="lang" data-i18n-aria-label="app.lang" data-i18n-title="app.lang">
     <option value="en">English</option>
     <option value="zh-TW">繁體中文</option>
