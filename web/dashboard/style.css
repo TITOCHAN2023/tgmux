@@ -67,8 +67,18 @@ button:disabled { opacity: .45; cursor: default; }
 
 pre.block { border: 1px solid var(--line); border-radius: 4px; padding: 14px; overflow: auto; max-height: 72vh; margin: 0; white-space: pre-wrap; word-break: break-all; }
 
-/* web terminal */
-.term-main { max-width: none; padding: 16px 24px; }
+/* web terminal: dark unless the viewer switched it (term.js) */
+html.term-dark {
+  color-scheme: dark;
+  --fg: #e6edf3;
+  --muted: #8b949e;
+  --line: #30363d;
+  --accent: #58a6ff;
+  --bg: #0d1117;
+}
+.term-theme { position: absolute; top: 24px; right: 40px; z-index: 5; padding: 1px 8px; font-size: 12px; color: var(--muted); background: var(--bg); opacity: .7; }
+.term-theme:hover, .term-theme:focus { opacity: 1; }
+.term-main { max-width: none; padding: 16px 24px; position: relative; }
 .badge { border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; font-size: 12px; color: var(--muted); }
 .badge.writable { border-color: var(--accent); color: var(--accent); }
 .screen {
@@ -219,6 +229,7 @@ code.secret { display: block; padding: 8px; border: 1px solid var(--line); borde
 /* embedded terminal (workbench / monitor room iframes) */
 html.embed .bar, html.embed #status, html.embed .input-row + p { display: none; }
 html.embed .term-main { padding: 0; }
+html.embed .term-theme { top: 6px; right: 20px; }
 html.embed .screen { height: calc(100vh - 90px); min-height: 120px; border: 0; }
 html.embed #controls .keys { padding-top: 4px; }
 

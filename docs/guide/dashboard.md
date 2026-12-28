@@ -68,4 +68,6 @@ Tmux agents (`claude`, `codex`, `agy`, `opencode`, etc., whose driver is `claude
 | Credential | Dashboard login cookie | A per-session link credential, expiring after 60 minutes by default |
 | What you can do | View the live screen | Type, press keys (Esc, Tab, arrow keys, Ctrl+C…), paste multi-line text |
 
+The terminal is dark by default. The button in its top right corner switches to light; the choice is kept in the browser.
+
 The writable link's credential sits after the `#` in the URL, so the browser doesn't send it to the server, and it is also removed from the address bar after the page loads. Anyone who gets a writable link can operate that session, so don't forward it. The screen is captured with `tmux capture-pane` and sent over WebSocket; the front end is plain HTML and loads nothing from an external CDN. Opening several terminal windows for the same session shares a single capture loop (every 400 ms, stopped when nobody is watching); the first send is the full screen, after that only changed rows are sent (when scrolling, "shift up N rows + new rows"), a full screen is resent every 15 seconds, and the front end automatically requests a full screen when it gets out of sync.

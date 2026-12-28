@@ -114,6 +114,8 @@
  "palette.typeToSearch": "Type to search",
  "palette.help": "↑↓ select · Enter open · ⌘/Ctrl+Enter open chat · Tab switch category · Esc close",
  "term.pageTitle": "tgmux terminal",
+ "term.theme.dark": "Dark",
+ "term.theme.light": "Light",
  "term.title": "Terminal",
  "term.connecting": "Connecting…",
  "term.screenLabel": "Terminal screen",
