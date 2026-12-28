@@ -28,7 +28,7 @@ import { withTargetLocale } from './i18n/resolve.js';
 import { claimSchedule, handleScheduleIpc, schedulePolicy, telegramSchedule } from './schedule/commands.js';
 import { dashboardSchedules, scheduleTimeZone } from './schedule/index.js';
 import { Scheduler, schedulesFile } from './schedule/scheduler.js';
-import { botsCmd, handoffCmd, scheduleCmd, workflowCmd } from './automation-cli.js';
+import { botsCmd, handoffCmd, renameCmd, scheduleCmd, workflowCmd } from './automation-cli.js';
 import { makeWorkflowWiring } from './workflow/wiring.js'; // ---- workflow
 import { routes as workflowRouteRegistry } from './dashboard/routes.js'; // ---- workflow
 import { contextSharingCommand, effortCheck, rosterSync, workflowsDir } from './data-wiring.js';
@@ -111,6 +111,7 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
   tgmux bots [--local]       (inside a session) list the bots of this daemon (and, with a hub, of other machines)
   tgmux workflow list|show|run|new|status|runs|cancel|approve|retry|save|validate ...
                              multi-step workflows (DAG, gates, loops; $TGMUX_HOME/workflows/*.json); tgmux workflow --help
+  tgmux rename <name>        (inside a session) name this session, for the dashboard, /sessions and tgmux list
   tgmux handoff <bot> [text] (inside a session) hand the next step to another bot in this chat/topic; text may come from stdin
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
@@ -210,6 +211,8 @@ async function main(argv: string[]): Promise<number> {
       return workflowCmd(rest);
     case 'handoff':
       return handoffCmd(rest);
+    case 'rename':
+      return renameCmd(rest);
     case 'hub':
       return hubCmd(rest);
     case 'secret':
@@ -482,6 +485,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
 
   // ---- /g group creation (src/group/): one requirement = one topic / group
   const groupSvc = makeGroupService({ cfg, specs, store, manager, router, canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined), tz });
+  groupSvc.nameSessions();
 
   // ---- dashboard2: Mini App login, /dash, bot APIs, chats, host terminals, insights (src/dashboard/wiring.ts)
   const dash2 = makeDashboardWiring({
@@ -738,6 +742,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     if (req.op === 'workflow') return wf.ipc(req, (level) => (req.session !== undefined ? manager.authIpc(req as any, level) : undefined), (id) => manager.callerOf(id)); // ---- workflow
     // ---- integrations (src/api/routes.ts): tgmux session … (host credential in $TGMUX_HOME/api/host.token)
     if ((req as { op: string }).op === 'api') return integ.ipc(req as any);
+    if (req.op === 'rename') return manager.agentRename(manager.authIpc(req, 'chat'), String(req.name ?? ''));
     if (req.op === 'handoff') return botHub.handoff(manager.authIpc(req, 'chat'), String(req.bot ?? ''), String(req.text ?? ''));
     const extOp = ext.ipc(req); // ---- extensions: plugin / model-proxy / decide
     if (extOp) return extOp;

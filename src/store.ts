@@ -29,8 +29,10 @@ export interface SessionRec {
   updatedAt: number;
   /** Set when the session is closed (kept so /sessions and /resume can find it). */
   closedAt?: number;
-  /** User-given name (/rename). */
+  /** Name given with /rename, or taken from the /g group (then numbered: "name", "name 1", "name 2" …). */
   title?: string;
+  /** The user chose the title (/rename): neither the group nor the agent changes it. */
+  titleByUser?: boolean;
   /** Last prompt sent to the CLI (for /retry), with attachment paths appended. */
   lastPrompt?: string;
   /** Forked from another session (/fork). `native`: the CLI forks the parent's context itself. */
@@ -199,6 +201,9 @@ export class Store {
   private s: State;
   private timer?: NodeJS.Timeout;
 
+  /** Default name of a new session (src/group/service.ts: the name of its /g group). */
+  nameFor?: (target: Target) => string | undefined;
+
   constructor(private file = paths.state) {
     this.s = { sessions: {}, active: {}, prefs: {}, chats: {}, v: 2 };
     if (fs.existsSync(file)) {
@@ -293,12 +298,38 @@ export class Store {
       createdAt: now,
       updatedAt: now,
     };
+    const name = this.nameFor?.(target);
+    if (name) rec.title = this.freeTitle(name);
     const prev = this.activeFor(rec.key);
     if (prev) this.markClosed(prev);
     this.s.sessions[rec.id] = rec;
     this.s.active[rec.key] = rec.id;
     this.save();
     return rec;
+  }
+
+  /** `name`, or `name 1`, `name 2` … when another session (open or closed) has it. */
+  freeTitle(name: string, self?: SessionRec): string {
+    const base = Array.from(name.replace(/\s+/g, ' ').trim()).slice(0, 58).join('');
+    const taken = new Set(Object.values(this.s.sessions).filter((r) => r !== self).map((r) => r.title));
+    let title = base;
+    for (let n = 1; taken.has(title); n++) title = `${base} ${n}`;
+    return title;
+  }
+
+  /**
+   * Name the sessions `mine` selects after their group: those without a name, and those that still have
+   * the group's `old` name. A name given with /rename stays. Does not count as activity (updatedAt).
+   */
+  nameSessions(mine: (r: SessionRec) => boolean, name: string, old?: string): void {
+    const base = old && Array.from(old.replace(/\s+/g, ' ').trim()).slice(0, 58).join('');
+    const numbered = (title: string) => title.startsWith(`${base} `) && /^\d+$/.test(title.slice(base!.length + 1));
+    const follows = (r: SessionRec) => !r.titleByUser && (!r.title || (!!base && (r.title === base || numbered(r.title))));
+    const list = Object.values(this.s.sessions).filter((r) => follows(r) && mine(r)).sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active') || a.createdAt - b.createdAt);
+    if (!list.length || (old === name && list.every((r) => r.title))) return;
+    if (old !== undefined && old !== name) for (const r of list) r.title = undefined;
+    for (const r of list) r.title ??= this.freeTitle(name, r);
+    this.save();
   }
 
   update(rec: SessionRec, patch: Partial<SessionRec>): void {

@@ -165,6 +165,7 @@ Files the user uploads are saved locally and their absolute paths are given in t
 To read earlier messages of this chat (Telegram bots cannot fetch history themselves), run:
   tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query "words"] [--reply-to MSG_ID] [--msg MSG_ID] [--json]   (--query is full-text: every word must occur)
 Scheduled / recurring prompts for this chat: tgmux schedule add "<cron | every 2h | 30m | 每天9:00>" "<prompt>" [--until-done] [--workdays] [--if '<cmd>'] [--new-topic] [--on-message '<regex>'] (see tgmux schedule --help).
+Name of this session: tgmux rename '<short name>' (starts as the group's name; change it when it is clear what the session is about, or when that changes). tgmux list shows all sessions.
 Other bots of this daemon: tgmux bots lists them; tgmux handoff <bot> 'message' hands the next step to one in this chat/topic.
 Predefined multi-step workflows: tgmux workflow list / tgmux workflow run <name> [--param k=v] (runs after your turn ends).
 Keep replies concise; long outputs are split into several Telegram messages.
@@ -1035,7 +1036,7 @@ export class Manager {
         if (!rec) return t('core.manager.noSession');
         const title = arg.replace(/\s+/g, ' ').trim().slice(0, 64);
         if (!title) return this.renameBare(rec);
-        this.store.update(rec, { title });
+        this.store.update(rec, { title, titleByUser: true });
         audit('session.rename', { session: rec.id });
         const sync = await this.syncNativeName(rec, title);
         const note =
@@ -1306,13 +1307,23 @@ export class Manager {
     return t('core.manager.rename.bareAsked');
   }
 
+  /** `tgmux rename` from inside the session: the agent says what the session is about. A name the user gave stays. */
+  agentRename(rec: SessionRec, name: string): { title: string } {
+    const title = name.replace(/\s+/g, ' ').trim();
+    if (!title) throw new Error(t('core.manager.rename.agentEmpty'));
+    if (rec.titleByUser) throw new Error(t('core.manager.rename.agentUser', { title: rec.title ?? '' }));
+    this.store.update(rec, { title: this.store.freeTitle(title, rec) });
+    audit('session.rename', { session: rec.id, by: 'agent' });
+    return { title: rec.title! };
+  }
+
   /** `title` event: accept it only right after a bare /rename (old transcript entries must not rename the session). */
   private onCliTitle(live: Live, name: string): void {
     if (!live.titleWaitUntil || Date.now() > live.titleWaitUntil) return;
     live.titleWaitUntil = undefined;
     const title = name.replace(/\s+/g, ' ').trim().slice(0, 64);
     if (!title) return;
-    this.store.update(live.rec, { title });
+    this.store.update(live.rec, { title, titleByUser: true });
     void this.tx.send(live.rec.target, t('core.manager.rename.cliNamed', { id: live.rec.id.slice(0, 8), title: escapeHtml(title) })).catch(() => {});
   }
 

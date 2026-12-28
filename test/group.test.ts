@@ -16,7 +16,7 @@ const { createWorktree, validBranchName, autoBranchName } = await import('../src
 const { GroupService, startPrompt } = await import('../src/group/service.ts');
 const { GroupStore } = await import('../src/group/state.ts');
 const { noWorkspaceHelp, topicLink } = await import('../src/group/backends.ts');
-const { Store } = await import('../src/store.ts');
+const { Store, keyOf } = await import('../src/store.ts');
 const { BUILTIN_AGENTS } = await import('../src/config.ts');
 
 // ---------------------------------------------------------------- args
@@ -623,4 +623,37 @@ test('workspace: shared by every bot, so an admin of one bot only cannot set it 
   await h.svc.idle();
   assert.ok(!h.calls.some((c) => c.m === 'saveWorkspace'));
   assert.equal(h.cfg.group.workspaceChatId, undefined);
+});
+
+test('sessions take the name of their /g group: numbered when taken, renamed with the group, /rename wins', () => {
+  const h = harness();
+  const put = (chatId: number, title: string, titleState = 'fixed') =>
+    h.groups.put({ key: keyOf({ chatId, bot: 'main' }), kind: 'chat', backend: 'request_chat', chatId, bot: 'main', title, titleState, titleTries: 0, createdAt: 1 } as any);
+  const open = (chatId: number, bot = 'main', threadId?: number) => h.store.create({ chatId, bot, ...(threadId ? { threadId } : {}) }, '/w', 'claude');
+  // created before the names were taken over
+  h.store.close(open(-52));
+  const old = open(-51);
+  const other = open(-60);
+  const seen = old.updatedAt;
+  put(-51, 'fleet');
+  put(-52, 'fleet');
+  h.svc.nameSessions();
+  assert.equal(old.title, 'fleet', 'open sessions come before closed ones');
+  assert.equal(old.updatedAt, seen, 'naming is not activity');
+  assert.equal(other.title, undefined, 'not a /g group');
+  // new ones, also in topics and from other bots; closed sessions keep their name
+  const a = open(-52);
+  const b = open(-51, 'review', 7);
+  const c = open(-51);
+  assert.deepEqual([a.title, b.title, c.title], ['fleet 2', 'fleet 3', 'fleet 4']);
+  assert.equal(old.status, 'closed');
+  // the group is renamed: its sessions follow, a /rename name and other groups do not
+  h.store.update(c, { title: 'mine', titleByUser: true });
+  h.svc.route({ target: { chatId: -51, bot: 'main' }, text: '', rawText: '', messageId: 1, fromId: 7, chatType: 'supergroup', serviceTitle: 'ops' } as any);
+  assert.deepEqual([old.title, b.title, c.title, a.title], ['ops 1', 'ops', 'mine', 'fleet 2']);
+  h.svc.nameSessions();
+  assert.deepEqual([old.title, b.title, c.title, a.title], ['ops 1', 'ops', 'mine', 'fleet 2'], 'a restart changes nothing');
+  // no name yet: wait for the generated one
+  put(-53, '新會話 01/01 00:00', 'placeholder');
+  assert.equal(open(-53).title, undefined);
 });

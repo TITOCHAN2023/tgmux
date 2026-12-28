@@ -638,7 +638,7 @@ export const agyTranscript: TranscriptBridge = {
  * tgmux commands agy may run without asking (its own approval dialog asks even in `auto` mode).
  * agy rules prefix-match the binary and subcommand: `command(tgmux send)` covers any `tgmux send …`.
  */
-export const AGY_ALLOWED = ['command(tgmux send)', 'command(tgmux history)', 'command(tgmux skill)', 'command(tgmux bots)'];
+export const AGY_ALLOWED = ['command(tgmux send)', 'command(tgmux history)', 'command(tgmux skill)', 'command(tgmux bots)', 'command(tgmux rename)', 'command(tgmux list)'];
 
 /**
  * `agy --settings <json>`: settings for this process only, never saved (agy --help). Only an allow
