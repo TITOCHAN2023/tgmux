@@ -40,7 +40,7 @@ import { MessageTriggers, ObservingTransport, type ObservedMessage } from './sch
 import { GroupContext } from './group-context.js';
 import { introduceText } from './introduce.js';
 import { boundTelegramCalls, runTelegram } from './tg.js';
-import { becomePrimary } from './hub/primary.js';
+import { becomePrimary, cleanHolder, defaultHolder, type PrimaryHandle } from './hub/primary.js';
 import { registerHubApi } from './hub/dashboard.js';
 // ---- integrations (src/api/, src/hooks/, src/voice/, src/skills/)
 import { apiCmd, hooksCmd, promptCmd, sessionCmd, skillsCmd, voiceCmd, webhookCmd } from './api/cli.js';
@@ -362,7 +362,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   manager.setBotDefaults((name) => specs.find((sp) => sp.name === name) ?? {});
   // data: the hub roster (other machines' bots) is filled in below once the history/hub client exists.
   let remoteBots: (() => Promise<import('./bots.js').RemoteBot[]>) | undefined;
-  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text) => void (await manager.onMessage({ target, text, auto: {} })), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])) });
+  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text) => void (await manager.onMessage({ target, text, auto: {} })), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])), sendRemote: (h) => (history?.hub ? history.hub.sendHandoff(h) : Promise.reject(new Error('no hub'))) });
   const historyBot = (name = specs[0].name) => tokens.get(name)?.split(':')[0] ?? (name === specs[0].name ? 'console' : `console-${name}`);
 
   // Message history: local JSONL, optionally pushed to a central hub. One recorder per bot.
@@ -380,13 +380,13 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   const wrap = (name: string, tx: Transport) =>
     decorateTransport(tx, {
       name,
-      recorder: history ? { bot: historyBot(name), sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined } : undefined,
+      recorder: history ? { bot: historyBot(name), name, sessionFor, record: (e) => history.record(e), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined } : undefined,
       onRecorder: (r) => recorders.push(r),
       observe,
     });
   const recordInbound = (name: string, m: Omit<Parameters<typeof inboundEvent>[0], 'bot'> & { editedAt?: number; fetchQuoted?: () => Promise<string[]> }) => {
     const { editedAt, fetchQuoted, ...ev } = m;
-    history?.record(inboundEvent({ ...ev, bot: historyBot(name), sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined, ...(editedAt ? { rev: editedAt } : {}) }));
+    history?.record(inboundEvent({ ...ev, bot: historyBot(name), sessionId: sessionFor(m.target), unstableIds: consoleMode, host: cfg.history?.recordHost ? os.hostname() : undefined, ...(editedAt ? { editedAt } : {}) }));
     if (editedAt) return; // an edit updates the record; it never triggers tasks again
     const f = m.from;
     observe({
@@ -465,6 +465,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       tz,
       query: (q) => history.query(q),
       bots: () => specs.map((sp) => ({ name: sp.name, historyId: historyBot(sp.name), username: botHub.runtime(sp.name)?.username })),
+      others: async () => (roster?.known() ?? []).map((b) => ({ name: `${b.name}@${b.machine}`, historyId: b.id, username: b.username })),
       enabledFor: (t) => store.chatSettings(t.chatId, specs[0].name).contextSharing,
     });
     manager.setGroupContext((m) => gc.digest(m), (t) => gc.seen(t));
@@ -619,7 +620,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     log('console mode: type a message and press Enter');
   } else {
     const stops: (() => Promise<void>)[] = [];
-    let leader: { stop(): Promise<void> } | undefined;
+    const leaders = new Map<string, PrimaryHandle>();
     // ---- hub: primary / standby (src/hub/primary.ts): wait for the bot's lease before polling.
     if (cfg.hub?.primary?.enabled) {
       if (!history?.hub) throw new Error('hub.primary needs hub.url and history enabled');
@@ -631,19 +632,23 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       };
       process.once('SIGTERM', standbyExit);
       process.once('SIGINT', standbyExit);
-      leader = await becomePrimary({
-        hub: history.hub,
-        name: historyBot(specs[0].name),
-        holder: (cfg.hub.primary.holder || cfg.hub.machineName || os.hostname()).replace(/[^\w.@:-]/g, '-').slice(0, 128),
-        ttlSeconds: cfg.hub.primary.ttlSeconds ?? 30,
-        log,
-        // Exit non-zero: the service manager restarts us, and we come back as a standby.
-        onLost: (why) => {
-          warn(`hub lease lost (${why}): stopping so that only one daemon polls Telegram`);
-          process.exitCode = 75;
-          process.kill(process.pid, 'SIGTERM');
-        },
-      });
+      // One lease per bot, always taken in the same order: two daemons can never each hold what the other waits for.
+      for (const id of [...new Set(specs.filter((sp) => tokens.get(sp.name)).map((sp) => historyBot(sp.name)))].sort()) {
+        leaders.set(id, await becomePrimary({
+          hub: history.hub,
+          name: id,
+          holder: cfg.hub.primary.holder ? cleanHolder(cfg.hub.primary.holder) : defaultHolder(paths.home, cfg.hub.machineName || os.hostname()),
+          ttlSeconds: cfg.hub.primary.ttlSeconds ?? 30,
+          stopWithoutHub: cfg.hub.primary.stopWithoutHub,
+          log,
+          // Exit non-zero: the service manager restarts us, and we come back as a standby.
+          onLost: (why) => {
+            warn(`hub lease lost (${why}): stopping so that only one daemon polls Telegram`);
+            process.exitCode = 75;
+            process.kill(process.pid, 'SIGTERM');
+          },
+        }));
+      }
       hubRole = 'primary';
       process.off('SIGTERM', standbyExit);
       process.off('SIGINT', standbyExit);
@@ -656,6 +661,8 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
           await runTelegram(cfg, token, (tx) => (router.add(sp.name, tx), manager), {
             wrapTransport: (tx) => wrap(sp.name, chat.wrap(sp.name, tx)),
             onInbound: (m) => recordInbound(sp.name, m),
+            onPollConflict: () => leaders.get(historyBot(sp.name))?.conflict(),
+            onChatMoved: (from, to) => history?.chatMoved(from, to),
             bot: { name: sp.name, allowedUsers: sp.allowedUsers, allowedBots: sp.allowedBots, ownIds: () => botHub.ownIds() },
             commands,
             transcribe: integ.transcribe, // ---- integrations (src/voice/)
@@ -688,7 +695,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       }
     }
     // Release the lease only after our pollers stopped, so a standby never overlaps with us.
-    if (leader) stops.push(() => leader!.stop());
+    for (const l of leaders.values()) stops.push(() => l.stop());
     await manager.restore();
     stop = async () => {
       for (const s of stops) await s().catch((e) => warn('bot stop', e?.message));
@@ -705,7 +712,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
 
   const ipc = serveIpc(paths.sock, async (req) => {
     // Per-turn credentials (src/turn-cred.ts): read ops take the session secret, chat ops need a turn token or the secret in the turn window.
-    if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot), auth: (r) => manager.authIpc(r, 'read') });
+    if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot), shared: (rec) => store.chatSettings(rec.target.chatId, specs[0].name).contextSharing ?? cfg.groupContext?.enabled !== false, auth: (r) => manager.authIpc(r, 'read') });
     // Session-less schedule / workflow calls act as the host (any chat, --if on the host, --run-as):
     // only a host-side CLI holding the host credential may make them, never a sandboxed agent.
     const hostOnly = () => {

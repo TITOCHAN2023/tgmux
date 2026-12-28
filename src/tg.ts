@@ -257,6 +257,10 @@ function targetOf(msg: Context['message'], bot?: string): Target | undefined {
 
 /** Optional integration points (history recording etc.); all fields optional. */
 export interface TelegramHooks {
+  /** Another process polls this bot (409); polling is retried. */
+  onPollConflict?: () => void;
+  /** A group became a supergroup: its chat id changed. */
+  onChatMoved?: (from: number, to: number) => void;
   /** Wrap the Telegram transport (e.g. a history-recording decorator). */
   wrapTransport?: (tx: Transport) => Transport;
   /** Every user message the bot sees from an allowed user, plus unaddressed group messages (ambient context). */
@@ -517,6 +521,9 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   bot.on('message', async (ctx) => {
     const msg = ctx.message;
+    // Sent in the old group as well as (migrate_from_chat_id) in the new one; either is enough.
+    if (msg.migrate_to_chat_id) return hooks.onChatMoved?.(msg.chat.id, msg.migrate_to_chat_id);
+    if (msg.migrate_from_chat_id) return hooks.onChatMoved?.(msg.migrate_from_chat_id, msg.chat.id);
     if (!msg.from || (msg.from.is_bot && (hooks.bot?.ownIds?.().has(msg.from.id) || !allowedBots.has(msg.from.id)))) return;
     if (!(typeof msg.text === 'string' && msg.text.startsWith('/')) && coalescer.offer(msg)) return;
     await onIncoming(msg);
@@ -938,6 +945,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   const polling = keepPolling({
     start: () => bot.start({ allowed_updates: ['message', 'edited_message', 'callback_query', 'stopped_message_generation', 'my_chat_member'], onStart: () => log('telegram: polling') }),
     warn,
+    onConflict: hooks.onPollConflict,
     label: hooks.bot?.name ? ` (${hooks.bot.name})` : '',
   });
 

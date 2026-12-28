@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { warn } from '../log.js';
-import { readPrivateFile } from '../secure-fs.js';
+import { readNoFollow, readPrivateFile, writePrivateFileAtomic } from '../secure-fs.js';
 import { HubClient, tlsFetch, type HubTlsFiles } from './hub-client.js';
 import { LocalHistory, type Retention } from './local.js';
 import { tail, type HistoryBackend, type HistoryEvent, type HistoryQuery } from './types.js';
@@ -15,6 +15,9 @@ export interface HistoryConfig extends Retention {
   /** Default true. */
   enabled?: boolean;
 }
+
+/** After a failed read, history comes from the local copy for this long. */
+const HUB_READ_PAUSE_MS = 30_000;
 
 /** Two answers to one query as one: the newest revision of each message, the last `limit` in time order. */
 export function mergeEvents(a: HistoryEvent[], b: HistoryEvent[], limit: number | undefined): HistoryEvent[] {
@@ -72,14 +75,48 @@ export class HistoryService implements HistoryBackend {
     }
   }
 
+  private hubReadsFrom = 0;
+  private moved?: Record<string, number>;
+
+  private get movedFile(): string {
+    return path.join(this.local.dir, '.moved.json');
+  }
+
+  /** A group became a supergroup and got a new id: reads of the new chat include the old one. */
+  chatMoved(from: number, to: number): void {
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from === to || this.movedFrom(to) === from) return;
+    this.moved = { ...this.moved, [to]: from };
+    writePrivateFileAtomic(this.movedFile, JSON.stringify(this.moved));
+  }
+
+  private movedFrom(chatId: number): number | undefined {
+    if (!this.moved) {
+      try {
+        this.moved = JSON.parse(readNoFollow(this.movedFile) || '{}') as Record<string, number>;
+      } catch {
+        this.moved = {};
+      }
+    }
+    return this.moved[chatId];
+  }
+
   async query(q: HistoryQuery): Promise<HistoryEvent[]> {
-    if (this.hub) {
+    const old = q.chatId !== undefined ? this.movedFrom(q.chatId) : undefined;
+    if (old === undefined) return this.queryOne(q);
+    const [now, before] = await Promise.all([this.queryOne(q), this.queryOne({ ...q, chatId: old })]);
+    return tail([...before, ...now], q.limit);
+  }
+
+  private async queryOne(q: HistoryQuery): Promise<HistoryEvent[]> {
+    if (this.hub && Date.now() >= this.hubReadsFrom) {
       try {
         const remote = await this.hub.query(q);
         // The hub does not have everything yet (or refused some): add what this machine recorded itself.
         return this.hub.pending() || this.hub.hasRejected ? mergeEvents(remote, this.local.querySync(q), q.limit) : remote;
       } catch (e: any) {
-        warn('hub read failed, using local history:', e?.message);
+        // Do not make every reader wait for the same timeout while the hub is down.
+        this.hubReadsFrom = Date.now() + HUB_READ_PAUSE_MS;
+        warn(`hub read failed, using local history for ${HUB_READ_PAUSE_MS / 1000} s:`, e?.message);
       }
     }
     return this.local.query(q);

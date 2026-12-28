@@ -79,6 +79,8 @@ export async function contextSharingCommand(o: {
  */
 export function rosterSync(o: { hub: HubClient; cfg: Config; specs: BotSpec[]; botHub: BotHub; historyBot: (name: string) => string }): {
   list: () => Promise<RemoteBot[]>;
+  /** Bots of other machines as last listed; never waits for the hub (undefined list = not asked yet). */
+  known: () => RemoteBot[];
   stop: () => void;
 } {
   const machine = (o.cfg.hub?.machineName || os.hostname()).replace(/[^\w.@-]/g, '-').slice(0, 64) || 'tgmux';
@@ -92,6 +94,7 @@ export function rosterSync(o: { hub: HubClient; cfg: Config; specs: BotSpec[]; b
         agent: sp.defaultAgent ?? o.cfg.defaultAgent,
         ...(sp.capabilities?.length ? { capabilities: sp.capabilities } : {}),
         ...(sp.description ? { description: sp.description } : {}),
+        ...(o.cfg.hub?.acceptHandoffs === true ? { acceptsHandoff: true } : {}),
       }));
     if (bots.length) void o.hub.registerBots(machine, bots).catch((e) => warn('hub roster register:', e?.message || e));
   };
@@ -100,14 +103,57 @@ export function rosterSync(o: { hub: HubClient; cfg: Config; specs: BotSpec[]; b
   const timer = setInterval(beat, 10 * 60_000);
   timer.unref?.();
   let cache: { at: number; v: RemoteBot[] } | undefined;
+  const list = async () => {
+    if (cache && Date.now() - cache.at < 60_000) return cache.v;
+    const v = await o.hub.listBots();
+    cache = { at: Date.now(), v };
+    return v;
+  };
+  // ---- hand-offs from other machines: one long poll at a time, only when this machine opted in
+  let stopped = false;
+  const waits = new Set<NodeJS.Timeout>();
+  const pause = (ms: number) =>
+    new Promise<void>((r) => {
+      const w = setTimeout(() => (waits.delete(w), r()), ms);
+      w.unref?.();
+      waits.add(w);
+    });
+  const pickUp = async () => {
+    let ack: string[] = [];
+    let wait = 5_000;
+    await pause(5_000);
+    while (!stopped) {
+      const ids = o.specs.filter((sp) => o.botHub.runtime(sp.name)?.id !== undefined).map((sp) => o.historyBot(sp.name));
+      if (!ids.length) {
+        await pause(5_000);
+        continue;
+      }
+      try {
+        const items = await o.hub.inbox(ids, ack, 20_000);
+        ack = [];
+        wait = 5_000;
+        for (const i of items) {
+          ack.push(i.id); // delivered or refused: either way it is dealt with
+          if (stopped) return;
+          await o.botHub.receive(i).catch((e) => warn('hand-off from the hub:', e?.message || e));
+        }
+      } catch (e: any) {
+        warn(`hub hand-offs: ${e?.message || e}; trying again in ${wait / 1000} s`);
+        await pause(wait);
+        wait = Math.min(wait * 2, 5 * 60_000);
+      }
+    }
+  };
+  if (o.cfg.hub?.acceptHandoffs === true) void pickUp();
   return {
-    list: async () => {
-      if (cache && Date.now() - cache.at < 60_000) return cache.v;
-      const v = await o.hub.listBots();
-      cache = { at: Date.now(), v };
-      return v;
+    list,
+    known: () => {
+      void list().catch(() => {});
+      return cache?.v ?? [];
     },
     stop: () => {
+      stopped = true;
+      for (const w of waits) clearTimeout(w);
       clearTimeout(first);
       clearInterval(timer);
     },

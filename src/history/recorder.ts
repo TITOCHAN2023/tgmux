@@ -13,6 +13,8 @@ export interface RecorderOpts {
   /** Streaming replies are edited many times; only record the text once it settles. */
   editDebounceMs?: number;
   host?: string;
+  /** Name shown for this bot when several bots' records are read together. */
+  name?: string;
 }
 
 /** HTML (Telegram subset) → plain text for storage. */
@@ -56,7 +58,7 @@ export class RecordingTransport implements Transport {
       ...(t.threadId ? { threadId: t.threadId } : {}),
       ...(messageId !== undefined ? { messageId } : {}),
       direction: 'out',
-      sender: { isBot: true },
+      sender: { isBot: true, ...(this.o.name ? { name: this.o.name } : {}) },
       text,
       ...(attachments ? { attachments } : {}),
       ts: this.sentAt.get(key) ?? now,
@@ -166,14 +168,16 @@ export function inboundEvent(a: {
   host?: string;
   /** Quoted message (Telegram reply_to_message). */
   replyTo?: ReplyRef;
-  /** Edits: a higher revision of the same message (Telegram edit_date). */
+  /** Edits: Telegram's edit_date (whole seconds). */
+  editedAt?: number;
   rev?: number;
 }): HistoryEvent {
   const ts = a.ts ?? Date.now();
   const name = [a.from?.first_name, a.from?.last_name].filter(Boolean).join(' ') || undefined;
   return {
     key: a.messageId !== undefined && !a.unstableIds ? `${a.bot}:${a.target.chatId}:${a.messageId}` : `${a.bot}:${a.target.chatId}:in-${crypto.randomUUID()}`,
-    rev: a.rev ?? ts,
+    // edit_date counts whole seconds, so two quick edits would tie and the second be dropped: use the clock as well.
+    rev: a.rev ?? (a.editedAt !== undefined ? Math.max(a.editedAt + 1, Date.now()) : ts),
     bot: a.bot,
     chatId: a.target.chatId,
     ...(a.target.threadId ? { threadId: a.target.threadId } : {}),

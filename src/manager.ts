@@ -163,7 +163,7 @@ To push an extra message or a file to the same chat, run:
   tgmux send --dm caller 'text' (private message to the user who started this turn, only when it should not go to the group)
 Files the user uploads are saved locally and their absolute paths are given in the message.
 To read earlier messages of this chat (Telegram bots cannot fetch history themselves), run:
-  tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query "words"] [--reply-to MSG_ID] [--json]   (--query is full-text: every word must occur)
+  tgmux history [--scope session|topic|chat] [--limit N] [--since 2h] [--query "words"] [--reply-to MSG_ID] [--msg MSG_ID] [--json]   (--query is full-text: every word must occur)
 Scheduled / recurring prompts for this chat: tgmux schedule add "<cron | every 2h | 30m | 每天9:00>" "<prompt>" [--until-done] [--workdays] [--if '<cmd>'] [--new-topic] [--on-message '<regex>'] (see tgmux schedule --help).
 Other bots of this daemon: tgmux bots lists them; tgmux handoff <bot> 'message' hands the next step to one in this chat/topic.
 Predefined multi-step workflows: tgmux workflow list / tgmux workflow run <name> [--param k=v] (runs after your turn ends).

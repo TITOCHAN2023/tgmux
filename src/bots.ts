@@ -171,6 +171,7 @@ export interface RemoteBot {
   description?: string;
   machine: string;
   online: boolean;
+  acceptsHandoff?: boolean;
 }
 
 export interface HandoffDeps {
@@ -180,6 +181,8 @@ export interface HandoffDeps {
   now?: () => number;
   /** Bots of other daemons from the hub roster (cached by the caller). */
   remote?: () => Promise<RemoteBot[]>;
+  /** Leave a hand-off at the hub for a bot of another machine. */
+  sendRemote?: (h: { from: string; fromLabel: string; to: string; chatId: number; threadId?: number; text: string }) => Promise<void>;
 }
 
 /** Bot registry plus `tgmux bots` / `tgmux handoff`. */
@@ -295,6 +298,10 @@ export class BotHub {
     if (rec.status !== 'active') throw new Error('session is closed');
     const fromName = botOf(rec.target);
     const to = this.find(ref);
+    if (!to && this.deps.sendRemote) {
+      const far = await this.findRemote(ref);
+      if (far) return this.handoffRemote(rec, far, text);
+    }
     if (!to) throw new Error(t('core.bots.handoff.notFound', { ref }));
     if (to.spec.name === fromName) throw new Error(t('core.bots.handoff.self'));
     if ((await this.inChat(to, rec.target.chatId)) === false) {
@@ -310,6 +317,47 @@ export class BotHub {
     await this.deps.deliver(target, t('core.bots.handoff.prompt', { from: fromLabel, text }));
     audit('bot.handoff', { from: fromName, to: to.spec.name, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0, session: rec.id });
     return { bot: to.spec.name, username: to.username };
+  }
+
+  /** A bot of another machine by @username, id, name or name@machine. */
+  private async findRemote(ref: string): Promise<RemoteBot | undefined> {
+    const r = ref.trim().replace(/^@/, '').toLowerCase();
+    const own = this.ownIds();
+    const all = ((await this.deps.remote?.().catch(() => [])) ?? []).filter((b) => !own.has(Number(b.id)));
+    const hits = all.filter((b) => b.username?.toLowerCase() === r || b.id === r || b.name === r || `${b.name}@${b.machine}`.toLowerCase() === r);
+    const ids = new Set(hits.map((b) => b.id));
+    if (ids.size > 1) throw new Error(t('core.bots.handoff.ambiguous', { ref, list: hits.map((b) => (b.username ? `@${b.username}` : `${b.name}@${b.machine}`)).join(', ') }));
+    return hits.find((b) => b.online) ?? hits[0];
+  }
+
+  private async handoffRemote(rec: SessionRec, to: RemoteBot, text: string): Promise<{ bot: string; username?: string }> {
+    const label = to.username ? `@${to.username}` : `${to.name}@${to.machine}`;
+    if (rec.target.chatId >= 0) throw new Error(t('core.bots.handoff.remotePrivate', { name: label }));
+    if (!to.online) throw new Error(t('core.bots.handoff.remoteOffline', { name: label, machine: to.machine }));
+    if (!to.acceptsHandoff) throw new Error(t('core.bots.handoff.remoteOff', { name: label, machine: to.machine }));
+    this.rateLimit(rec.target);
+    const fromName = botOf(rec.target);
+    const from = this.bots.get(fromName);
+    // Queued first: the visible notice must not announce a hand-off that never left this machine.
+    await this.deps.sendRemote!({ from: this.historyId(fromName) ?? fromName, fromLabel: from?.username ? `@${from.username}` : fromName, to: to.id, chatId: rec.target.chatId, ...(rec.target.threadId ? { threadId: rec.target.threadId } : {}), text });
+    await this.deps.tx.send(rec.target, t('core.bots.handoff.notice', { to: escapeHtml(label), text: mdToHtml(text) }), { plain: t('core.bots.handoff.notice', { to: label, text }) }).catch(() => {});
+    audit('bot.handoff', { from: fromName, to: to.id, machine: to.machine, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0, session: rec.id });
+    return { bot: to.name, username: to.username };
+  }
+
+  /** A hand-off that arrived through the hub: give it to our bot's session in that chat. */
+  async receive(h: { id: string; from: string; fromLabel: string; to: string; chatId: number; threadId?: number; text: string }): Promise<boolean> {
+    const to = [...this.bots.values()].find((b) => b.id !== undefined && String(b.id) === h.to);
+    // Groups only, and only where Telegram confirms that our bot is a member.
+    if (!to || h.chatId >= 0 || (await this.inChat(to, h.chatId)) !== true) {
+      audit('bot.handoff_refused', { from: h.from, to: h.to, chatId: h.chatId });
+      return false;
+    }
+    const target: Target = { chatId: h.chatId, ...(h.threadId ? { threadId: h.threadId } : {}), bot: to.spec.name };
+    this.rateLimit(target);
+    audit('bot.handoff', { from: h.from, to: to.spec.name, chatId: h.chatId, threadId: h.threadId ?? 0, via: 'hub' });
+    await this.deps.deliver(target, t('core.bots.handoff.prompt', { from: h.fromLabel, text: h.text }));
+    return true;
   }
 
   /** At most 12 hand-offs per chat/topic per 10 minutes: stops two bots from ping-ponging forever. */
