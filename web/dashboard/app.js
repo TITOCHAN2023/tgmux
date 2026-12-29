@@ -26,6 +26,9 @@ import connectors from './tabs/connectors.js';
 import settings from './tabs/settings.js';
 import logs from './tabs/logs.js';
 import system from './tabs/system.js';
+import dispatch from './tabs/dispatch.js';
+import listeners from './tabs/listeners.js';
+import access from './tabs/access.js';
 import whiteboards from './tabs/whiteboards.js';
 import hub from './tabs/hub.js'; // ---- hub: nodes, rate limits, certificates, leases
 // ---- extensions: plugins, decision board, model proxy
@@ -38,11 +41,11 @@ import { t as tr, applyI18n, choice, initialLocale, locale, LOCALES, LOCALE_NAME
 /** Navigation order and groups (botmux nav-items: overview / collab / staff / analytics / admin). */
 export const TABS = [
   overview, workbench,
-  sessions, closed, groups, groupCreate, schedules, runs, workflows, whiteboards, historyTab,
+  sessions, closed, groups, groupCreate, dispatch, schedules, runs, listeners, workflows, whiteboards, historyTab,
   decisions, // ---- extensions
   botconfig, agents, roles, skills, plugins, customization, hooks,
   monitoring, monitorRoom, insights, usage, modelProxy, feedback,
-  terminal, connectors, hub, settings, system, logs,
+  terminal, connectors, hub, access, settings, system, logs,
 ];
 const GROUPS = ['overview', 'collab', 'staff', 'analytics', 'admin'];
 const RANK = { viewer: 0, admin: 1, owner: 2 };

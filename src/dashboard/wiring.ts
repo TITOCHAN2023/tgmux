@@ -10,7 +10,7 @@ import { paths, type Config } from '../config.js';
 import type { HistoryService } from '../history/index.js';
 import { log, warn } from '../log.js';
 import type { Manager } from '../manager.js';
-import { OverloadWatcher, type MonitorConfig } from '../monitor.js';
+import { MonitorHistory, OverloadWatcher, type MonitorConfig } from '../monitor.js';
 import { checkBotToken, looksLikeToken } from '../probe.js';
 import { escapeHtml } from '../render.js';
 import { t } from '../i18n/index.js';
@@ -22,6 +22,8 @@ import { botOf, keyOf, type Store, type Target } from '../store.js';
 import type { Transport } from '../transport.js';
 import { adminsFor, allowedFor, accessEvents } from '../admin.js';
 import { chatSettings as registeredChatSettings, registerChatSetting, type BotApi, type BotInfo, type ChatRef, type CoreBackend } from './core-api.js';
+import { registerAgentRoutes } from './agents-api.js';
+import { registerDispatchRoutes } from './dispatch-api.js';
 import { HostTerminals } from './host-terminal.js';
 import { InsightsLedger, type ToolEvent } from './insights.js';
 import { SessionMeta } from './session-meta.js';
@@ -74,6 +76,15 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
   const primary = d.specs[0].name;
   const sessionById = (id: string) => d.manager.listSessions().find((s) => s.id === id);
 
+  registerAgentRoutes({ cfg: d.cfg, inUse: () => d.manager.listSessions().map((s) => s.agent) });
+  registerDispatchRoutes({
+    file: path.join(paths.home, 'dispatch.json'),
+    bots: () => bots(),
+    chats: () => chats(),
+    sessions: () => d.manager.listSessions(),
+    deliver: async (target, text, by) => ({ sessionId: (await sendAs(target, text, by))?.sessionId }),
+  });
+
   // ---- built-in per-chat settings (群組 page); package B registers more.
   if (!registeredChatSettings().some((p) => p.key === 'agent')) {
     registerChatSetting({
@@ -82,7 +93,9 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
         return t('dashboard.chatSetting.agent.label');
       },
       type: 'enum',
-      values: Object.keys(d.cfg.agents),
+      get values() {
+        return Object.keys(d.cfg.agents);
+      },
       get help() {
         return t('dashboard.chatSetting.agent.help');
       },
@@ -161,6 +174,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
       online: d.consoleMode ? true : apis.has(sp.name),
       defaultAgent: sp.defaultAgent,
       description: sp.description,
+      capabilities: sp.capabilities,
     }));
 
   /** Chats this daemon has seen: sessions, schedules and the local history directory. */
@@ -203,6 +217,18 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
   /** Same path as a Telegram message; the chat sees who sent it from the dashboard. */
   const sendAs = (target: Target, text: string, by: string) =>
     d.manager.onMessage({ target, text, auto: { notice: t('dashboard.wiring.sentNotice', { by: escapeHtml(by), text: escapeHtml(text.length > 600 ? text.slice(0, 600) + '…' : text) }, localeForTarget(target)) } });
+
+  const counts = () => {
+    const list = d.manager.listSessions();
+    return {
+      active: list.length,
+      busy: list.filter((s) => s.status === 'busy').length,
+      idle: list.filter((s) => s.status === 'idle').length,
+      stopped: list.filter((s) => s.status === 'stopped').length,
+      needsYou: list.filter((s) => d.manager.attentionOf(s.id)).length,
+    };
+  };
+  const trend = new MonitorHistory({ file: path.join(paths.home, 'monitor-history.json'), counts });
 
   const backend: DashboardWiring['backend'] = {
     botTokens: () => [...d.tokens].map(([name, token]) => ({ name, token })),
@@ -247,20 +273,12 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     },
     hostTerminals,
     insights,
+    monitorHistory: trend,
   };
 
   const watcher = new OverloadWatcher({
     cfg: () => (d.cfg as any).monitor as MonitorConfig | undefined,
-    counts: () => {
-      const list = d.manager.listSessions();
-      return {
-        active: list.length,
-        busy: list.filter((s) => s.status === 'busy').length,
-        idle: list.filter((s) => s.status === 'idle').length,
-        stopped: list.filter((s) => s.status === 'stopped').length,
-        needsYou: list.filter((s) => d.manager.attentionOf(s.id)).length,
-      };
-    },
+    counts,
     notify: async (text) => {
       for (const uid of adminsFor(d.cfg, primary)) await d.router.send({ chatId: uid, bot: primary }, escapeHtml(text)).catch(() => {});
     },
@@ -331,6 +349,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
       setRebind((host, port) => dashboard.rebind(host, port));
       void detectPublicIp(d.cfg).catch((e) => warn('dashboard public IP', e?.message));
       watcher.start();
+      trend.start();
       accessEvents.on('admins', onAdmins);
       configEvents.on('change', onConfig);
       // Locks of sessions that are gone.
@@ -348,6 +367,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     stop() {
       setRebind(undefined);
       watcher.stop();
+      trend.stop();
       accessEvents.off('admins', onAdmins);
       configEvents.off('change', onConfig);
     },

@@ -482,6 +482,15 @@ export function readRawConfig(file = paths.config): { raw: Record<string, any>; 
   return { raw, rev: configRev(text) };
 }
 
+/** Change config.json outside the field schema (agents): read, `edit`, check the whole, write atomically. `dry` only reads. */
+export function updateRawConfig(edit: (raw: Record<string, any>) => void, file = paths.config, dry = false): void {
+  const { raw } = readRawConfig(file);
+  edit(raw);
+  if (dry) return;
+  crossCheck(raw);
+  writeAtomic(file, JSON.stringify(raw, null, 2) + '\n');
+}
+
 /** Replace array contents in place, so code holding the array sees the change. */
 function replaceArray(target: unknown[], next: unknown[]): void {
   target.splice(0, target.length, ...next);

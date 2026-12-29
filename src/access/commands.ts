@@ -297,7 +297,8 @@ export class AccessCommands {
     return tr('chat.access.granted');
   }
 
-  private async onRequestCard(tok: string, act: string, userId: number): Promise<string> {
+  /** Answer a request (its card, or the 授權人員 page). act: ok | no | m<minutes> | q<messages>. */
+  async onRequestCard(tok: string, act: string, userId: number): Promise<string> {
     const g = this.d.grants;
     const r = g.request(tok);
     if (!r) return tr('chat.access.req.expired');

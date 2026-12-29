@@ -106,10 +106,11 @@
 
 ## 後台可用性（對標 botmux）
 - ✅ 第一批：系統頁（版本、更新、重啟、功能開關）、白板頁、聊天用名稱選、會話改名與開新會話、角色／workflow 範本、hook 事件說明、每個操作都有提示、駕駛艙／監控室／訊息紀錄打開就有內容
-- ⬜ 用量與監控趨勢圖
-- ⬜ Agent 頁能新增與編輯（含每個 agent 的模型代理開關）
-- ⬜ JSON 設定改表單
-- ⬜ 訊息監聽、任務分派、授權人員三頁
+- ✅ 用量與監控趨勢圖
+- ✅ Agent 頁能新增與編輯（含每個 agent 的模型代理開關）
+- ✅ JSON 設定改表單
+- ✅ 訊息監聽、任務分派、授權人員三頁
+- ⬜ 任務分派尚未對齊 botmux 的部分：讓 bot 判斷交給誰、失敗時自動換人
 
 ## 之後
 - ✅ 用量帳本（usage ledger，`~/.tgmux/usage/usage-YYYY-MM-DD.jsonl`）、回覆結尾的 token 與上下文用量、`/usage`、`tgmux usage`、後台「用量」頁（Claude、Codex、ACP、agy、OpenCode 的 runner 都已回報 `usage`）

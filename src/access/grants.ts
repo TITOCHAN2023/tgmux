@@ -205,6 +205,12 @@ export class GrantStore {
     return this.s.requests[tok];
   }
 
+  /** Requests nobody answered yet, oldest first. */
+  pendingRequests(): AccessRequest[] {
+    this.prune();
+    return Object.values(this.s.requests).filter((r) => r.state === 'pending').sort((a, b) => a.at - b.at);
+  }
+
   /** The newest request of this user in this chat (pending, or denied within 10 minutes). */
   recentRequest(bot: string, chatId: number, userId: number): AccessRequest | undefined {
     let best: AccessRequest | undefined;

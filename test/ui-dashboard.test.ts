@@ -197,7 +197,7 @@ const readCat = (l: string) => JSON.parse(fs.readFileSync(path.join(webDir, 'i18
 test('dashboard i18n: every key used by the pages exists in both catalogs', () => {
   const zh = readCat('zh-TW');
   const en = readCat('en');
-  const files = ['app.js', 'core.js', 'forms.js', 'palette.js', 'term.js', 'index.html', 'term.html', ...fs.readdirSync(path.join(webDir, 'tabs')).map((f) => `tabs/${f}`)];
+  const files = ['app.js', 'core.js', 'forms.js', 'features.js', 'palette.js', 'term.js', 'index.html', 'term.html', ...fs.readdirSync(path.join(webDir, 'tabs')).map((f) => `tabs/${f}`)];
   const missing: string[] = [];
   for (const f of files) {
     const src = fs.readFileSync(path.join(webDir, f), 'utf8');

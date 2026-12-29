@@ -757,7 +757,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   const dashboard = await startDashboard(
     cfg,
     Object.assign(manager, {
-      schedules: dashboardSchedules(scheduler, { bots: specs.map((sp) => sp.name), agents: Object.keys(cfg.agents), primaryBot: specs[0].name }),
+      schedules: dashboardSchedules(scheduler, { bots: specs.map((sp) => sp.name), get agents() { return Object.keys(cfg.agents); }, primaryBot: specs[0].name }),
       // data: history-search API route (workflow routes: src/workflow/api.ts via the registry)
       integrations: { pre: integ.preHandler }, // ---- integrations (src/api/): bearer API + webhooks, own auth
       ...(history ? { historySearch: async (q: { query?: string; chatId?: number; bot?: string; limit?: number }) => {

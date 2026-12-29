@@ -157,3 +157,67 @@ export class OverloadWatcher {
     return true;
   }
 }
+
+/** One minute of host and session load, for the trend charts. */
+export interface MonitorPoint {
+  at: number;
+  /** Memory used, percent. */
+  mem: number;
+  /** 1-minute load per CPU. */
+  load: number;
+  busy: number;
+  active: number;
+}
+
+/** The last 24 hours, one point a minute, kept across restarts in `file`. */
+export class MonitorHistory {
+  private points: MonitorPoint[] = [];
+  private timer?: NodeJS.Timeout;
+
+  constructor(
+    private o: { file: string; counts: () => SessionCounts; keepMs?: number },
+  ) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(o.file, 'utf8'));
+      if (Array.isArray(raw)) this.points = raw.filter((p) => p && typeof p.at === 'number');
+    } catch {
+      // none yet
+    }
+  }
+
+  start(): void {
+    this.sample();
+    let n = 0;
+    this.timer = setInterval(() => {
+      this.sample();
+      if (++n % 10 === 0) this.save();
+    }, 60_000);
+    this.timer.unref?.();
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+    this.save();
+  }
+
+  sample(at = Date.now()): void {
+    const total = os.totalmem();
+    const c = this.o.counts();
+    this.points.push({ at, mem: total ? Math.round(((total - memAvailable()) / total) * 1000) / 10 : 0, load: Math.round((os.loadavg()[0] / Math.max(1, os.cpus().length)) * 100) / 100, busy: c.busy, active: c.active });
+    const from = at - (this.o.keepMs ?? 24 * 3600_000);
+    this.points = this.points.filter((p) => p.at >= from && p.at <= at);
+  }
+
+  list(since = 0): MonitorPoint[] {
+    return this.points.filter((p) => p.at >= since);
+  }
+
+  private save(): void {
+    try {
+      fs.writeFileSync(`${this.o.file}.tmp`, JSON.stringify(this.points), { mode: 0o600 });
+      fs.renameSync(`${this.o.file}.tmp`, this.o.file);
+    } catch {
+      // charts only: never in the way of the daemon
+    }
+  }
+}

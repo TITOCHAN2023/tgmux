@@ -121,6 +121,15 @@ registerRoutes('/api/grants', [
 | POST | `/api/system/auto` | admin | `{ on }` | `{ auto }` |
 | GET | `/api/whiteboards` | admin | | `{ enabled, boards[] }` |
 | POST | `/api/whiteboards/enabled` | admin | `{ on }` | `{ enabled }` |
+| GET | `/api/monitor/history` | viewer | `?since=6h` | `{ points: [{ at, mem, load, busy, active }] }`, one a minute, 24 h kept |
+| GET | `/api/agents/:id` | owner | | the agent without environment values (`envNames` only) |
+| POST | `/api/agents` | owner | `{ id, from, ...fields }` | `{ id }`; a copy of `from` with the changes |
+| POST | `/api/agents/:id` | owner | `{ command[]?, description?, model?, models[]?, efforts[]?, env?: { NAME: value \| null }, sandbox?, modelProxy? }` | `{ id, restart }` |
+| POST | `/api/agents/:id/delete` | owner | | back to the shipped definition, or removed; 409 while in use |
+| GET | `/api/dispatch` | admin | | `{ bots[], records[] }` |
+| POST | `/api/dispatch/recommend` | admin | `{ text }` | `{ ranked: [{ bot, score, matched[], busy }] }` |
+| POST | `/api/dispatch` | admin | `{ bot, chatId, threadId?, text }` | `{ sessionId }`; into the open session, else a new one |
+| POST | `/api/grants/requests/:tok` | admin | `{ approve }` | `{ message }`; pending ones are in `GET /api/grants` → `requests[]`. `chatId: "global"` in `/api/grants` = every chat of the bot |
 | GET/POST | `/api/host-terminals` | owner | | `{ terminals[] }` / new shell `{ name, path }` |
 | POST | `/api/host-terminals/:name/kill` | owner | | `{ ok }` |
 

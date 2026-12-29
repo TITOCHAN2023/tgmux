@@ -12,7 +12,7 @@ import { applyConfigPatch, configSchema, configValues, ConfigValidationError, re
 import { log } from '../log.js';
 import { t, tDyn } from '../i18n/index.js';
 import type { SessionView } from '../manager.js';
-import { snapshot, type MonitorConfig, type SessionCounts } from '../monitor.js';
+import { snapshot, type MonitorConfig, type MonitorHistory, type SessionCounts } from '../monitor.js';
 import type { TermScope } from './auth.js';
 import type { HostTerminals } from './host-terminal.js';
 import { summarizeInsights, type InsightsLedger } from './insights.js';
@@ -34,6 +34,7 @@ export interface BotInfo {
   online: boolean;
   defaultAgent?: string;
   description?: string;
+  capabilities?: string[];
 }
 
 export interface ChatRef {
@@ -94,6 +95,8 @@ export interface CoreBackend {
   botMessages?(bot: string, chatId: number, limit: number): Promise<{ messageId: number; threadId?: number; text: string; ts: number }[]>;
   hostTerminals?: HostTerminals;
   insights?: InsightsLedger;
+  /** Minute samples of the last day (監控 charts). */
+  monitorHistory?: MonitorHistory;
 }
 
 export interface CoreDeps {
@@ -626,6 +629,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       role: 'viewer',
       handler: async () => snapshot(counts(b.listSessions(), attention), (d.cfg as any).monitor as MonitorConfig | undefined),
     },
+    { method: 'GET', path: '/history', role: 'viewer', handler: (c) => ({ points: b.monitorHistory?.list(sinceParam(c.url, '1d')) ?? [] }) },
   ]);
 
   reg.register('/api/overview', [

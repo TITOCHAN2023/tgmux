@@ -28,12 +28,13 @@ export function chatName(bot, chatId) {
 }
 
 /**
- * Choose a chat by name. read() → { bot, chatId } or null; set(value) selects. `empty`: label of a "none" choice.
+ * Choose a chat by name, of one `bot` or of all. read() → { bot, chatId } or null; set(value) selects. `empty`: label of a "none" choice.
  * The last choice takes an id, for chats tgmux has not seen yet.
  */
-export function chatPicker({ value, empty, change } = {}) {
+export function chatPicker({ value, empty, change, bot: only } = {}) {
+  const list = only ? chats.filter((c) => c.bot === only) : chats;
   const sel = el('select', { onchange: () => (sync(), change?.(root.read())) });
-  const bots = [...new Set(chats.map((c) => c.bot))];
+  const bots = [...new Set(only ? [only] : chats.map((c) => c.bot))];
   const bot = el('select', { onchange: () => change?.(root.read()) }, ...bots.map((b) => el('option', { value: b, text: b })));
   const id = el('input', { inputmode: 'numeric', placeholder: '-1001234567890', onchange: () => change?.(root.read()) });
   const manual = el('span', { class: 'picker-id', hidden: true }, bots.length > 1 ? bot : null, id);
@@ -45,7 +46,7 @@ export function chatPicker({ value, empty, change } = {}) {
     return c ? { bot: b, chatId: Number(c) } : null;
   };
   root.set = (v) => {
-    const known = v?.chatId && chats.find((c) => c.chatId === v.chatId && (!v.bot || c.bot === v.bot));
+    const known = v?.chatId && list.find((c) => c.chatId === v.chatId && (!v.bot || c.bot === v.bot));
     sel.value = known ? `${known.bot}|${known.chatId}` : v?.chatId ? 'id' : empty ? '' : sel.options[0].value;
     if (v?.chatId && !known) (id.value = String(v.chatId)), v.bot && (bot.value = v.bot);
     sync();
@@ -53,7 +54,7 @@ export function chatPicker({ value, empty, change } = {}) {
   root.disable = (off) => [sel, bot, id].forEach((x) => (x.disabled = off));
   sel.append(...[
     empty ? el('option', { value: '', text: empty }) : null,
-    ...bots.map((b) => el('optgroup', { label: b }, ...chats.filter((c) => c.bot === b).map((c) => el('option', { value: `${b}|${c.chatId}`, text: chatName(b, c.chatId) })))),
+    ...bots.map((b) => el('optgroup', { label: b }, ...list.filter((c) => c.bot === b).map((c) => el('option', { value: `${b}|${c.chatId}`, text: chatName(b, c.chatId) })))),
     el('option', { value: 'id', text: t('core.picker.other') }),
   ].filter(Boolean));
   root.set(value);

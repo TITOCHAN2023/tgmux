@@ -684,6 +684,7 @@ export class Dashboard {
       command: a.command.join(' '),
       description: a.description,
       default: id === this.cfg.defaultAgent,
+      modelProxy: !!a.options?.modelProxy,
       tmux: ['claude-tmux', 'codex-tmux', 'tui'].includes(driverKind(a) ?? ''),
       path: resolveExecutable(a.command[0]),
     }));

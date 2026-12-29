@@ -4,6 +4,7 @@
 @font-face { font-family: Excalifont; src: url("fonts/excalifont.woff2") format("woff2"); font-display: swap; }
 @font-face { font-family: "Tgmux Hand CJK"; src: url("fonts/hand-cjk.woff2") format("woff2"); font-display: swap; unicode-range: U+2E80-FFEF; }
 :root {
+  --chart: #257de0;
   color-scheme: light;
   --bg: #f7f7f8;
   --surface: #fff;
@@ -27,6 +28,7 @@
 }
 html[data-theme="dark"] {
   color-scheme: dark;
+  --chart: #338ced;
   --bg: #212121;
   --surface: #2a2a2a;
   --elevated: #383838;
@@ -195,6 +197,8 @@ tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 8px 14px; margin: 0; max-width: 80vw; box-shadow: 0 2px 8px rgba(0,0,0,.06); z-index: 30; }
 .toast.error { color: var(--bad); }
 .seg { display: inline-flex; gap: 0; margin: 0 0 14px; padding: 2px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); }
+.seg button { white-space: nowrap; }
+.settings > .seg { flex-wrap: wrap; border-radius: 20px; max-width: 100%; }
 .seg button { border: 0; background: none; padding: 4px 12px; color: var(--muted); }
 .seg button:hover { color: var(--fg); }
 .seg button.on { color: var(--fg); background: var(--elevated); }
@@ -262,6 +266,7 @@ code.secret { display: block; padding: 8px; border: 1px solid var(--line); borde
 /* settings forms */
 .setting { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(220px, 1.2fr); gap: 24px; padding: 16px 0; border-bottom: 1px solid var(--hair); }
 .setting-label code { display: block; margin-top: 2px; }
+.setting > * { min-width: 0; }
 .setting-input > * { width: 100%; }
 .setting.dirty .setting-label > div:first-child::after { content: " ●"; color: var(--accent); font-size: 10px; }
 .setting.hl { background: linear-gradient(90deg, var(--elevated), transparent); }
@@ -394,3 +399,33 @@ tr.wf-on td { background: var(--elevated); }
 .wf-form textarea { width: 100%; resize: vertical; }
 .wf-lib-head { margin-top: 22px; }
 .wf-lib-head h2 { margin: 0; }
+
+/* ---- charts (charts.js) */
+.chart { margin: 0 0 18px; background: var(--surface); border: 1px solid var(--hair); border-radius: 20px; padding: 18px 20px 12px; min-width: 0; }
+.chart figcaption { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+.chart-plot { position: relative; min-height: 170px; }
+.chart svg { display: block; outline-offset: 4px; }
+.chart text { fill: var(--muted); font-size: 11px; }
+.chart .grid { stroke: var(--line); }
+.chart .bar { fill: var(--chart); }
+.chart .bar.on { opacity: .75; }
+.chart .line { fill: none; stroke: var(--chart); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .dot { fill: var(--chart); stroke: var(--surface); stroke-width: 2; }
+.chart .cross { stroke: var(--subtle); }
+.chart .ref { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.chart-tip { position: absolute; top: -6px; pointer-events: none; white-space: nowrap; font-size: 12px; padding: 4px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 0 18px; }
+.no-cost tr > :nth-child(8) { display: none; }
+
+/* ---- nested settings, agent form */
+.subform { display: flex; flex-direction: column; gap: 10px; }
+.subform .sub { display: flex; flex-direction: column; gap: 4px; }
+.subrow, .env-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.subrow > .picker, .env-row > input { flex: 1; min-width: 0; }
+.limits { align-items: center; }
+.limits input { width: 110px; }
+.subform button { align-self: flex-start; }
+.subrow button { align-self: center; }
+.checks { display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 4px 0 12px; }
+.request + .request { border-top: 1px solid var(--line); padding-top: 12px; }
+.small.ok { color: var(--ok); }

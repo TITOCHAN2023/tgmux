@@ -54,7 +54,7 @@ async function grantsPane(c) {
       el('button', { class: 'primary', text: t('groups.grants.batch'), onclick: async () => {
         const userIds = ids.value.split(/[\s,，]+/).filter(Boolean).map(Number);
         if (!userIds.length || userIds.length > 50) return toast(t('groups.grants.idsRange'), 'error');
-        const body = { bot: c.bot, chatId: c.chatId, userIds, ...(quota.value ? { quota: Number(quota.value) } : {}), ...(days.value ? { expiresAt: Date.now() + Number(days.value) * 86400_000 } : {}) };
+        const body = { bot: c.bot, chatId: c.chatId, userIds, ...(quota.value ? { quota: { messages: Number(quota.value) } } : {}), ...(days.value ? { expiresAt: Date.now() + Number(days.value) * 86400_000 } : {}) };
         const res = await act(() => api('/api/grants', { method: 'POST', body }));
         if (res) toast(t('groups.grants.done', { ok: res.results.filter((x) => x.ok).length, total: res.results.length }));
         openChat(c);
