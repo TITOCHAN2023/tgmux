@@ -34,6 +34,9 @@ export class AcpRunner implements Runner {
   private nextPermit = 1;
   private stderrTail: string[] = [];
   private usage = new AcpUsage();
+  private model?: string;
+  /** Config option that selects the model, when the agent has no `models`. */
+  private modelOption?: string;
 
   constructor(private o: RunnerOptions, private ev: RunnerEvents) {}
 
@@ -65,7 +68,7 @@ export class AcpRunner implements Runner {
       // session/load replays history as updates; do not forward the replay to chat.
       this.loading = true;
       try {
-        await this.rpc.call('session/load', { sessionId: this.o.resumeId, cwd: this.o.cwd, mcpServers: [] });
+        this.setModel(await this.rpc.call('session/load', { sessionId: this.o.resumeId, cwd: this.o.cwd, mcpServers: [] }));
         this.sessionId = this.o.resumeId;
       } catch (e: any) {
         warn(`acp: load ${this.o.resumeId} failed (${e.message}); starting a new session`);
@@ -76,11 +79,30 @@ export class AcpRunner implements Runner {
     if (!this.sessionId) {
       const res: any = await this.rpc.call('session/new', { cwd: this.o.cwd, mcpServers: [] });
       this.sessionId = res.sessionId;
+      this.setModel(res);
       this.needsPreamble = true;
     }
     const model = this.o.agentOptions.model;
-    if (model) await this.rpc.call('session/set_model', { sessionId: this.sessionId, modelId: model }).catch((e) => warn('acp set_model', e.message));
+    // Newer agents offer the model as a config option; the older call is `session/set_model`.
+    if (model && String(model) !== this.model)
+      await (this.modelOption
+        ? this.rpc.call('session/set_config_option', { sessionId: this.sessionId, configId: this.modelOption, value: String(model) })
+        : this.rpc.call('session/set_model', { sessionId: this.sessionId, modelId: model })
+      ).then(
+        () => this.setModel({ models: { currentModelId: String(model) } }),
+        (e) => warn('acp set_model', e.message),
+      );
     this.ev.init(this.sessionId!);
+  }
+
+  /** The session's model, from session/new, session/load or a config update (`models` or the `model` config option). */
+  private setModel(r: any): void {
+    const option = (Array.isArray(r?.configOptions) ? r.configOptions : []).find((o: any) => o?.category === 'model' || o?.id === 'model');
+    if (option?.id && !r?.models) this.modelOption = String(option.id);
+    const model = r?.models?.currentModelId ?? option?.currentValue;
+    if (typeof model !== 'string' || !model || model === this.model) return;
+    this.model = model;
+    this.ev.usage?.({ model });
   }
 
   private onNotify(method: string, p: any): void {
@@ -102,6 +124,9 @@ export class AcpRunner implements Runner {
         break;
       case 'agent_thought_chunk':
         if (u.content?.type === 'text' && u.content.text) this.ev.thinking?.(u.content.text);
+        break;
+      case 'config_option_update':
+        this.setModel(u);
         break;
       case 'usage_update':
         this.usage.onUpdate(u);
@@ -150,7 +175,7 @@ export class AcpRunner implements Runner {
       (res: any) => {
         this.inTurn = false;
         const u = this.usage.flush(res);
-        if (u) this.ev.usage?.(u);
+        if (u) this.ev.usage?.({ ...u, ...(this.model ? { model: this.model } : {}) });
         const reason = res?.stopReason;
         this.ev.turnEnd({ ok: reason === 'end_turn', error: reason === 'end_turn' ? undefined : reason });
         const next = this.queue.shift();

@@ -157,6 +157,9 @@ export function createOpenCode2Adapter(pathOverride?: string): CliAdapter {
       if (!disableCliBypass && !lacksRootAutoFlag(cliVersion)) {
         args.push('--auto');
       }
+      // tgmux: a private server per session. The shared background service runs shell commands with the
+      // environment of whoever started it, so `tgmux send` would find no session, or another chat's.
+      if (Number(/(\d+)\.\d+\.\d+/.exec(cliVersion ?? '')?.[1] ?? 0) >= 2) args.push('--standalone');
       // 注意：没有 --model —— V2 TUI 顶层不接受该标志（传了直接打帮助退出）。
       const openCodeSessionId = resume
         ? resolveOpenCode2ResumeSessionId(sessionId, resumeSessionId)

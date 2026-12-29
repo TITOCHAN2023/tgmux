@@ -1,6 +1,6 @@
 /**
  * OpenCode (1.17+) keeps every session in one SQLite file (~/.local/share/opencode/opencode.db:
- * session / message / part tables). Reading it gives clean output and token usage instead of
+ * session / message / part tables; OpenCode 2: session_v2 / session_message, parts inside the message). Reading it gives clean output and token usage instead of
  * screen scraping. No native module: queries go through the `sqlite3` CLI or `python3`
  * (stdlib sqlite3), whichever exists; without either the TUI falls back to the screen diff.
  */
@@ -153,17 +153,92 @@ export function opencodeCotEntries(messages: { id: string; data: string }[], par
   return out;
 }
 
+/** Pure part: OpenCode 2 `session_message` rows as OpenCode 1 messages and parts. Exported for tests. */
+export function opencode2Rows(rows: { id: string; type: string; data: string }[]): { messages: { id: string; data: string }[]; parts: { id: string; message_id: string; data: string }[] } {
+  const messages: { id: string; data: string }[] = [];
+  const parts: { id: string; message_id: string; data: string }[] = [];
+  for (const r of rows) {
+    if (r.type !== 'assistant') continue;
+    let d: any;
+    try {
+      d = JSON.parse(r.data);
+    } catch {
+      continue;
+    }
+    messages.push({ id: r.id, data: JSON.stringify({ role: 'assistant', modelID: d.model?.id, providerID: d.model?.providerID, cost: d.cost, tokens: d.tokens, time: d.time }) });
+    (Array.isArray(d.content) ? d.content : []).forEach((p: any, i: number) => {
+      const id = String(p?.id ?? `${r.id}:${i}`);
+      if (p?.type === 'tool') parts.push({ id, message_id: r.id, data: JSON.stringify({ type: 'tool', tool: p.name, callID: id, state: p.state }) });
+      else if (p?.type === 'text' || p?.type === 'reasoning') parts.push({ id, message_id: r.id, data: JSON.stringify({ type: p.type, text: p.text, time: { end: p.time?.completed ?? d.time?.completed } }) });
+    });
+  }
+  return { messages, parts };
+}
+
+/** OpenCode 2 closes every run with an `idle` record. */
+export interface OpencodeEnd {
+  at: number;
+  error?: string;
+}
+
+/** Pure part: the last `idle` record of OpenCode 2 rows, with the error of a failed run. Exported for tests. */
+export function opencode2End(rows: { type: string; time_created: number; data: string }[]): OpencodeEnd | undefined {
+  const idle = rows.filter((r) => r.type === 'idle').at(-1);
+  if (!idle) return undefined;
+  const parse = (s: string | undefined): any => {
+    try {
+      return JSON.parse(s ?? '');
+    } catch {
+      return undefined;
+    }
+  };
+  if (parse(idle.data)?.outcome !== 'failed') return { at: idle.time_created };
+  const err = parse(rows.filter((r) => r.type === 'assistant').at(-1)?.data)?.error;
+  return { at: idle.time_created, error: String(err?.message ?? err?.data?.message ?? 'failed').slice(0, 300) };
+}
+
 export interface OpencodeCotBridge {
   available(): boolean;
   discover(since: number, marker: string): string | undefined;
   /** CoT entries and usage of the turn that started at `since` (ms). */
-  cot(sessionId: string, since: number): { entries: OpencodeCotEntry[]; usage?: UsageDelta };
+  cot(sessionId: string, since: number): { entries: OpencodeCotEntry[]; usage?: UsageDelta; ended?: OpencodeEnd };
 }
 
 export function opencodeDbBridge(db = opencodeDbPath()): TuiDbBridge & OpencodeCotBridge {
+  // Sessions known to be OpenCode 2's (both versions share the file; a session is in one of them).
+  const v2 = new Map<string, boolean>();
+  let tables: Set<string> | undefined;
+  const has = (table: string): boolean => {
+    if (!tables?.size) tables = new Set(sqliteQuery(db, "select name from sqlite_master where type = 'table'", []).map((r) => String(r.name)));
+    return tables.has(table);
+  };
+  const isV2 = (id: string): boolean => {
+    if (!has('session_v2')) return false; // OpenCode 1, or no database yet
+    if (!v2.has(id)) v2.set(id, sqliteQuery(db, 'select id from session_v2 where id = ?', [id]).length > 0);
+    return v2.get(id)!;
+  };
+  const read = (sessionId: string, since: number): ReturnType<typeof opencode2Rows> & { ended?: OpencodeEnd } => {
+    if (isV2(sessionId)) {
+      const rows = sqliteQuery(db, 'select id, type, time_created, data from session_message where session_id = ? and time_created >= ? order by seq', [sessionId, since]);
+      return { ...opencode2Rows(rows), ended: opencode2End(rows) };
+    }
+    const messages = sqliteQuery(db, 'select id, data from message where session_id = ? and time_created >= ? order by time_created, id', [sessionId, since]);
+    return { messages, parts: messages.length ? sqliteQuery(db, 'select id, message_id, data from part where session_id = ? and time_created >= ? order by time_created, id', [sessionId, since]) : [] };
+  };
   return {
     available: () => sqliteEngine() !== null && fs.existsSync(db),
     discover(since, marker) {
+      if (has('session_v2')) {
+        const id = sqliteQuery(
+          db,
+          `select s.id as id from session_v2 s where s.time_created >= ? and s.parent_id is null
+             and exists (select 1 from session_message m where m.session_id = s.id and m.type = 'user' and m.data like ?)
+           order by s.time_created desc limit 1`,
+          [since - 5000, `%${marker}%`],
+        )[0]?.id;
+        if (id) return id;
+      }
+      if (!has('session')) return undefined;
       const rows = sqliteQuery(
         db,
         `select s.id as id from session s where s.time_created >= ? and s.parent_id is null
@@ -174,16 +249,14 @@ export function opencodeDbBridge(db = opencodeDbPath()): TuiDbBridge & OpencodeC
       return rows[0]?.id;
     },
     turn(sessionId, since) {
-      const messages = sqliteQuery(db, 'select id, data from message where session_id = ? and time_created >= ? order by time_created, id', [sessionId, since]);
+      const { messages, parts } = read(sessionId, since);
       if (!messages.length) return { items: [], done: false };
-      const parts = sqliteQuery(db, 'select message_id, data from part where session_id = ? and time_created >= ? order by time_created, id', [sessionId, since]);
       return opencodeTurn(messages, parts);
     },
     cot(sessionId, since) {
-      const messages = sqliteQuery(db, 'select id, data from message where session_id = ? and time_created >= ? order by time_created, id', [sessionId, since]);
-      if (!messages.length) return { entries: [] };
-      const parts = sqliteQuery(db, 'select id, message_id, data from part where session_id = ? and time_created >= ? order by time_created, id', [sessionId, since]);
-      return { entries: opencodeCotEntries(messages, parts), usage: opencodeTurn(messages, parts).usage };
+      const { messages, parts, ended } = read(sessionId, since);
+      if (!messages.length) return { entries: [], ended };
+      return { entries: opencodeCotEntries(messages, parts), usage: opencodeTurn(messages, parts).usage, ended };
     },
   };
 }
