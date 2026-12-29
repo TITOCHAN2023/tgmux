@@ -8,7 +8,7 @@ import { t } from '../i18n/index.js';
 
 const byOf = (c: RouteContext) => (c.who.userId ? `tg:${c.who.userId}` : 'dashboard');
 
-export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () => string[]): void {
+export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () => string[], decide?: (tok: string, act: string, by: number) => Promise<string>): void {
   const bot = (v: unknown): string => {
     if (typeof v !== 'string' || !bots().includes(v)) throw new ApiError(400, t('chat.accessApi.noBot'), { field: 'bot' });
     return v;
@@ -46,6 +46,7 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
         return {
           grants: list,
           chatAll: all,
+          requests: grants.pendingRequests().filter((r) => (!b || r.bot === b) && (chatId === undefined || r.chatId === chatId)).map((r) => ({ tok: r.tok, bot: r.bot, chatId: r.chatId, userId: r.userId, name: r.name, text: r.text?.slice(0, 300), at: r.at, minutes: r.minutes, quota: r.quota })),
           blocked: grants.blockedList(b).filter((x) => chatId === undefined || x.chatId === undefined || x.chatId === chatId),
         };
       },
@@ -56,13 +57,15 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
       body: true,
       handler: (c) => {
         const b = bot(c.body?.bot);
-        const chatId = chat(c.body?.chatId)!;
+        // 'global' = every chat of this bot, private chats included.
+        const everywhere = c.body?.chatId === 'global';
+        const chatId = everywhere ? 0 : chat(c.body?.chatId)!;
         const quota = c.body?.quota?.messages;
         if (quota !== undefined && (!Number.isInteger(quota) || quota < 1 || quota > 1000)) throw new ApiError(400, t('chat.accessApi.quota'), { field: 'quota' });
         const expiresAt = c.body?.expiresAt;
         if (expiresAt !== undefined && (typeof expiresAt !== 'number' || expiresAt <= Date.now())) throw new ApiError(400, t('chat.accessApi.expiresAt'), { field: 'expiresAt' });
         const minutes = expiresAt ? Math.max(1, Math.round((expiresAt - Date.now()) / 60_000)) : undefined;
-        if (c.body?.all === true) {
+        if (c.body?.all === true && !everywhere) {
           grants.setChatAll(b, chatId, true);
           audit('grant.chat_all', { bot: b, chatId, by: byOf(c) });
           return { results: [{ userId: 'all', ok: true }] };
@@ -73,8 +76,8 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
           results: ids.map((raw: unknown) => {
             try {
               const u = uid(raw);
-              grants.grant(b, chatId, u, { minutes, quota, ...(c.who.userId ? { by: c.who.userId } : {}) });
-              audit('grant.add', { bot: b, chatId, userId: u, by: byOf(c), quota, expiresAt });
+              grants.grant(b, everywhere ? 'global' : chatId, u, { minutes, quota, ...(c.who.userId ? { by: c.who.userId } : {}) });
+              audit('grant.add', { bot: b, chatId: everywhere ? 'global' : chatId, userId: u, by: byOf(c), quota, expiresAt });
               return { userId: u, ok: true };
             } catch (e: any) {
               return { userId: raw, ok: false, error: e?.message || String(e) };
@@ -89,7 +92,7 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
       body: true,
       handler: (c) => {
         const b = bot(c.body?.bot);
-        const chatId = chat(c.body?.chatId)!;
+        const chatId = c.body?.chatId === 'global' ? 0 : chat(c.body?.chatId)!;
         if (c.body?.userId === 'all' || c.body?.all === true) {
           grants.setChatAll(b, chatId, false);
           audit('grant.chat_all_off', { bot: b, chatId, by: byOf(c) });
@@ -99,6 +102,18 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
         grants.revoke(b, chatId, u);
         audit('grant.revoke', { bot: b, chatId, userId: u, by: byOf(c) });
         return { ok: true };
+      },
+    },
+    {
+      // Answer a request card from the dashboard: same effect as its buttons in Telegram.
+      method: 'POST',
+      path: '/requests/:tok',
+      body: true,
+      handler: async (c) => {
+        const r = grants.request(c.params.tok);
+        if (!decide || !r || r.state !== 'pending') throw new ApiError(404, t('chat.access.req.expired'));
+        if (typeof c.body?.approve !== 'boolean') throw new ApiError(400, 'approve');
+        return { message: await decide(r.tok, c.body.approve ? 'ok' : 'no', c.who.userId ?? 0) };
       },
     },
     {

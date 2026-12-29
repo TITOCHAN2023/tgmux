@@ -23,7 +23,7 @@ export default {
     try {
       r = await api(`/api/insights?since=${ui.since.value}`);
     } catch (e) {
-      if (e.status === 404) return ui.body.replaceChildren(unavailable(t('nav.insights'), '/api/insights'));
+      if (e.status === 404) return ui.body.replaceChildren(unavailable(t('nav.insights')));
       throw e;
     }
     const o = r.overview;

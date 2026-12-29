@@ -1,6 +1,6 @@
 // 會話 v2: kanban / table, filters, search, batch close, clean idle, lock, restart,
 // open in Telegram, terminals, copy repro command, add to monitor room.
-import { api, el, head, can, act, toast, fmtAgo, fmtTime, where, statusDot, copyText, showError } from '../core.js';
+import { api, el, head, can, act, toast, chatPicker, field, fmtAgo, fmtTime, where, statusDot, copyText, showError } from '../core.js';
 import { addToRoom } from './monitor-room.js';
 import { t } from '../i18n.js';
 
@@ -39,6 +39,38 @@ async function post(path, body, ok) {
   return r;
 }
 
+/** Ask for a new name; true when it was changed. */
+export async function renameSession(s) {
+  const title = prompt(t('sessions.renamePrompt'), s.title || '')?.trim();
+  return !!title && title !== s.title && !!(await act(() => api(`/api/sessions/${s.id}/rename`, { method: 'POST', body: { title } }), t('sessions.renamed')));
+}
+
+function startForm() {
+  const where = chatPicker();
+  const text = el('textarea', { rows: 3, maxlength: 8000, placeholder: t('sessions.start.placeholder') });
+  const box = el('div', { class: 'box', hidden: true },
+    el('h2', { text: t('sessions.start.title') }),
+    el('p', { class: 'muted small' }, t('sessions.start.help'), ' ', el('a', { href: '#group-create', text: t('nav.group-create') })),
+    field(t('sessions.start.where'), where),
+    field(t('sessions.start.text'), text),
+    el('div', { class: 'buttons' },
+      el('button', { class: 'primary', text: t('sessions.start.go'), onclick: async (e) => {
+        const to = where.read();
+        if (!to || !text.value.trim()) return toast(t('sessions.start.missing'), 'error');
+        e.target.disabled = true;
+        const r = await act(() => api('/api/sessions/start', { method: 'POST', body: { ...to, text: text.value } }), t('sessions.start.done'));
+        e.target.disabled = false;
+        if (!r) return;
+        text.value = '';
+        box.hidden = true;
+        // Starting takes a few seconds; leave the page alone when the person went elsewhere.
+        if (r.sessionId && box.closest('section').hidden === false) location.hash = `#workbench:${r.sessionId}`;
+      } }),
+      el('button', { text: t('common.cancel'), onclick: () => (box.hidden = true) })),
+  );
+  return box;
+}
+
 function actions(s, compact) {
   const out = [];
   if (s.column === 'closed') {
@@ -55,6 +87,7 @@ function actions(s, compact) {
         out.push(el('button', { class: 'link', text: t('sessions.termWrite'), onclick: () => openWritable(s.id) }));
       }
     }
+    out.push(el('button', { class: 'link', text: t('common.rename'), onclick: async () => (await renameSession(s)) && load() }));
     if (s.status === 'busy') out.push(el('button', { class: 'link', text: t('sessions.interrupt'), onclick: () => post(`/api/sessions/${s.id}/interrupt`) }));
     if (!compact) {
       out.push(el('button', { class: 'link', text: t('sessions.restart'), title: t('sessions.restartTitle'), onclick: () => confirm(t('sessions.restartConfirm')) && post(`/api/sessions/${s.id}/restart`, undefined, (r) => r.message || t('sessions.restarted')) }));
@@ -71,12 +104,12 @@ function actions(s, compact) {
 
 function filtered() {
   const q = ui.q.value.trim().toLowerCase();
-  const f = { bot: ui.bot.value, agent: ui.agent.value, status: ui.status.value, chat: ui.chat.value.trim() };
+  const f = { bot: ui.bot.value, agent: ui.agent.value, status: ui.status.value, chat: ui.chat.read()?.chatId };
   const match = (s) =>
     (!f.bot || (s.target.bot || '') === f.bot) &&
     (!f.agent || s.agent === f.agent) &&
     (!f.status || (f.status === 'needs_you' ? s.column === 'needs_you' : f.status === 'closed' ? s.column === 'closed' : s.status === f.status && s.column !== 'closed')) &&
-    (!f.chat || String(s.target.chatId).includes(f.chat)) &&
+    (!f.chat || s.target.chatId === f.chat) &&
     (!q || [s.id, s.title, s.cwd, s.agent, String(s.target.chatId), s.lastPrompt].some((x) => x && String(x).toLowerCase().includes(q)));
   return [...data.sessions, ...data.closed].filter(match);
 }
@@ -159,12 +192,13 @@ async function load() {
     sel.value = items.includes(cur) ? cur : '';
   };
   fill(ui.bot, data.bots, t('sessions.allBots'));
-  fill(ui.agent, data.agents, t('sessions.allAgents'));
+  // Only agents that have a session: the full list is mostly CLIs nobody installed.
+  fill(ui.agent, data.agents.filter((a) => [...data.sessions, ...data.closed].some((s) => s.agent === a)), t('sessions.allAgents'));
   render();
 }
 
 async function cleanup(hours) {
-  const dry = await act(() => api('/api/sessions/cleanup', { method: 'POST', body: { hours, dryRun: true } }));
+  const dry = await act(() => api('/api/sessions/cleanup', { method: 'POST', body: { hours, dryRun: true } }), null);
   if (!dry) return;
   if (!dry.matched) return toast(t('sessions.clean.none'));
   if (!confirm(hours ? t('sessions.clean.confirmOver', { n: dry.matched, age: CLEAN().find((c) => c[0] === hours)[1] }) : t('sessions.clean.confirmAll', { n: dry.matched }))) return;
@@ -194,7 +228,7 @@ export default {
       bot: sel([]),
       agent: sel([]),
       status: sel([['', t('sessions.allStatuses')], ['needs_you', t('sessions.col.needsYou')], ['busy', t('common.running')], ['idle', t('sessions.col.idle')], ['stopped', t('sessions.status.stopped')], ['closed', t('sessions.closed')]].map(([v, label]) => el('option', { value: v, text: label }))),
-      chat: el('input', { type: 'search', placeholder: t('sessions.chatId'), size: 14, oninput: render }),
+      chat: chatPicker({ empty: t('history.allChats'), change: render }),
       batchCount: el('span', { class: 'muted' }),
       body: el('div'),
     };
@@ -212,8 +246,9 @@ export default {
       el('a', { href: '#monitor-room', text: t('sessions.batch.openRoom') }),
       el('button', { class: 'link', text: t('sessions.batch.clear'), onclick: () => (selected.clear(), render()) }),
     );
-    ui.h = head(t('sessions.heading'), views, can.admin() ? cleanSel : null);
-    root.append(ui.h, el('div', { class: 'filters' }, ui.q, ui.bot, ui.agent, ui.status, ui.chat), ui.batch, ui.body);
+    const start = can.admin() ? startForm() : null;
+    ui.h = head(t('sessions.heading'), views, start ? el('button', { class: 'primary', text: t('sessions.start.title'), onclick: () => (start.hidden = !start.hidden) }) : null, can.admin() ? cleanSel : null);
+    root.append(ui.h, start ?? '', el('div', { class: 'filters' }, ui.q, ui.bot, ui.agent, ui.status, ui.chat), ui.batch, ui.body);
   },
   load,
 };

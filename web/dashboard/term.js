@@ -119,7 +119,16 @@ applyI18n();
     const frag = document.createDocumentFragment();
     lines.forEach((line, y) => frag.append(renderLine(line, curX(y))));
     screen.replaceChildren(frag);
+    trimEnd();
     if (follow) screen.scrollTop = screen.scrollHeight;
+  }
+
+  /** Rows below the last one with text are hidden: a new session's pane is mostly empty and would show only that part. */
+  function trimEnd() {
+    const rows = screen.children;
+    let last = rows.length - 1;
+    while (last > 0 && !rows[last].textContent.trim() && last !== cursor?.y) last--;
+    for (let i = rows.length - 1; i >= 0; i--) rows[i].hidden = i > last;
   }
 
   function setTheme(name) {
@@ -165,6 +174,7 @@ applyI18n();
     if (cursor) dirty.add(cursor.y);
     if (rows.length !== lines.length) return false;
     for (const y of dirty) if (y >= 0 && y < lines.length) rows[y].replaceWith(renderLine(lines[y], curX(y)));
+    trimEnd();
     if (follow) screen.scrollTop = screen.scrollHeight;
     return true;
   }

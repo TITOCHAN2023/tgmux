@@ -1,22 +1,25 @@
 // 角色 (botmux #/roles): persona per bot (default) and per chat (override), append / replace,
 // versions with rollback. Backend: package B, /api/roles (docs/dashboard-api.md).
-import { api, el, head, table, act, toast, fmtTime, can, has, unavailable, field } from '../core.js';
+import { api, el, head, table, chatName, chatPicker, act, toast, fmtTime, can, has, unavailable, field } from '../core.js';
 import { t } from '../i18n.js';
 
 let ui;
+const TEMPLATES = ['reviewer', 'researcher', 'writer', 'ops'];
 
 function editor(role, bots, done) {
   const bot = el('select', { disabled: !!role }, ...bots.map((b) => el('option', { value: b, text: b, selected: role?.scope.bot === b })));
-  const chat = el('input', { value: role?.scope.chatId ?? '', placeholder: t('roles.form.chatPlaceholder'), disabled: !!role, inputmode: 'numeric' });
+  const chat = chatPicker({ value: role?.scope, empty: t('roles.form.chatPlaceholder'), change: (v) => v && (bot.value = v.bot) });
+  chat.disable(!!role);
   const mode = el('select', {}, el('option', { value: 'append', text: t('roles.mode.appendOption'), selected: role?.mode !== 'replace' }), el('option', { value: 'replace', text: t('roles.mode.replaceOption'), selected: role?.mode === 'replace' }));
   const text = el('textarea', { rows: 10, value: role?.text ?? '', maxlength: 20000 });
   const box = el('div', { class: 'box' },
     el('h2', { text: role ? (role.scope.chatId ? t('roles.form.editTitleChat', { bot: role.scope.bot, chat: role.scope.chatId }) : t('roles.form.editTitle', { bot: role.scope.bot })) : t('roles.new') }),
-    el('div', { class: 'grid2' }, field('Bot', bot), field(t('roles.form.chatId'), chat), field(t('roles.col.mode'), mode)),
+    el('div', { class: 'grid2' }, field('Bot', bot), field(t('roles.form.chat'), chat), field(t('roles.col.mode'), mode)),
+    role ? null : el('div', { class: 'buttons' }, el('span', { class: 'muted small', text: t('common.templates') }), ...TEMPLATES.map((k) => el('button', { type: 'button', text: t(`roles.tpl.${k}`), onclick: () => ((text.value = t(`roles.tpl.${k}.text`)), text.focus()) }))),
     field(t('roles.form.text'), text, t('roles.form.textHelp')),
     el('div', { class: 'buttons' },
       el('button', { class: 'primary', text: t('common.save'), disabled: !can.admin(), onclick: async () => {
-        const body = { bot: bot.value, mode: mode.value, text: text.value, ...(chat.value.trim() ? { chatId: Number(chat.value) } : {}) };
+        const body = { bot: bot.value, mode: mode.value, text: text.value, ...(chat.read() ? { chatId: chat.read().chatId } : {}) };
         const r = await act(() => api(role ? `/api/roles/${role.id}` : '/api/roles', { method: 'POST', body }), t('roles.saved'));
         if (r) done();
       } }),
@@ -43,7 +46,7 @@ async function versions(role) {
 }
 
 async function load() {
-  if (!has('/api/roles')) return ui.body.replaceChildren(unavailable(t('roles.manage'), '/api/roles'));
+  if (!has('/api/roles')) return ui.body.replaceChildren(unavailable(t('roles.manage')));
   const [r, b] = await Promise.all([api('/api/roles'), api('/api/bots')]);
   const bots = b.bots.map((x) => x.name);
   const tbl = table(['Bot', t('roles.col.scope'), t('roles.col.mode'), t('roles.col.text'), t('roles.col.version'), t('common.update'), '']);
@@ -51,7 +54,7 @@ async function load() {
     ...r.roles.map((role) =>
       el('tr', {},
         el('td', { class: 'mono', text: role.scope.bot }),
-        el('td', { text: role.scope.chatId ? t('roles.scope.chat', { chat: role.scope.chatId }) : t('common.default') }),
+        el('td', { text: role.scope.chatId ? chatName(role.scope.bot, role.scope.chatId) : t('common.default') }),
         el('td', { text: role.mode === 'replace' ? t('roles.mode.replace') : t('roles.mode.append') }),
         el('td', { class: 'path', text: role.text.length > 120 ? role.text.slice(0, 120) + '…' : role.text }),
         el('td', { text: `v${role.version}` }),
@@ -65,7 +68,7 @@ async function load() {
     ),
   );
   ui.newBtn.onclick = () => ui.edit.replaceChildren(editor(null, bots, load));
-  ui.body.replaceChildren(r.roles.length ? tbl.wrap : el('p', { class: 'muted', text: t('roles.empty') }));
+  ui.body.replaceChildren(r.roles.length ? tbl.wrap : el('p', { class: 'muted', text: t('roles.emptyHelp') }));
   ui.h.meta.textContent = t('roles.count', { n: r.roles.length });
 }
 

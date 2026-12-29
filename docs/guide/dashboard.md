@@ -56,7 +56,17 @@ Removing someone from `admins` or `allowedUsers` takes effect on their next requ
 
 ## Pages
 
-Overview, workbench, sessions, closed sessions, terminal, monitor room, history, usage and insights, schedules, workflows, groups and group creation, roles, agents, bot settings, connectors (webhooks / trigger API), hooks, skills and customization (prompt and skill overrides), plugins, model proxy, decisions, hub, feedback, monitoring and logs, settings. Each feature page explains itself; the topic pages of this guide cover what they do.
+Overview, workbench, sessions, closed sessions, terminal, monitor room, history, usage and insights, schedules, workflows, groups and group creation, roles, agents, bot settings, connectors (webhooks / trigger API), hooks, skills and customization (prompt and skill overrides), plugins, model proxy, decisions, whiteboards, task assignment, message listeners, people, hub, feedback, monitoring and logs, settings, system. Each feature page explains itself; the topic pages of this guide cover what they do.
+
+- **System**: the version, checking for updates, updating when idle, the daily automatic update, restarting tgmux, and the switches of the decision board, whiteboards and feedback buttons. The same switches are on each feature's own page.
+- **Sessions**: rename a session, or start one in a chat that has none open.
+- Chats are chosen by name. Only chats tgmux has seen are listed; the last choice takes an ID.
+- **Assign tasks**: write a task and get a suggested bot, by `description` and `capabilities` (Bot settings) and by who is free. It is a fixed rule, no model call.
+- **Message listeners**: start a bot when a message with certain words appears in a chat (the same tasks as `tgmux schedule add --on-message`).
+- **People**: users, admins, guests, access requests and blocks in one place.
+- **Agents**: edit an agent's command, models, environment, sandbox and model proxy, or copy it under a new name. Only the owner (signed in with the link from `tgmux dashboard`) can, because the command runs on the host.
+- **Monitoring** and **usage** have trend charts; host load is sampled once a minute and kept for 24 hours.
+- The hub appears in the menu once it is set up in `config.json`.
 
 ## Web terminal
 

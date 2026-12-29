@@ -132,7 +132,7 @@ function chatField(def: ChatFieldDef): ConfigField {
 function registerDashboard(d: ChatWiringDeps, f: ChatFeatures): void {
   const bots = () => d.specs.map((s) => s.name);
   try {
-    registerGrantRoutes(d.cfg, f.grants, bots);
+    registerGrantRoutes(d.cfg, f.grants, bots, (tok, act, by) => f.access.onRequestCard(tok, act, by));
     registerRoleRoutes(f.roles, bots);
     registerFeedbackRoutes(f.feedback);
     registerWhiteboardRoutes(f.whiteboards);

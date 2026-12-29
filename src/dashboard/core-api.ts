@@ -12,7 +12,7 @@ import { applyConfigPatch, configSchema, configValues, ConfigValidationError, re
 import { log } from '../log.js';
 import { t, tDyn } from '../i18n/index.js';
 import type { SessionView } from '../manager.js';
-import { snapshot, type MonitorConfig, type SessionCounts } from '../monitor.js';
+import { snapshot, type MonitorConfig, type MonitorHistory, type SessionCounts } from '../monitor.js';
 import type { TermScope } from './auth.js';
 import type { HostTerminals } from './host-terminal.js';
 import { summarizeInsights, type InsightsLedger } from './insights.js';
@@ -34,6 +34,7 @@ export interface BotInfo {
   online: boolean;
   defaultAgent?: string;
   description?: string;
+  capabilities?: string[];
 }
 
 export interface ChatRef {
@@ -78,6 +79,10 @@ export interface CoreBackend {
   restartById?(id: string): Promise<string>;
   /** Workbench: send text to the session's chat as if typed there; `by` is shown in the chat. */
   sendToSession?(id: string, text: string, by: string): Promise<{ sessionId: string }>;
+  /** Set the session's name, as /rename in its chat. */
+  renameById?(id: string, title: string): Promise<string>;
+  /** First message of a new session in a chat that has none open. */
+  startSession?(target: { bot: string; chatId: number; threadId?: number }, text: string, by: string): Promise<{ sessionId?: string }>;
   /** Why the session waits for the user (open question / permission), else undefined. */
   attentionOf?(id: string): string | undefined;
   sessionMeta?: SessionMeta;
@@ -90,6 +95,8 @@ export interface CoreBackend {
   botMessages?(bot: string, chatId: number, limit: number): Promise<{ messageId: number; threadId?: number; text: string; ts: number }[]>;
   hostTerminals?: HostTerminals;
   insights?: InsightsLedger;
+  /** Minute samples of the last day (監控 charts). */
+  monitorHistory?: MonitorHistory;
 }
 
 export interface CoreDeps {
@@ -266,6 +273,41 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         const msg = await fn(c.params.id);
         audit('dashboard.restart', { session: c.params.id, by: by(c) });
         return { message: msg.replace(/<[^>]+>/g, '') };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/:id/rename',
+      body: true,
+      handler: async (c) => {
+        const fn = need(b.renameById, 'rename');
+        active(c.params.id);
+        const title = typeof c.body.title === 'string' ? c.body.title.replace(/\s+/g, ' ').trim() : '';
+        if (!title || title.length > 64) throw new ApiError(400, t('dashboard.api.titleLength'));
+        await fn(c.params.id, title);
+        audit('dashboard.rename', { session: c.params.id, by: by(c) });
+        return { title };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/start',
+      body: true,
+      maxBody: 16 * 1024,
+      handler: async (c) => {
+        const fn = need(b.startSession, 'send');
+        const bot = botOf(String(c.body.bot ?? ''));
+        const chatId = chatIdOf(String(c.body.chatId ?? ''));
+        const threadId = c.body.threadId ? chatIdOf(String(c.body.threadId)) : undefined;
+        const text = typeof c.body.text === 'string' ? c.body.text.trim() : '';
+        if (!text || text.length > 8000) throw new ApiError(400, t('dashboard.api.sendLength'));
+        // Only chats tgmux already knows: the page offers no others.
+        if (!(await need(b.chats, 'chats')()).some((x) => x.bot === bot && x.chatId === chatId)) throw new ApiError(404, t('dashboard.api.noChat'));
+        const open = b.listSessions().find((s) => (s.target.bot ?? '') === bot && s.target.chatId === chatId && s.target.threadId === threadId);
+        if (open) throw new ApiError(409, t('dashboard.api.chatHasSession', { id: open.title || open.id.slice(0, 8) }), { sessionId: open.id });
+        const r = await fn({ bot, chatId, threadId }, text, by(c));
+        audit('dashboard.start_session', { session: r.sessionId, bot, chatId, by: by(c) });
+        return r;
       },
     },
     {
@@ -587,6 +629,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       role: 'viewer',
       handler: async () => snapshot(counts(b.listSessions(), attention), (d.cfg as any).monitor as MonitorConfig | undefined),
     },
+    { method: 'GET', path: '/history', role: 'viewer', handler: (c) => ({ points: b.monitorHistory?.list(sinceParam(c.url, '1d')) ?? [] }) },
   ]);
 
   reg.register('/api/overview', [

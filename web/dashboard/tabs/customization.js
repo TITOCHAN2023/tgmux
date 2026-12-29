@@ -18,7 +18,7 @@ function item(it) {
 }
 
 async function load() {
-  if (!has('/api/customization')) return ui.body.replaceChildren(unavailable(t('customization.heading'), '/api/customization'));
+  if (!has('/api/customization')) return ui.body.replaceChildren(unavailable(t('customization.heading')));
   const r = await api('/api/customization');
   const file = el('input', { type: 'file', accept: 'application/json' });
   ui.body.replaceChildren(

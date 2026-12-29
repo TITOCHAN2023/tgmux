@@ -196,7 +196,7 @@ async function stageAndWait(root: string, o: UpdateOpts & { ref?: string; idleMs
       return 1;
     }
     writeStatus({ ...mine, state: 'waiting', at: Date.now(), pid: undefined, deps });
-    startWorker(path.join(stage, 'dist', 'cli.js'));
+    runDetached(['update', '--quiet-worker'], [path.join(stage, 'dist', 'cli.js')]);
     for (let i = 0; readQuietStatus()?.state === 'waiting' && !readQuietStatus()!.pid; i++) {
       if (i === 100) throw new Error('the worker did not start');
       await sleep(100);
@@ -226,9 +226,9 @@ function dropStage(root: string): void {
  * the restart. A daemon without a unit is the other way round: the restarted one is a child of the
  * worker, and would be killed with the worker's unit; there a plain detached process is right.
  */
-function startWorker(cli: string): void {
+export function runDetached(command: string[], cli = [...process.execArgv, process.argv[1]]): void {
   fs.mkdirSync(paths.logs, { recursive: true });
-  const args = [cli, 'update', '--quiet-worker'];
+  const args = [...cli, ...command];
   if (managedBySystemd()) {
     const env = ['PATH', 'TGMUX_SOCK', 'TGMUX_NO_SYSTEMD', 'XDG_CONFIG_HOME', 'LANG'].filter((k) => process.env[k]).map((k) => `--setenv=${k}=${process.env[k]}`);
     const log = `append:${updateLog()}`;
@@ -251,12 +251,19 @@ export function cancelQuiet(): boolean {
   return true;
 }
 
-export function printQuietStatus(): number {
+/** The last update for display; one whose process is gone counts as failed. */
+export function quietView(): Pick<QuietStatus, 'state' | 'from' | 'to' | 'at' | 'error'> | undefined {
   const s = readQuietStatus();
+  if (!s) return undefined;
+  const lost = ['building', 'waiting', 'applying'].includes(s.state) && !workerAlive(s);
+  return { state: lost ? 'failed' : s.state, from: s.from.slice(0, 7), to: s.to.slice(0, 7), at: s.at, ...(s.error ? { error: s.error } : {}) };
+}
+
+export function printQuietStatus(): number {
+  const s = quietView();
   if (!s) console.log(t('cli.update.quietNone'));
   else {
-    const state = ['building', 'waiting', 'applying'].includes(s.state) && !workerAlive(s) ? 'failed' : s.state;
-    console.log(t(`cli.update.quietState.${state}` as any, { from: s.from.slice(0, 7), to: s.to.slice(0, 7), at: new Date(s.at).toLocaleString() }));
+    console.log(t(`cli.update.quietState.${s.state}` as any, { from: s.from, to: s.to, at: new Date(s.at).toLocaleString() }));
     if (s.error) console.log(s.error);
   }
   console.log(t(autoEnabled() ? 'cli.update.autoOn' : 'cli.update.autoOff'));

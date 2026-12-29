@@ -6,7 +6,7 @@ import { t } from '../i18n.js';
 let ui;
 
 async function load() {
-  if (!has('/api/skills')) return ui.body.replaceChildren(unavailable(t('skills.manage'), '/api/skills'));
+  if (!has('/api/skills')) return ui.body.replaceChildren(unavailable(t('skills.manage')));
   const r = await api('/api/skills');
   const tbl = table([t('common.name'), t('common.source'), t('skills.col.agents'), t('skills.col.installed'), t('common.status'), '']);
   tbl.tbody.append(

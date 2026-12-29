@@ -18,7 +18,7 @@ function rate(r) {
 }
 
 async function load() {
-  if (!has('/api/hub')) return ui.body.replaceChildren(unavailable(t('nav.hub'), '/api/hub'));
+  if (!has('/api/hub')) return ui.body.replaceChildren(unavailable(t('nav.hub')));
   const r = await api('/api/hub');
   const rem = r.remote;
   const parts = [];
@@ -72,6 +72,7 @@ export default {
   get title() { return t('nav.hub'); },
   group: 'admin',
   role: 'admin',
+  needs: '/api/hub',
   interval: 15000,
   mount(root) {
     ui = { h: head(t('nav.hub')), body: el('div') };

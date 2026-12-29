@@ -2,6 +2,7 @@
 // Answer with an option and a note; the answer goes back into the asking session as a message.
 // Backend: src/decide/service.ts, /api/decisions (docs/dashboard-api.md).
 import { api, el, head, act, fmtTime, fmtAgo, can, has, unavailable } from '../core.js';
+import { stewardSwitch } from '../features.js';
 import { t } from '../i18n.js';
 
 let ui;
@@ -52,15 +53,17 @@ function card(d) {
 }
 
 async function load() {
-  if (!has('/api/decisions')) return ui.body.replaceChildren(unavailable(t('nav.decisions'), '/api/decisions'));
+  if (!has('/api/decisions')) return ui.body.replaceChildren(unavailable(t('nav.decisions')));
   const r = await api(`/api/decisions?state=${view}`);
   const tabs = el('div', { class: 'buttons' },
     ...[['pending', STATE().pending], ['answered', STATE().answered], ['all', t('common.all')]].map(([k, label]) => el('button', { class: view === k ? 'primary' : 'link', text: label, onclick: () => ((view = k), load()) })));
-  ui.body.replaceChildren(
-    r.steward ? el('p', { class: 'muted small', text: r.steward.chatId ? t('decisions.steward.chat', { bot: r.steward.bot, chatId: r.steward.chatId }) : t('decisions.steward.origin', { bot: r.steward.bot }) }) : el('p', { class: 'muted small', text: t('decisions.stewardOff') }),
+  if (can.admin() && !ui.sw.firstChild) ui.sw.append(await stewardSwitch(load));
+  ui.body.replaceChildren(...[
+    // Admins see the same in the switch above.
+    r.steward && !can.admin() ? el('p', { class: 'muted small', text: r.steward.chatId ? t('decisions.steward.chat', { bot: r.steward.bot, chatId: r.steward.chatId }) : t('decisions.steward.origin', { bot: r.steward.bot }) }) : null,
     tabs,
     ...(r.decisions.length ? r.decisions.map(card) : [el('p', { class: 'muted', text: view === 'pending' ? t('decisions.emptyPending') : t('decisions.empty') })]),
-  );
+  ].filter(Boolean));
   ui.h.meta.textContent = t('decisions.count', { n: r.decisions.length });
 }
 
@@ -70,8 +73,8 @@ export default {
   group: 'collab',
   role: 'viewer',
   mount(root) {
-    ui = { h: head(t('nav.decisions')), body: el('div') };
-    root.append(ui.h, ui.body);
+    ui = { h: head(t('nav.decisions')), sw: el('div'), body: el('div') };
+    root.append(ui.h, ui.sw, ui.body);
   },
   load: () => load(),
 };
