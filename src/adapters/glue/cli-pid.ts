@@ -6,7 +6,7 @@
  * A breadth-first walk over one `ps` snapshot returns the shallowest descendant whose comm is the
  * CLI's executable name.
  */
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 
 interface Proc {
@@ -56,6 +56,19 @@ export function findCliLeafPid(rootPid: number, bin: string, maxDepth = 16): num
 const versions = new Map<string, Promise<string | undefined>>();
 
 /** botmux's per-install `--version` probe (raw output, cached per binary for this process). */
+const majors = new Map<string, number | undefined>();
+
+/** Major version of a CLI, asked once per binary (blocking: for choices made before the launch). */
+export function cliMajorVersion(bin: string): number | undefined {
+  if (!majors.has(bin)) {
+    const r = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 5000 });
+    const m = r.status === 0 ? /(\d+)\.\d+/.exec(r.stdout) : null;
+    if (!m) return undefined; // not installed (yet), or too slow this time: ask again next time
+    majors.set(bin, Number(m[1]));
+  }
+  return majors.get(bin);
+}
+
 export function probeCliVersion(bin: string): Promise<string | undefined> {
   let p = versions.get(bin);
   if (!p) {

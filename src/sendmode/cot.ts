@@ -20,7 +20,7 @@ import { extractCotEntries, servingModelFromAssistantEvent, type TranscriptEvent
 import { scanJsonlFromOffset } from '../botmux/jsonl-cursor.js';
 import { ClaudeTranscriptUsage } from '../runners/usage.js';
 import { summarizeTool, type RunnerEvents, type UsageDelta } from '../runners/types.js';
-import { opencodeDbBridge, type OpencodeCotBridge } from '../runners/opencode-db.js';
+import { opencodeDbBridge, sqliteEngine, type OpencodeCotBridge } from '../runners/opencode-db.js';
 import { warn } from '../log.js';
 
 /**
@@ -118,6 +118,10 @@ export interface CotChannel {
   lastText?(): string | undefined;
   /** Usage (and model) of the turn that just ended. */
   flushUsage?(): UsageDelta | undefined;
+  /** The CLI recorded the end of the running turn (OpenCode 2). */
+  ended?(): { error?: string } | undefined;
+  /** The model in use, once the CLI has recorded it. */
+  model?(): string | undefined;
   stop(): void;
 }
 
@@ -126,6 +130,8 @@ export interface CotContext {
   env: NodeJS.ProcessEnv;
   /** Native session id when known (Claude --session-id / resume, agy --conversation, OpenCode --session). */
   sessionId?: string;
+  /** The native session id as the runner knows it now (OpenCode: learned from the first submit). */
+  currentId?: () => string | undefined;
   /** Marker in the first prompt (tgmux_instructions) for CLIs whose session id must be discovered. */
   marker: string;
   startedAt: number;
@@ -266,29 +272,31 @@ export function claudeCot(ctx: CotContext, ev: CotEvents, opts: { cap?: number }
       if (u && model && !u.model) u.model = model;
       return u;
     },
+    model: () => model,
     stop: () => tail.stop(),
   };
 }
 
 /**
  * OpenCode (1.17+ SQLite: session / message / part): reasoning parts and tool parts of the running
- * turn, read-only through the same query engine as observe mode. botmux's opencode2-transcript reads
- * OpenCode 2's different schema through node:sqlite, so it does not apply here.
+ * turn, read-only through the same query engine as observe mode (OpenCode 1 and 2 databases).
  */
 export function opencodeCot(ctx: CotContext, ev: CotEvents, opts: { cap?: number; db?: OpencodeCotBridge } = {}): CotChannel | undefined {
   const db = opts.db ?? opencodeDbBridge();
-  if (!db.available()) return undefined;
+  if (!sqliteEngine()) return undefined; // the database itself may only appear with the first session
   const feed = new CotFeed(ev, opts.cap);
   let sid = ctx.sessionId;
   let since = Date.now();
   const seen = new Set<string>();
   let lastUsage: UsageDelta | undefined;
+  let ended: { error?: string } | undefined;
   const poll = (): void => {
     try {
-      sid ??= db.discover(ctx.startedAt, ctx.marker);
+      sid = ctx.currentId?.() ?? sid ?? db.discover(ctx.startedAt, ctx.marker);
       if (!sid) return;
       const t = db.cot(sid, since - 1000);
       lastUsage = t.usage ?? lastUsage;
+      if (t.ended && t.ended.at >= since) ended = { error: t.ended.error };
       const fresh = t.entries.filter((e) => {
         const key = e.kind === 'tool_result' ? `r:${e.id}` : e.kind === 'tool_call' ? `c:${e.id}` : `t:${e.key}`;
         if (seen.has(key)) return false;
@@ -306,6 +314,7 @@ export function opencodeCot(ctx: CotContext, ev: CotEvents, opts: { cap?: number
     turnStart: () => {
       since = Date.now();
       seen.clear();
+      ended = undefined;
       lastUsage = undefined;
       feed.reset();
     },
@@ -315,6 +324,8 @@ export function opencodeCot(ctx: CotContext, ev: CotEvents, opts: { cap?: number
       lastUsage = undefined;
       return u;
     },
+    model: () => lastUsage?.model,
+    ended: () => ended,
     stop: () => clearInterval(timer),
   };
 }

@@ -43,6 +43,8 @@ abstract class CodexBase implements Runner {
   private nextApproval = 1;
   private asks = new Map<string, { ask: CodexAsk; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private usage = new CodexUsage();
+  /** The thread's model (thread/start, thread/resume). */
+  private model?: string;
   protected closed = false;
   /** Collab agents spawned by this thread: child thread id -> last known status. */
   private agents = new Map<string, string>();
@@ -110,6 +112,11 @@ abstract class CodexBase implements Runner {
     if (!res) res = await this.rpc.call('thread/start', common);
     this.threadId = res.thread.id;
     this.ev.init(this.threadId!);
+    const model = res.model ?? res.thread.model;
+    if (typeof model === 'string' && model) {
+      this.model = model;
+      this.ev.usage?.({ model });
+    }
     await this.afterThread();
     if (!this.o.resumeTurnAt) return;
     if (resumeFailed) {
@@ -391,7 +398,7 @@ abstract class CodexBase implements Runner {
         this.turnId = undefined;
         this.onTurnCompleted();
         const u = this.usage.flush();
-        if (u) this.ev.usage?.(u);
+        if (u) this.ev.usage?.({ ...(this.model ? { model: this.model } : {}), ...u });
         const ok = t.status === 'completed';
         this.ev.turnEnd({ ok, error: ok ? undefined : t.error?.message || t.status });
         if (this.runningAgents) this.reportBackground(true);

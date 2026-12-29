@@ -81,7 +81,7 @@ export function gitBranch(dir: string | undefined): string | undefined {
   return undefined;
 }
 
-/** "Opus 4.5 · high · ctx 23% · tgmux (main)": parts that are known, in this order. */
+/** "Opus 4.5 · high · ctx 23% · 📁 tgmux (main)": parts that are known, in this order. The icon keeps a folder called "claude" from reading as a model. */
 export function runtimeText(r: Runtime | undefined, o: { ctx?: boolean } = {}): string {
   if (!r) return '';
   const parts: string[] = [];
@@ -91,7 +91,7 @@ export function runtimeText(r: Runtime | undefined, o: { ctx?: boolean } = {}): 
   if (effort) parts.push(effort);
   if (o.ctx !== false && r.ctxPct !== undefined) parts.push(`ctx ${r.ctxPct}%`);
   const dir = r.cwd ? path.basename(r.cwd.replace(/[\\/]+$/, '')) || r.cwd : '';
-  if (dir) parts.push(r.branch ? `${dir} (${r.branch})` : dir);
+  if (dir) parts.push(r.branch ? `📁 ${dir} (${r.branch})` : `📁 ${dir}`);
   else if (r.branch) parts.push(`(${r.branch})`);
   return parts.join(' · ');
 }

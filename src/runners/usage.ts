@@ -253,6 +253,55 @@ export class AgyUsage {
   }
 }
 
+/**
+ * Grok keeps a session's totals next to its transcript: usage.json (tokens, cumulative; cached reads are
+ * part of the input), signals.json (context window) and summary.json (model). A turn is the difference.
+ */
+export class GrokUsage {
+  private base: Record<'input' | 'output' | 'cached' | 'cost', number> = { input: 0, output: 0, cached: 0, cost: 0 };
+
+  constructor(private read: (file: 'usage.json' | 'signals.json' | 'summary.json') => any) {}
+
+  private totals(): typeof this.base {
+    const s = this.read('usage.json')?.session;
+    return { input: num(s?.inputTokens) ?? 0, output: num(s?.outputTokens) ?? 0, cached: num(s?.cachedReadTokens) ?? 0, cost: num(s?.costUsdTicks) ?? 0 };
+  }
+
+  model(): string | undefined {
+    const m = this.read('summary.json')?.current_model_id;
+    return typeof m === 'string' && m ? m : undefined;
+  }
+
+  /** What is there now belongs to earlier turns. */
+  baseline(): void {
+    this.base = this.totals();
+  }
+
+  flush(): UsageDelta | undefined {
+    const t = this.totals();
+    const b = this.base;
+    if (t.input <= b.input && t.output <= b.output) return undefined;
+    this.base = t;
+    const cached = Math.max(0, t.cached - b.cached);
+    const sig = this.read('signals.json');
+    return clean({
+      inputTokens: Math.max(0, t.input - b.input - cached),
+      outputTokens: Math.max(0, t.output - b.output),
+      cacheReadTokens: cached,
+      contextUsed: num(sig?.contextTokensUsed) || undefined,
+      contextWindow: num(sig?.contextWindowTokens) || undefined,
+    });
+  }
+}
+
+/** The model an assistant record of a JSONL transcript names (Pi / OMP `message.model`, CodeBuddy `providerData.model`, …). */
+export function recordModel(e: any): string | undefined {
+  const m = e?.message && typeof e.message === 'object' ? e.message : e;
+  if (m?.role !== 'assistant' && e?.type !== 'assistant') return undefined;
+  const id = [m?.model, e?.model, e?.providerData?.model].find((x) => typeof x === 'string' && x && !x.startsWith('<'));
+  return id;
+}
+
 function clean(u: UsageDelta): UsageDelta | undefined {
   const out: UsageDelta = {};
   for (const [k, v] of Object.entries(u)) if (v !== undefined) (out as any)[k] = v;

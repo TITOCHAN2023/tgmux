@@ -34,7 +34,7 @@ import { ProgramStatusFramingStream } from '../utils/program-status-parser.js';
 import { busyProbeRegion } from '../utils/busy-probe.js';
 import { detectCliStartupBlocker, startupBlockerKey } from '../core/cli-startup-blocker.js';
 import { StructuredBridge } from './structured-bridge.js';
-import { findCliLeafPid, probeCliVersion } from './cli-pid.js';
+import { cliMajorVersion, findCliLeafPid, probeCliVersion } from './cli-pid.js';
 import { applyAdapterSpawnEnv, programStatusEnabledForLaunch } from '../core/program-status-gate.js';
 import { codexReasoningEffortDroppedNotice, isCodexReasoningEffort, resolveCodexLaunchReasoningEffort } from '../services/codex-reasoning-effort.js';
 import { loadCodexServiceTierCatalog } from '../services/codex-service-tier-catalog.js';
@@ -89,7 +89,7 @@ const VERSIONED_CLIS = new Set(['antigravity', 'opencode', 'opencode2']);
 const KEEPS_RULES = new Set(['claude-code', 'codex', 'antigravity']);
 /** The CLI's own commands that start an empty conversation in the same process. */
 /** Launched with the session id tgmux picked (`--session-id`, `--set-session`, `--session`): the id is known from the start. */
-const PINS_SESSION_ID = new Set(['claude-code', 'seed', 'relay', 'genius', 'coco', 'mtr', 'codem', 'ebsd']);
+const PINS_SESSION_ID = new Set(['claude-code', 'seed', 'relay', 'genius', 'coco', 'mtr', 'codem', 'ebsd', 'grok']);
 const CLEARS_CONTEXT = /^\/(?:clear|new|reset)(?:\s|$)/;
 const SLASH_COMMAND = /^\/[\w:-]+(?:\s|$)/;
 const TRANSCRIPT_TERMINAL_GRACE_MS = 30_000;
@@ -121,6 +121,8 @@ export class AdapterRunner implements Runner {
   private sessionReadySeen = false;
   private expectReadyHook = false;
   private spawnedAt = 0;
+  /** The model in use was reported (usage of a turn, or the status line). */
+  private modelSeen = false;
   private lastDataAt = 0;
   private needsPreamble = false;
   private compacted = false;
@@ -141,7 +143,9 @@ export class AdapterRunner implements Runner {
 
   constructor(private o: AdapterRunnerOptions, private ev: RunnerEvents) {
     const bin = o.command[0];
-    this.adapter = createCliAdapterSync(o.cli as CliId, bin);
+    // OpenCode 2 also installs itself as `opencode`; its flags and database are those of the opencode2 adapter.
+    const cli = o.cli === 'opencode' && (cliMajorVersion(bin) ?? 1) >= 2 ? 'opencode2' : o.cli;
+    this.adapter = createCliAdapterSync(cli as CliId, bin);
     this.keepsRules = KEEPS_RULES.has(this.adapter.id);
     this.cliName = lookupCliDisplayName(o.cli) ?? o.cli;
     this.backend = new TmuxPipeBackend(o.sessionName);
@@ -173,6 +177,7 @@ export class AdapterRunner implements Runner {
     this.startCot();
     this.startBridge(reattached);
     this.every(1000, () => this.watchScreen());
+    this.every(1000, () => this.watchModel());
   }
 
   /** botmux structured bridge (adapter `bridgeSpec`): CoT, native session id, transcript turn terminal, usage. */
@@ -181,6 +186,8 @@ export class AdapterRunner implements Runner {
     if (!spec || this.adapter.claudeDataDir) return; // the Claude family is read by startCot()
     this.bridge = new StructuredBridge({
       spec,
+      cli: this.adapter.id,
+      onLateUsage: (u) => this.ev.usage?.(u),
       cwd: this.o.cwd,
       baselineExisting: reattached || !!this.o.resumeId || !!this.o.forkFrom,
       sessionId: () => this.cliSessionId,
@@ -332,7 +339,7 @@ export class AdapterRunner implements Runner {
     if (this.o.cot === false || !factory) return;
     try {
       this.cot = factory(
-        { cwd: this.o.cwd, env: this.transcriptEnv(), sessionId: this.cliSessionId ?? this.o.resumeId, marker: `tgmux:${this.o.sessionName}`, startedAt: this.spawnedAt || Date.now() },
+        { cwd: this.o.cwd, env: this.transcriptEnv(), sessionId: this.cliSessionId ?? this.o.resumeId, currentId: () => this.cliSessionId, marker: `tgmux:${this.o.sessionName}`, startedAt: this.spawnedAt || Date.now() },
         { thinking: (d) => this.ev.thinking?.(d), tool: (s, id) => this.ev.tool(s, id), toolResult: (id, ok) => this.ev.toolResult?.(id, ok) },
       );
     } catch (e: any) {
@@ -592,18 +599,32 @@ export class AdapterRunner implements Runner {
       warn('cot side channel', e?.message);
     }
     const sl = this.statusline();
-    if (sl) usage = { ...(usage ?? {}), ...sl };
+    if (sl) usage = { ...sl, ...(usage ?? {}), ...(sl.contextUsed !== undefined ? { contextUsed: sl.contextUsed } : {}), ...(sl.contextWindow !== undefined ? { contextWindow: sl.contextWindow } : {}) };
+    if (usage?.model) this.modelSeen = true;
     if (usage) this.ev.usage?.(usage);
     log(`adapter: ${this.o.sessionName} turn end after ${Math.round((Date.now() - this.submittedAt) / 1000)}s${info.ok ? '' : ` (${info.error})`}${usage?.model ? ` model ${usage.model}` : ''}`);
     this.ev.turnEnd(info);
   }
 
-  /** Context-window numbers from the statusline snapshot (Claude). */
+  /**
+   * The model as soon as the CLI's status line or transcript names it, so that the first card of a
+   * session shows it too.
+   */
+  private watchModel(): void {
+    if (this.modelSeen || this.dead) return;
+    const model = this.statusline()?.model ?? this.bridge?.currentModel ?? this.cot?.model?.();
+    if (!model) return;
+    this.modelSeen = true;
+    this.ev.usage?.({ model });
+  }
+
+  /** Context-window numbers and model from the statusline snapshot (Claude, Antigravity). */
   private statusline(): UsageDelta | undefined {
     if (!this.o.sessionKey) return undefined;
     const snap = readStatuslineSnapshot(resolveBotmuxDataDir({ env: this.o.env }), this.o.sessionKey, { notBefore: this.spawnedAt || undefined });
     if (!snap) return undefined;
     const out: UsageDelta = {};
+    if (snap.model) out.model = snap.model;
     if (snap.contextUsedTokens !== undefined) out.contextUsed = snap.contextUsedTokens;
     if (snap.contextWindowTokens !== undefined) out.contextWindow = snap.contextWindowTokens;
     return Object.keys(out).length ? out : undefined;
@@ -623,6 +644,9 @@ export class AdapterRunner implements Runner {
       }
     }
     if (this.turn !== 'open') return;
+    // A quick answer may repaint too little for the idle detector: the CLI's own end record counts.
+    const ended = this.cot?.ended?.();
+    if (ended) return this.finishTurn(ended.error ? { ok: false, error: ended.error } : { ok: true });
     const bottom = tail.slice(-15).join('\n');
     const dialog = (this.hints.dialog ?? DEFAULT_DIALOG).test(bottom);
     if (!dialog) {

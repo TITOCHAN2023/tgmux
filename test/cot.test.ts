@@ -205,8 +205,8 @@ test('runtime line: model label (botmux), context window table, git branch from 
   const wt = fs.mkdtempSync(path.join(home, 'wt-'));
   fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(repo, '.git')}\n`);
   assert.equal(gitBranch(wt), 'feat/x');
-  assert.equal(runtimeText({ model: 'gpt-5', effort: 'high', ctxPct: 3, cwd: '/a/proj', branch: 'main' }), 'gpt-5 · high · ctx 3% · proj (main)');
-  assert.equal(runtimeText({ cwd: '/a/proj' }, { ctx: false }), 'proj');
+  assert.equal(runtimeText({ model: 'gpt-5', effort: 'high', ctxPct: 3, cwd: '/a/proj', branch: 'main' }), 'gpt-5 · high · ctx 3% · 📁 proj (main)');
+  assert.equal(runtimeText({ cwd: '/a/proj' }, { ctx: false }), '📁 proj');
 });
 
 test('send-mode usage: Claude tmux / agy / OpenCode report through the side channel; generic TUIs need the proxy', () => {
