@@ -95,6 +95,8 @@ registerRoutes('/api/grants', [
 | POST | `/api/sessions/cleanup` | admin | `{ hours: 1|24|72|168|336|720|0, dryRun? }` | `{ hours, matched, closed, failed, results[] }` |
 | POST | `/api/sessions/:id/lock` | admin | `{ locked }` | `{ locked }` |
 | POST | `/api/sessions/:id/restart` | admin | | `{ message }` |
+| POST | `/api/sessions/:id/rename` | admin | `{ title }` (1–64 characters) | `{ title }` |
+| POST | `/api/sessions/start` | admin | `{ bot, chatId, threadId?, text }`; only chats tgmux knows | `{ sessionId }`; 409 when the chat already has an open session |
 | GET | `/api/sessions/:id/repro` | admin | | `{ command }` |
 | POST | `/api/sessions/:id/send` | admin | `{ text ≤8000 }` | backend result |
 | POST | `/api/sessions/:id/term-grant` | admin | `{ scope: 'read'|'write' }` | `{ path, exp, scope }` |
@@ -113,6 +115,12 @@ registerRoutes('/api/grants', [
 | POST | `/api/chats/:bot/:chatId/leave` | admin | | `{ ok }` |
 | GET | `/api/monitor` | viewer | | host / daemon / sessions snapshot, thresholds, overload[] |
 | GET | `/api/insights` | admin | `?since=7d&agent=` | overview, tools, sessions, hotspots |
+| GET | `/api/system` | admin | | `{ version, commit, commitAt, git, auto, update, busy, pid, uptimeS }` |
+| POST | `/api/system/check` | admin | | `{ commits[] }` (titles not installed yet; runs `git fetch`) |
+| POST | `/api/system/update`, `/cancel`, `/restart` | admin | | as `tgmux update --when-idle`, `--cancel`, `tgmux restart` |
+| POST | `/api/system/auto` | admin | `{ on }` | `{ auto }` |
+| GET | `/api/whiteboards` | admin | | `{ enabled, boards[] }` |
+| POST | `/api/whiteboards/enabled` | admin | `{ on }` | `{ enabled }` |
 | GET/POST | `/api/host-terminals` | owner | | `{ terminals[] }` / new shell `{ name, path }` |
 | POST | `/api/host-terminals/:name/kill` | owner | | `{ ok }` |
 

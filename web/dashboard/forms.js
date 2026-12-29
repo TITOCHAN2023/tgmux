@@ -1,5 +1,6 @@
 // Schema-driven settings form (fields come from GET /api/settings, see src/config-writer.ts).
 import { el, api, toast, showError, can } from './core.js';
+import { restartDaemon } from './features.js';
 import { t } from './i18n.js';
 
 const APPLY = () => ({ live: t('forms.apply.live'), 'new-sessions': t('forms.apply.newSessions'), restart: t('forms.apply.restart') });
@@ -123,6 +124,7 @@ export function settingsForm({ fields, values, pathOf, keyOf, rev, onSaved, high
       if (r.restart.length) parts.push(t('forms.saved.restart', { n: r.restart.length }));
       toast(r.changed.length ? t('forms.saved', { parts: parts.join(t('forms.saved.sep')) }) : t('forms.noChanges'));
       onSaved?.(r);
+      if (r.restart.length) restartDaemon();
     } catch (e) {
       err.textContent = e.message;
       err.hidden = false;

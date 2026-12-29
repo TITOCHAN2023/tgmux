@@ -1,6 +1,6 @@
 // Workflow tab: runs (DAG, timeline, node log), drafts, and the definition library.
 // API: /api/workflows (see src/workflow/api.ts). Viewers get a redacted, read-only view.
-import { api, el, head, table, fmtTime, fmtDur, button, act, field, can, unavailable, where, toast, telegramLink } from '../core.js';
+import { api, el, head, table, fmtTime, fmtDur, button, act, field, can, unavailable, where, toast, telegramLink, chatPicker } from '../core.js';
 import { t } from '../i18n.js';
 
 // ---------------------------------------------------------------- labels (same words as src/workflow/board.ts)
@@ -568,7 +568,7 @@ function renderLibrary() {
     );
   }));
   ui.libList.replaceChildren(
-    data.workflows.length ? tb.wrap : el('p', { class: 'muted small', text: t('workflows.lib.empty') }),
+    data.workflows.length ? tb.wrap : el('p', { class: 'muted small', text: t('workflows.lib.emptyHelp') }),
   );
 }
 
@@ -590,9 +590,8 @@ async function viewDef(name) {
 }
 
 function openStart(w) {
-  const chat = el('input', { type: 'text', placeholder: '-100…', class: 'mono' });
+  const chat = chatPicker();
   const thread = el('input', { type: 'text', placeholder: t('workflows.start.optional'), class: 'mono' });
-  const bot = el('select', {}, ...(data.bots || []).map((b) => el('option', { value: b, text: b })));
   const specs = w.paramSpecs || (w.params || []).map((name) => ({ name }));
   const params = specs.map((p) => [p.name, el('input', { type: 'text', placeholder: p.default !== undefined ? t('workflows.start.defaultHint', { value: p.default }) : p.required ? t('workflows.start.required') : t('workflows.start.optional'), title: p.description || '', required: !!p.required && p.default === undefined })]);
   const input = el('textarea', { rows: 3, placeholder: t('workflows.start.inputPlaceholder', { tpl: '{{input}}' }) });
@@ -601,9 +600,9 @@ function openStart(w) {
   const form = el('form', { class: 'wf-form', onsubmit: async (ev) => {
     ev.preventDefault();
     err.hidden = true;
-    const body = { name: w.name, chatId: chat.value.trim(), threadId: thread.value.trim() || undefined, bot: bot.value || undefined, params: Object.fromEntries(params.map(([k, i]) => [k, i.value.trim()]).filter(([, v]) => v)), input: input.value.trim() || undefined };
-    if (!/^-?\d+$/.test(body.chatId)) return ((err.textContent = t('workflows.start.chatIdInvalid')), (err.hidden = false));
-    body.chatId = Number(body.chatId);
+    const to = chat.read();
+    if (!to) return ((err.textContent = t('common.pickChat')), (err.hidden = false));
+    const body = { name: w.name, ...to, threadId: thread.value.trim() || undefined, params: Object.fromEntries(params.map(([k, i]) => [k, i.value.trim()]).filter(([, v]) => v)), input: input.value.trim() || undefined };
     if (body.threadId) body.threadId = Number(body.threadId);
     go.disabled = true;
     try {
@@ -619,7 +618,7 @@ function openStart(w) {
       go.disabled = false;
     }
   } },
-    el('div', { class: 'grid2' }, field(t('workflows.start.chatId'), chat), field(t('workflows.start.threadId'), thread), field('Bot', bot)),
+    el('div', { class: 'grid2' }, field(t('common.chat'), chat), field(t('workflows.start.threadId'), thread)),
     params.length ? el('div', { class: 'grid2' }, ...params.map(([k, i]) => field(t('workflows.start.param', { name: k }), i))) : null,
     field(t('common.input'), input),
     err,
@@ -627,7 +626,7 @@ function openStart(w) {
   );
   ui.panel.hidden = false;
   ui.panel.replaceChildren(...panel(t('workflows.start.title', { name: w.name }), form));
-  chat.focus();
+  input.focus();
 }
 
 async function cloneDef(name) {
@@ -640,6 +639,32 @@ async function deleteDef(name) {
   if (!confirm(t('workflows.delete.confirm', { name }))) return;
   if (await post(`/library/${encodeURIComponent(name)}/delete`, undefined, t('workflows.delete.done', { name }))) reloadList();
 }
+
+// ---------------------------------------------------------------- templates
+
+const TEMPLATES = () => [
+  { id: 'research-write', title: t('workflows.tpl.research'), def: {
+    version: 2, description: t('workflows.tpl.research'), params: { topic: { required: true } },
+    nodes: [
+      { id: 'research', prompt: t('workflows.tpl.research.collect', { topic: '{{params.topic}}' }) },
+      { id: 'draft', depends: ['research'], prompt: t('workflows.tpl.research.draft') },
+      { id: 'polish', depends: ['draft'], gate: true, prompt: t('workflows.tpl.research.polish') },
+    ] } },
+  { id: 'fix-until-green', title: t('workflows.tpl.fix'), def: {
+    version: 2, description: t('workflows.tpl.fix'), params: { goal: { required: true } },
+    nodes: [
+      { id: 'loop', type: 'loop', maxIterations: 3, until: { node: 'test', field: 'pass', equals: true }, output: 'code', body: [
+        { id: 'code', prompt: t('workflows.tpl.fix.code', { goal: '{{params.goal}}', feedback: '{{loop.feedback}}' }) },
+        { id: 'test', depends: ['code'], prompt: t('workflows.tpl.fix.test'), result: { pass: { type: 'boolean' } } },
+      ] },
+    ] } },
+  { id: 'review-gate', title: t('workflows.tpl.review'), def: {
+    version: 2, description: t('workflows.tpl.review'),
+    nodes: [
+      { id: 'review', prompt: t('workflows.tpl.review.read', { input: '{{input}}' }) },
+      { id: 'fix', depends: ['review'], gate: true, prompt: t('workflows.tpl.review.fix') },
+    ] } },
+];
 
 // ---------------------------------------------------------------- JSON editor
 
@@ -685,6 +710,12 @@ function buildEditor() {
   return el('div', { class: 'box', hidden: true },
     el('div', { class: 'head' }, el('h2', { text: t('workflows.editor.title') }), button(t('common.collapse'), () => (ui.editorBox.hidden = true))),
     el('div', { class: 'grid2' }, field(t('common.name'), name)),
+    el('div', { class: 'buttons' }, el('span', { class: 'muted small', text: t('common.templates') }), ...TEMPLATES().map((x) => button(x.title, () => {
+      name.value = x.id;
+      text.value = json(x.def);
+      overwrite.checked = false;
+      check();
+    }, ''))),
     text,
     el('div', { class: 'buttons' }, button(t('workflows.editor.check'), check), button(t('common.save'), save, 'primary'), el('label', { class: 'small' }, overwrite, t('workflows.editor.overwrite'))),
     out,
@@ -715,7 +746,7 @@ async function reloadList() {
   } catch (e) {
     if (e.status === 404) {
       ui.missing = true;
-      return ui.root.replaceChildren(ui.h, unavailable('Workflow', '/api/workflows'));
+      return ui.root.replaceChildren(ui.h, unavailable('Workflow'));
     }
     throw e;
   }

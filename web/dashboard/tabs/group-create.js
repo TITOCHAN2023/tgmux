@@ -22,7 +22,7 @@ function check(label, checked = false) {
 }
 
 async function load() {
-  if (!has('/api/group-create')) return ui.body.replaceChildren(unavailable(t('groupCreate.title'), '/api/group-create'));
+  if (!has('/api/group-create')) return ui.body.replaceChildren(unavailable(t('groupCreate.title')));
   const info = await api('/api/group-create');
   const bot = el('select', {}, ...info.bots.map((b) => el('option', { value: b.name, text: `${b.name}${b.username ? ` (@${b.username})` : ''}${b.online ? '' : ` · ${t('groupCreate.offline')}`}` })));
   const space = el('select', {},

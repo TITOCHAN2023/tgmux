@@ -52,7 +52,7 @@ function serviceCell(p, reload) {
 }
 
 async function load() {
-  if (!has('/api/plugins')) return ui.body.replaceChildren(unavailable(t('plugins.manage'), '/api/plugins'));
+  if (!has('/api/plugins')) return ui.body.replaceChildren(unavailable(t('plugins.manage')));
   const r = await api('/api/plugins');
   const tbl = table([t('plugins.col.plugin'), t('plugins.col.capabilities'), t('plugins.col.scope'), 'Host service', t('common.install'), '']);
   tbl.tbody.append(

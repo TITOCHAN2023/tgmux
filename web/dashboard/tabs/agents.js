@@ -10,13 +10,14 @@ export default {
   group: 'staff',
   role: 'admin',
   mount(root) {
-    ui = { h: head('Agents'), t: table(['ID', t('agents.col.driver'), t('agents.col.command'), t('agents.col.binary'), t('agents.col.bots'), t('agents.col.description')]) };
-    root.append(ui.h, ui.t.wrap, el('p', { class: 'muted small' }, t('agents.note.before'), el('code', { text: 'agents' }), t('agents.note.after')));
+    const cols = ['ID', t('agents.col.driver'), t('agents.col.command'), t('agents.col.binary'), t('agents.col.bots'), t('agents.col.description')];
+    ui = { h: head('Agents'), t: table(cols), more: table(cols) };
+    ui.absent = el('details', { class: 'raw' }, el('summary'), ui.more.wrap);
+    root.append(ui.h, ui.t.wrap, ui.absent, el('p', { class: 'muted small' }, t('agents.note.before'), el('code', { text: 'agents' }), t('agents.note.after')));
   },
   async load() {
     const [{ agents }, bots] = await Promise.all([api('/api/agents'), api('/api/bots').catch(() => ({ bots: [] }))]);
-    ui.t.tbody.replaceChildren(
-      ...agents.map((a) => {
+    const row = (a) => {
         const users = bots.bots.filter((b) => b.defaultAgent === a.id).map((b) => b.name);
         return el('tr', {},
           el('td', { class: 'mono', text: a.default ? t('agents.idDefault', { id: a.id }) : a.id }),
@@ -26,8 +27,13 @@ export default {
           el('td', { text: users.join(t('agents.listSep')) || (a.default ? t('agents.globalDefault') : '') }),
           el('td', { text: a.description || '' }),
         );
-      }),
-    );
-    ui.h.meta.textContent = t('agents.count', { n: agents.length });
+    };
+    const here = agents.filter((a) => a.path);
+    const absent = agents.filter((a) => !a.path);
+    ui.t.tbody.replaceChildren(...here.map(row));
+    ui.more.tbody.replaceChildren(...absent.map(row));
+    ui.absent.hidden = !absent.length;
+    ui.absent.firstChild.textContent = t('agents.absent', { n: absent.length });
+    ui.h.meta.textContent = t('agents.installed', { n: here.length });
   },
 };

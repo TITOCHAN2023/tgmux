@@ -1,12 +1,14 @@
 // 接入點 (botmux #/webhook): webhook / trigger endpoints and their call logs.
 // Backend: package C, /api/connectors (docs/dashboard-api.md).
-import { api, el, head, table, act, fmtTime, fmtDur, can, has, unavailable, field, copyText } from '../core.js';
+import { api, el, head, table, where, chatPicker, toast, act, fmtTime, fmtDur, can, has, unavailable, field, copyText } from '../core.js';
 import { t } from '../i18n.js';
 
 let ui;
 
-function showSecret(s) {
-  ui.secret.replaceChildren(el('div', { class: 'box' }, el('p', { text: t('connectors.secret.showOnce') }), el('code', { class: 'secret', text: s }), el('div', { class: 'buttons' }, el('button', { text: t('connectors.secret.copy'), onclick: () => copyText(s) }), el('button', { text: t('connectors.secret.saved'), onclick: () => ui.secret.replaceChildren() }))));
+function showSecret(s, path = '') {
+  // The address to hand out, complete: webhook paths carry the secret.
+  const url = path.includes('<token>') ? location.origin + path.replace('<token>', s) : '';
+  ui.secret.replaceChildren(el('div', { class: 'box' }, el('p', { text: t('connectors.secret.showOnce') }), el('code', { class: 'secret', text: url || s }), path && !url ? el('p', { class: 'muted small', text: `${t('connectors.secret.url')} ${location.origin}${path}` }) : null, el('div', { class: 'buttons' }, el('button', { text: t('connectors.secret.copy'), onclick: () => copyText(url || s) }), el('button', { text: t('connectors.secret.saved'), onclick: () => ui.secret.replaceChildren() }))));
 }
 
 async function logs(c) {
@@ -17,16 +19,16 @@ async function logs(c) {
 }
 
 async function load() {
-  if (!has('/api/connectors')) return ui.body.replaceChildren(unavailable(t('connectors.title'), '/api/connectors'));
-  const [r, b] = await Promise.all([api('/api/connectors'), api('/api/bots')]);
+  if (!has('/api/connectors')) return ui.body.replaceChildren(unavailable(t('connectors.title')));
+  const r = await api('/api/connectors');
   const tbl = table([t('common.name'), t('common.type'), t('connectors.col.url'), t('connectors.col.target'), t('common.status'), t('connectors.col.secret'), '']);
   tbl.tbody.append(
     ...r.connectors.map((c) =>
       el('tr', {},
         el('td', { text: c.name }),
         el('td', { text: c.kind === 'trigger' ? t('connectors.kind.trigger') : 'Webhook' }),
-        el('td', { class: 'mono path', text: c.path }),
-        el('td', { class: 'mono', text: `${c.target.bot} · ${c.target.chatId}${c.target.threadId ? ` / ${c.target.threadId}` : ''}` }),
+        el('td', { class: 'mono path', text: location.origin + c.path }),
+        el('td', { class: 'mono', text: where(c.target) }),
         el('td', { text: c.enabled ? t('common.enabled') : t('common.disabled') }),
         el('td', { class: 'mono', text: c.secretHint ? `…${c.secretHint}` : '' }),
         el('td', { class: 'actions' },
@@ -35,7 +37,7 @@ async function load() {
           el('button', { class: 'link', text: t('connectors.rotate'), disabled: !can.admin(), onclick: async () => {
             if (!confirm(t('connectors.rotateConfirm'))) return;
             const x = await act(() => api(`/api/connectors/${c.id}/rotate`, { method: 'POST' }));
-            if (x) showSecret(x.secret);
+            if (x) showSecret(x.secret, c.path);
           } }),
           el('button', { class: 'link danger', text: t('common.delete'), disabled: !can.admin(), onclick: async () => confirm(t('connectors.deleteConfirm', { name: c.name })) && (await act(() => api(`/api/connectors/${c.id}/delete`, { method: 'POST' })), load()) }),
         ),
@@ -44,16 +46,17 @@ async function load() {
   );
   const name = el('input', { placeholder: t('connectors.form.namePlaceholder') });
   const kind = el('select', {}, el('option', { value: 'webhook', text: t('connectors.kind.webhookOption') }), el('option', { value: 'trigger', text: t('connectors.kind.triggerOption') }));
-  const bot = el('select', {}, ...b.bots.map((x) => el('option', { value: x.name, text: x.name })));
-  const chat = el('input', { placeholder: '-1001234567890', inputmode: 'numeric' });
+  const chat = chatPicker();
   const thread = el('input', { placeholder: t('connectors.form.optional'), inputmode: 'numeric' });
   const prompt = el('textarea', { rows: 2, placeholder: t('connectors.form.promptPlaceholder') });
   ui.body.replaceChildren(...[
-    can.admin() ? el('div', { class: 'box' }, el('h2', { text: t('connectors.form.title') }), el('div', { class: 'grid2' }, field(t('common.name'), name), field(t('common.type'), kind), field('Bot', bot), field(t('connectors.form.chatId'), chat), field(t('connectors.form.threadId'), thread)), field(t('connectors.form.prompt'), prompt), el('div', { class: 'buttons' }, el('button', { class: 'primary', text: t('connectors.form.add'), onclick: async () => {
-      const body = { name: name.value.trim(), kind: kind.value, target: { bot: bot.value, chatId: Number(chat.value), ...(thread.value ? { threadId: Number(thread.value) } : {}) }, ...(prompt.value.trim() ? { prompt: prompt.value.trim() } : {}) };
+    can.admin() ? el('div', { class: 'box' }, el('h2', { text: t('connectors.form.title') }), el('div', { class: 'grid2' }, field(t('common.name'), name), field(t('common.type'), kind), field(t('connectors.col.target'), chat), field(t('connectors.form.threadId'), thread)), field(t('connectors.form.prompt'), prompt), el('div', { class: 'buttons' }, el('button', { class: 'primary', text: t('connectors.form.add'), onclick: async () => {
+      const to = chat.read();
+      if (!to) return toast(t('common.pickChat'), 'error');
+      const body = { name: name.value.trim(), kind: kind.value, target: { ...to, ...(thread.value ? { threadId: Number(thread.value) } : {}) }, ...(prompt.value.trim() ? { prompt: prompt.value.trim() } : {}) };
       const x = await act(() => api('/api/connectors', { method: 'POST', body }));
       if (x) {
-        showSecret(x.secret);
+        showSecret(x.secret, x.connector.path);
         load();
       }
     } }))) : null,

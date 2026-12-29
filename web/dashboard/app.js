@@ -1,6 +1,6 @@
 // Dashboard shell: login (token cookie or Telegram Mini App), grouped navigation,
 // hash router, ⌘K palette. Each page lives in its own module under tabs/.
-import { $, api, el, state, toast, showError, can } from './core.js';
+import { $, api, el, state, toast, showError, can, has, loadChats } from './core.js';
 import overview from './tabs/overview.js';
 import workbench from './tabs/workbench.js';
 import sessions from './tabs/sessions.js';
@@ -25,6 +25,8 @@ import terminal from './tabs/terminal.js';
 import connectors from './tabs/connectors.js';
 import settings from './tabs/settings.js';
 import logs from './tabs/logs.js';
+import system from './tabs/system.js';
+import whiteboards from './tabs/whiteboards.js';
 import hub from './tabs/hub.js'; // ---- hub: nodes, rate limits, certificates, leases
 // ---- extensions: plugins, decision board, model proxy
 import plugins from './tabs/plugins.js';
@@ -36,11 +38,11 @@ import { t as tr, applyI18n, choice, initialLocale, locale, LOCALES, LOCALE_NAME
 /** Navigation order and groups (botmux nav-items: overview / collab / staff / analytics / admin). */
 export const TABS = [
   overview, workbench,
-  sessions, closed, groups, groupCreate, schedules, runs, workflows, historyTab,
+  sessions, closed, groups, groupCreate, schedules, runs, workflows, whiteboards, historyTab,
   decisions, // ---- extensions
   botconfig, agents, roles, skills, plugins, customization, hooks,
   monitoring, monitorRoom, insights, usage, modelProxy, feedback,
-  terminal, connectors, hub, settings, logs,
+  terminal, connectors, hub, settings, system, logs,
 ];
 const GROUPS = ['overview', 'collab', 'staff', 'analytics', 'admin'];
 const RANK = { viewer: 0, admin: 1, owner: 2 };
@@ -51,7 +53,8 @@ let current = null;
 const mounted = new Map();
 
 function allowed(t) {
-  return RANK[state.role] >= RANK[t.role || 'admin'];
+  // `needs`: an API that only exists when its feature is set up in config.json.
+  return RANK[state.role] >= RANK[t.role || 'admin'] && (!t.needs || has(t.needs));
 }
 
 function buildNav() {
@@ -104,7 +107,7 @@ function route() {
   current = t;
   document.body.dataset.tab = t.id;
   clearInterval(timer);
-  const run = () => Promise.resolve(t.load?.(s, { arg, params })).catch((e) => e.message !== 'unauthorized' && showError(e.message));
+  const run = () => Promise.resolve(t.load?.(s, { arg, params })).catch((e) => e.message !== 'unauthorized' && !state.restarting && showError(e.message));
   run();
   if (t.interval) timer = setInterval(() => (document.hidden || t.paused?.() ? undefined : run()), t.interval);
 }
@@ -201,6 +204,8 @@ async function main() {
     }
   });
   window.addEventListener('hashchange', route);
+  // Chat names are asked from Telegram once; a slow answer does not hold the page up.
+  if (can.admin()) await Promise.race([loadChats(), new Promise((r) => setTimeout(r, 1200))]);
   route();
   if (loginError) toast(tr('app.keepLogin', { error: loginError }));
   else if (!can.admin()) toast(tr('app.viewerNotice'));

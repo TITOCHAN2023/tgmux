@@ -13,10 +13,59 @@ export const state = {
   onUnauthorized: () => {},
 };
 
+/** Chats this daemon knows ([{ bot, chatId, title, … }]): names instead of ids, and the choices of chatPicker(). */
+let chats = [];
+export async function loadChats() {
+  chats = (await api('/api/chats').catch(() => ({ chats: [] }))).chats.filter((c) => c.title);
+}
+
+/** Name of a chat, or its id. Two chats with the same name are told apart by the end of the id. */
+export function chatName(bot, chatId) {
+  const c = chats.find((x) => x.chatId === chatId && (!bot || x.bot === bot)) || chats.find((x) => x.chatId === chatId);
+  if (!c) return String(chatId);
+  if (chatId > 0) return t('core.privateChat', { name: c.title });
+  return chats.some((x) => x.title === c.title && x.chatId !== chatId) ? `${c.title} (…${String(chatId).slice(-4)})` : c.title;
+}
+
+/**
+ * Choose a chat by name. read() → { bot, chatId } or null; set(value) selects. `empty`: label of a "none" choice.
+ * The last choice takes an id, for chats tgmux has not seen yet.
+ */
+export function chatPicker({ value, empty, change } = {}) {
+  const sel = el('select', { onchange: () => (sync(), change?.(root.read())) });
+  const bots = [...new Set(chats.map((c) => c.bot))];
+  const bot = el('select', { onchange: () => change?.(root.read()) }, ...bots.map((b) => el('option', { value: b, text: b })));
+  const id = el('input', { inputmode: 'numeric', placeholder: '-1001234567890', onchange: () => change?.(root.read()) });
+  const manual = el('span', { class: 'picker-id', hidden: true }, bots.length > 1 ? bot : null, id);
+  const root = el('span', { class: 'picker' }, sel, manual);
+  const sync = () => (manual.hidden = sel.value !== 'id');
+  root.read = () => {
+    if (sel.value === 'id') return /^-?\d+$/.test(id.value.trim()) ? { bot: bot.value || bots[0], chatId: Number(id.value) } : null;
+    const [b, c] = sel.value.split('|');
+    return c ? { bot: b, chatId: Number(c) } : null;
+  };
+  root.set = (v) => {
+    const known = v?.chatId && chats.find((c) => c.chatId === v.chatId && (!v.bot || c.bot === v.bot));
+    sel.value = known ? `${known.bot}|${known.chatId}` : v?.chatId ? 'id' : empty ? '' : sel.options[0].value;
+    if (v?.chatId && !known) (id.value = String(v.chatId)), v.bot && (bot.value = v.bot);
+    sync();
+  };
+  root.disable = (off) => [sel, bot, id].forEach((x) => (x.disabled = off));
+  sel.append(...[
+    empty ? el('option', { value: '', text: empty }) : null,
+    ...bots.map((b) => el('optgroup', { label: b }, ...chats.filter((c) => c.bot === b).map((c) => el('option', { value: `${b}|${c.chatId}`, text: chatName(b, c.chatId) })))),
+    el('option', { value: 'id', text: t('core.picker.other') }),
+  ].filter(Boolean));
+  root.set(value);
+  return root;
+}
+
 export const $ = (id) => document.getElementById(id);
 
+let posts = 0;
 export async function api(path, opts = {}) {
   const method = opts.method || 'GET';
+  if (method === 'POST') posts++;
   const headers = {};
   if (method === 'POST') headers['X-Tgmux-Csrf'] = state.csrf;
   if (state.session) headers['X-Tgmux-Session'] = state.session;
@@ -108,7 +157,7 @@ export function fmtTok(n) {
 
 export function where(t) {
   if (!t) return '';
-  return (t.bot ? `${t.bot} · ` : '') + (t.threadId ? `${t.chatId} / ${t.threadId}` : String(t.chatId));
+  return (t.bot ? `${t.bot} · ` : '') + chatName(t.bot, t.chatId) + (t.threadId ? ` / ${t.threadId}` : '');
 }
 
 /** Session status labels (looked up at call time, in the current locale). */
@@ -160,10 +209,10 @@ export function table(headers) {
 }
 
 /** Placeholder for an optional API that is not there (another package has not landed, or disabled). */
-export function unavailable(what, apiPath) {
+export function unavailable(what) {
   return el('div', { class: 'empty' },
     el('p', { text: t('core.unavailable.title', { what }) }),
-    el('p', { class: 'muted small' }, t('core.unavailable.before'), el('code', { text: apiPath }), t('core.unavailable.after')),
+    el('p', { class: 'muted small' }, t('core.unavailable.off'), ' ', el('a', { href: '#system', text: t('nav.system') })),
   );
 }
 
@@ -171,10 +220,12 @@ export function button(text, onclick, cls = 'link', attrs = {}) {
   return el('button', { class: cls, text, onclick, ...attrs });
 }
 
-/** Run an action with error reporting; returns its result or undefined. */
+/** Run an action with error reporting; returns its result or undefined. A change without its own message says 已完成; okMsg null = say nothing. */
 export async function act(fn, okMsg) {
+  const before = posts;
   try {
     const r = await fn();
+    if (okMsg === undefined && posts > before) toast(t('common.done'));
     if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg);
     return r;
   } catch (e) {

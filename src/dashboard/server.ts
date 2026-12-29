@@ -426,7 +426,6 @@ export class Dashboard {
         const q = url.searchParams.get('q')?.slice(0, 500) || undefined;
         const chat = url.searchParams.get('chat');
         const chatId = chat ? Number(chat) : undefined;
-        if (!q && chatId === undefined) return this.json(res, 400, { error: 'q or chat is required' });
         if (chatId !== undefined && !Number.isSafeInteger(chatId)) return this.json(res, 400, { error: 'bad chat' });
         const bot = url.searchParams.get('bot') || undefined;
         if (bot !== undefined && !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(bot)) return this.json(res, 400, { error: 'bad bot' });

@@ -56,7 +56,12 @@ Removing someone from `admins` or `allowedUsers` takes effect on their next requ
 
 ## Pages
 
-Overview, workbench, sessions, closed sessions, terminal, monitor room, history, usage and insights, schedules, workflows, groups and group creation, roles, agents, bot settings, connectors (webhooks / trigger API), hooks, skills and customization (prompt and skill overrides), plugins, model proxy, decisions, hub, feedback, monitoring and logs, settings. Each feature page explains itself; the topic pages of this guide cover what they do.
+Overview, workbench, sessions, closed sessions, terminal, monitor room, history, usage and insights, schedules, workflows, groups and group creation, roles, agents, bot settings, connectors (webhooks / trigger API), hooks, skills and customization (prompt and skill overrides), plugins, model proxy, decisions, whiteboards, hub, feedback, monitoring and logs, settings, system. Each feature page explains itself; the topic pages of this guide cover what they do.
+
+- **System**: the version, checking for updates, updating when idle, the daily automatic update, restarting tgmux, and the switches of the decision board, whiteboards and feedback buttons. The same switches are on each feature's own page.
+- **Sessions**: rename a session, or start one in a chat that has none open.
+- Chats are chosen by name. Only chats tgmux has seen are listed; the last choice takes an ID.
+- Model proxy and hub appear in the menu once they are set up in `config.json`.
 
 ## Web terminal
 

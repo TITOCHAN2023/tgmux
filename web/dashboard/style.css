@@ -200,6 +200,14 @@ tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
 .seg button.on { color: var(--fg); background: var(--elevated); }
 .head .seg { margin: 0; }
 .tag { display: inline-block; border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; font-size: 11.5px; color: var(--muted); margin-left: 6px; }
+.switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.feature { padding: 18px 22px; }
+.feature p { margin: 6px 0 0; }
+.feature-more { margin-top: 14px; }
+.picker { display: flex; flex-wrap: wrap; gap: 8px; }
+.picker select, .picker input { min-width: 0; max-width: 100%; }
+.picker-id { display: inline-flex; gap: 8px; }
+.picker-id[hidden] { display: none; }
 .empty { border: 1px dashed var(--line); border-radius: var(--radius); padding: 22px 24px; }
 .empty p { margin: 4px 0; }
 .box { background: var(--surface); border: 1px solid var(--hair); border-radius: 20px; padding: 24px 26px; margin: 0 0 18px; }

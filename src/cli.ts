@@ -8,6 +8,7 @@ import { ensureHome, initLocaleFromConfig, loadConfig, paths, secrets, writeDefa
 import { ConsoleTransport, readConsoleLines } from './console.js';
 import { startDashboard } from './dashboard/server.js';
 import { dashboardCommand } from './dashboard/cli.js';
+import { registerSystemRoutes } from './dashboard/system-api.js';
 import { makeDashboardWiring } from './dashboard/wiring.js'; // dashboard2
 import { makeChatWiring } from './chatcmd/wiring.js'; // chat features (package B)
 import { dispatchCmd, projectCmd, reportCmd, whiteboardCmd } from './chatcmd/cli.js';
@@ -501,6 +502,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     scheduleTargets: () => scheduler.all().map((x) => x.target),
     consoleMode,
   });
+  registerSystemRoutes({ busy: () => manager.listSessions().filter((x) => x.status === 'busy').length });
   // ---- end dashboard2
 
   // ---- chat features (package B, src/chatcmd/): grants, mention mode, oncall, roles, pickers, feedback, project, whiteboard
@@ -758,7 +760,12 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       schedules: dashboardSchedules(scheduler, { bots: specs.map((sp) => sp.name), agents: Object.keys(cfg.agents), primaryBot: specs[0].name }),
       // data: history-search API route (workflow routes: src/workflow/api.ts via the registry)
       integrations: { pre: integ.preHandler }, // ---- integrations (src/api/): bearer API + webhooks, own auth
-      ...(history ? { historySearch: (q: { query?: string; chatId?: number; bot?: string; limit?: number }) => history.local.query({ ...q, bot: q.bot ? historyBot(q.bot) : undefined }) } : {}),
+      ...(history ? { historySearch: async (q: { query?: string; chatId?: number; bot?: string; limit?: number }) => {
+        // History files are keyed by the bot's id; people know its name.
+        const names = new Map(specs.map((sp) => [historyBot(sp.name), sp.name]));
+        const events = await history.local.query({ ...q, bot: q.bot ? historyBot(q.bot) : undefined });
+        return events.map((e) => ({ ...e, bot: names.get(e.bot) ?? e.bot }));
+      } } : {}),
       ...dash2.backend, // dashboard2
     }),
   );

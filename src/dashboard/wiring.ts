@@ -200,6 +200,10 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     return [...out.values()].sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0));
   };
 
+  /** Same path as a Telegram message; the chat sees who sent it from the dashboard. */
+  const sendAs = (target: Target, text: string, by: string) =>
+    d.manager.onMessage({ target, text, auto: { notice: t('dashboard.wiring.sentNotice', { by: escapeHtml(by), text: escapeHtml(text.length > 600 ? text.slice(0, 600) + '…' : text) }, localeForTarget(target)) } });
+
   const backend: DashboardWiring['backend'] = {
     botTokens: () => [...d.tokens].map(([name, token]) => ({ name, token })),
     restartById: async (id) => {
@@ -210,10 +214,15 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     sendToSession: async (id, text, by) => {
       const s = sessionById(id);
       if (!s) throw new Error(t('dashboard.wiring.noSession'));
-      // Same path as a Telegram message; the chat sees who sent it from the dashboard.
-      const r = await d.manager.onMessage({ target: s.target, text, auto: { notice: t('dashboard.wiring.sentNotice', { by: escapeHtml(by), text: escapeHtml(text.length > 600 ? text.slice(0, 600) + '…' : text) }, localeForTarget(s.target)) } });
+      const r = await sendAs(s.target, text, by);
       return { sessionId: r?.sessionId ?? id };
     },
+    renameById: async (id, title) => {
+      const s = sessionById(id);
+      if (!s) throw new Error(t('dashboard.wiring.noSession'));
+      return (await d.manager.command(s.target, 'rename', title)) ?? '';
+    },
+    startSession: async (target, text, by) => ({ sessionId: (await sendAs(target, text, by))?.sessionId }),
     // attentionOf comes from the Manager itself (the backend object is merged into it).
     sessionMeta: meta,
     bots,

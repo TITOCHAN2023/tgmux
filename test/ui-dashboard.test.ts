@@ -251,3 +251,18 @@ test('dashboard fonts: served with a cache, allowed by the CSP, and the handwrit
   const have = new Set(fs.readFileSync(new URL('../web/dashboard/fonts/hand-cjk.txt', import.meta.url), 'utf8'));
   assert.deepEqual([...handCharacters()].filter((c) => !have.has(c)), [], 'the headline changed: run scripts/fonts.mts');
 });
+
+test('dashboard features: every hook event, role template and update state has its text', async () => {
+  const { EVENT_NAMES } = await import('../src/events.ts');
+  const src = (f: string) => fs.readFileSync(path.join(webDir, f), 'utf8');
+  const roles = /TEMPLATES = \[([^\]]+)\]/.exec(src('tabs/roles.js'))![1].match(/\w+/g)!;
+  const keys = [
+    ...EVENT_NAMES.map((e) => `hooks.ev.${e}`),
+    ...roles.flatMap((r) => [`roles.tpl.${r}`, `roles.tpl.${r}.text`]),
+    ...['building', 'waiting', 'applying', 'done', 'rolled-back', 'failed', 'cancelled'].map((s) => `system.update.${s}`),
+  ];
+  for (const l of ['zh-TW', 'en']) assert.deepEqual(keys.filter((k) => !readCat(l)[k]), [], l);
+  // features.js is a page module like the others.
+  const missing = [...src('features.js').matchAll(/\bt\('([^']+)'/g)].map((m) => m[1]).filter((k) => !readCat('en')[k]);
+  assert.deepEqual(missing, []);
+});

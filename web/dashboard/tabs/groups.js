@@ -27,7 +27,7 @@ function parse(p, raw) {
 
 async function grantsPane(c) {
   const box = el('div');
-  if (!has('/api/grants')) return unavailable(t('groups.tab.grants'), '/api/grants');
+  if (!has('/api/grants')) return unavailable(t('groups.tab.grants'));
   const r = await api(`/api/grants?bot=${c.bot}&chatId=${c.chatId}`).catch((e) => ({ error: e.message }));
   if (r.error) return el('p', { class: 'error', text: r.error });
   const ids = el('input', { placeholder: t('groups.grants.idsPlaceholder') });

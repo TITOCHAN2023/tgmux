@@ -42,8 +42,7 @@
       <form id="sched-form" class="form" hidden novalidate>
         <h2 id="sched-form-title" data-i18n="schedules.html.new"></h2>
         <div class="grid">
-          <label>Bot<select id="f-bot"></select></label>
-          <label><span data-i18n="schedules.html.chat"></span><input id="f-chat" inputmode="numeric" placeholder="-1001234567890"></label>
+          <label><span data-i18n="schedules.html.where"></span><span id="f-where"></span><select id="f-bot" hidden></select><input id="f-chat" type="hidden"></label>
           <label><span data-i18n="schedules.html.thread"></span><input id="f-thread" inputmode="numeric" data-i18n-placeholder="common.optional"></label>
           <label><span data-i18n="common.name"></span><input id="f-name" maxlength="100" data-i18n-placeholder="common.optional"></label>
         </div>
@@ -77,6 +76,7 @@
         <p id="f-error" class="error" hidden></p>
         <div class="buttons"><button type="submit" class="primary" id="f-save" data-i18n="common.save"></button><button type="button" id="f-cancel" data-i18n="common.cancel"></button></div>
       </form>
+      <label class="switch" hidden><input type="checkbox" id="sched-done"> <span id="sched-done-n"></span></label>
       <div class="scroll">
         <table>
           <thead><tr><th>ID</th><th data-i18n="common.time"></th><th data-i18n="schedules.html.th.prompt"></th><th data-i18n="schedules.html.th.where"></th><th data-i18n="common.status"></th><th data-i18n="schedules.html.th.next"></th><th data-i18n="schedules.html.th.ledger"></th><th data-i18n="common.actions"></th></tr></thead>

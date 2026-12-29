@@ -86,7 +86,8 @@ export function makeExtensionsWiring(d: {
 
     /** Plugin slash commands (kept in step on reload) and /decisions. */
     attachCommands(commands: Record<string, CommandFn>): void {
-      if (decide.steward) commands.decisions = (t, arg, uid) => decide.command(t, arg, uid);
+      // Looked up per call: the steward can be switched on from the dashboard.
+      commands.decisions = async (t, arg, uid) => (decide.steward ? decide.command(t, arg, uid) : tr('integrations.ext.stewardDisabled'));
       plugins.attachCommands(commands);
     },
 

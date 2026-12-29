@@ -23,8 +23,13 @@ export function addToRoom(ids) {
   return n;
 }
 
+/** Before anything is chosen: the sessions at work, else the latest ones. */
+function suggested(sessions) {
+  return sessions.filter((s) => s.tmux && s.status !== 'stopped').sort((a, b) => Number(b.status === 'busy') - Number(a.status === 'busy') || b.updatedAt - a.updatedAt).slice(0, 4).map((s) => s.id);
+}
+
 function remove(id) {
-  localStorage.setItem(KEY, JSON.stringify(roomIds().filter((x) => x !== id)));
+  localStorage.setItem(KEY, JSON.stringify((localStorage.getItem(KEY) ? roomIds() : shown.split(',')).filter((x) => x !== id)));
   shown = '';
 }
 
@@ -35,16 +40,18 @@ export default {
   role: 'admin',
   interval: 10000,
   mount(root) {
-    ui = { h: head(t('nav.monitor-room'), el('button', { class: 'link', text: t('monitorRoom.clear'), onclick: () => (localStorage.setItem(KEY, '[]'), (shown = ''), this.load()) })), grid: el('div', { class: 'room' }) };
+    ui = { add: el('select', { onchange: () => (addToRoom([ui.add.value]), this.load()) }), grid: el('div', { class: 'room' }) };
+    ui.h = head(t('nav.monitor-room'), ui.add, el('button', { class: 'link', text: t('monitorRoom.clear'), onclick: () => (localStorage.setItem(KEY, '[]'), (shown = ''), this.load()) }));
     root.append(ui.h, ui.grid);
   },
   async load() {
     const { sessions } = await api('/api/sessions/board');
     const live = new Set(sessions.filter((s) => s.tmux).map((s) => s.id));
-    const ids = roomIds().filter((id) => live.has(id));
+    const ids = localStorage.getItem(KEY) ? roomIds().filter((id) => live.has(id)) : suggested(sessions);
+    if (document.activeElement !== ui.add) ui.add.replaceChildren(el('option', { value: '', text: t('monitorRoom.add') }), ...sessions.filter((s) => s.tmux && !ids.includes(s.id)).map((s) => el('option', { value: s.id, text: s.title || s.id.slice(0, 8) })));
     ui.h.meta.textContent = ids.length ? t('monitorRoom.count', { n: ids.length }) : '';
     const key = ids.join(',');
-    if (key === shown) return;
+    if (key === shown && ui.grid.firstChild) return;
     shown = key;
     if (!ids.length) {
       ui.grid.replaceChildren(el('p', { class: 'muted', text: t('monitorRoom.empty') }));
@@ -53,7 +60,7 @@ export default {
     const cells = [];
     for (const id of ids) {
       const s = sessions.find((x) => x.id === id);
-      const r = await act(() => api(`/api/sessions/${id}/term-grant`, { method: 'POST', body: { scope: 'read' } }));
+      const r = await act(() => api(`/api/sessions/${id}/term-grant`, { method: 'POST', body: { scope: 'read' } }), null);
       const [p, frag] = (r?.path || '').split('#');
       cells.push(
         el('div', { class: 'room-cell' },

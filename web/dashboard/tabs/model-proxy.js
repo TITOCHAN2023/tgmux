@@ -5,7 +5,7 @@ import { t } from '../i18n.js';
 let ui;
 
 async function load() {
-  if (!has('/api/model-proxy')) return ui.body.replaceChildren(unavailable(t('nav.model-proxy'), '/api/model-proxy'));
+  if (!has('/api/model-proxy')) return ui.body.replaceChildren(unavailable(t('nav.model-proxy')));
   const r = await api('/api/model-proxy');
   const ups = table([t('modelProxy.col.upstream'), t('modelProxy.col.protocol'), t('modelProxy.col.url'), 'API key']);
   ups.tbody.append(...r.upstreams.map((u) => el('tr', {}, el('td', { class: 'mono', text: u.name }), el('td', { text: u.protocol }), el('td', { class: 'mono path', text: u.baseUrl }), el('td', { text: u.key ? t('modelProxy.key.set') : t('modelProxy.key.cliLogin') }))));
@@ -27,6 +27,7 @@ export default {
   get title() { return t('nav.model-proxy'); },
   group: 'analytics',
   role: 'admin',
+  needs: '/api/model-proxy',
   mount(root) {
     ui = { h: head(t('nav.model-proxy')), body: el('div') };
     root.append(ui.h, ui.body);

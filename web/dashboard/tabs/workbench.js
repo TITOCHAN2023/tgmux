@@ -3,6 +3,7 @@
 // session through the same path as a Telegram message, and the recent conversation.
 // Narrow screens (and the Telegram Mini App) get a list → detail flow ("dock").
 import { api, el, head, act, toast, fmtAgo, fmtTime, where, statusDot, can, showError } from '../core.js';
+import { renameSession } from './sessions.js';
 import { t } from '../i18n.js';
 
 let ui;
@@ -46,7 +47,7 @@ async function openTerm(scope) {
     termFor = '';
     return;
   }
-  const r = await act(() => api(`/api/sessions/${s.id}/term-grant`, { method: 'POST', body: { scope } }));
+  const r = await act(() => api(`/api/sessions/${s.id}/term-grant`, { method: 'POST', body: { scope } }), null);
   if (!r) return;
   const [p, frag] = r.path.split('#');
   ui.term.replaceChildren(el('iframe', { src: `${p}?embed=1#${frag}`, title: t('workbench.terminal'), class: 'term-frame' }));
@@ -99,6 +100,7 @@ function detail() {
     el('span', { class: 'mono small', text: s.id.slice(0, 8) }),
     el('span', { class: 'muted small', text: `${s.agent} · ${where(s.target)} · ${s.cwd}` }),
     statusDot(s.status, s.attention ? t('workbench.attention') : undefined),
+    can.admin() ? el('button', { class: 'link', text: t('common.rename'), onclick: async () => (await renameSession(s)) && ui.reload() }) : null,
     s.link ? el('a', { href: s.link, target: '_blank', rel: 'noopener', text: t('common.openChat') }) : null,
     s.status === 'busy' && can.admin() ? el('button', { class: 'link', text: t('workbench.interrupt'), onclick: () => act(() => api(`/api/sessions/${s.id}/interrupt`, { method: 'POST' }), t('workbench.interrupted')) }) : null,
   ].filter(Boolean));
@@ -182,6 +184,13 @@ export default {
     sessions = r.sessions;
     if (arg !== current) lastMsgs = '';
     current = arg || '';
+    ui.reload = () => this.load(_s, { arg });
+    // Wide screens open the session that matters most right away; narrow ones start with the list.
+    if (!current && innerWidth > 820 && sessions.length) {
+      const rank = (s) => (s.attention ? 0 : s.status === 'busy' ? 1 : s.tmux ? 2 : 3);
+      const best = [...sessions].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt)[0];
+      return location.replace(`#workbench:${best.id}`);
+    }
     list();
     detail();
     loadMessages();

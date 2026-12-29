@@ -5,13 +5,13 @@ import { t } from '../i18n.js';
 let ui;
 
 async function load() {
-  if (!has('/api/hooks')) return ui.body.replaceChildren(unavailable('Hooks', '/api/hooks'));
+  if (!has('/api/hooks')) return ui.body.replaceChildren(unavailable('Hooks'));
   const r = await api('/api/hooks');
   const tbl = table([t('hooks.col.event'), t('common.type'), t('hooks.col.target'), t('common.status'), t('hooks.col.lastRun'), '']);
   tbl.tbody.append(
     ...r.hooks.map((h) =>
       el('tr', {},
-        el('td', { class: 'mono', text: h.event }),
+        el('td', {}, el('div', { text: t(`hooks.ev.${h.event}`) }), el('div', { class: 'muted small mono', text: h.event })),
         el('td', { text: h.kind === 'http' ? 'HTTP' : t('hooks.kind.command') }),
         el('td', { class: 'mono path', text: h.target }),
         el('td', { text: h.enabled ? t('hooks.state.enabled') : t('hooks.state.disabled') }),
@@ -24,12 +24,12 @@ async function load() {
       ),
     ),
   );
-  const event = el('select', {}, ...r.events.map((e) => el('option', { value: e, text: e })));
+  const event = el('select', {}, ...r.events.map((e) => el('option', { value: e, text: `${t(`hooks.ev.${e}`)} (${e})`, selected: e === 'session.requires_attention' })));
   const kind = el('select', {}, el('option', { value: 'command', text: t('hooks.kind.commandHost') }), el('option', { value: 'http', text: 'HTTP POST' }));
   const target = el('input', { placeholder: t('hooks.target.placeholder'), size: 48 });
   ui.body.replaceChildren(...[
     can.admin() ? el('div', { class: 'box' }, el('h2', { text: t('hooks.addTitle') }), el('div', { class: 'grid2' }, field(t('hooks.col.event'), event), field(t('common.type'), kind), field(t('hooks.col.target'), target)), el('div', { class: 'buttons' }, el('button', { class: 'primary', text: t('hooks.add'), onclick: async () => (await act(() => api('/api/hooks', { method: 'POST', body: { event: event.value, kind: kind.value, target: target.value.trim(), enabled: true } }), t('hooks.added'))) && load() }))) : null,
-    r.hooks.length ? tbl.wrap : el('p', { class: 'muted', text: t('hooks.empty') }),
+    r.hooks.length ? tbl.wrap : el('p', { class: 'muted', text: t('hooks.emptyHelp') }),
   ].filter(Boolean));
   ui.h.meta.textContent = t('hooks.count', { n: r.hooks.length });
 }

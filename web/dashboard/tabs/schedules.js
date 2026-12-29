@@ -1,5 +1,5 @@
 // 定時任務 + 執行紀錄 (static markup in index.html; logic moved here from the old app.js).
-import { $, api, el, fmtTime, fmtDur, showError, can } from '../core.js';
+import { $, api, el, fmtTime, fmtDur, showError, can, toast, where, chatPicker } from '../core.js';
 import { t } from '../i18n.js';
 
 const SCHED_STATE = () => ({
@@ -14,7 +14,7 @@ async function scheduleAction(id, what, confirmText) {
   if (confirmText && !confirm(confirmText)) return;
   try {
     await api(`/api/schedules/${id}/${what}`, { method: 'POST' });
-    showError('');
+    toast(t('common.done'));
   } catch (e) {
     showError(t('schedules.actionFailed', { error: e.message }));
   }
@@ -28,8 +28,10 @@ async function loadSchedules() {
   const tb = $('schedules');
   tb.replaceChildren();
   schedules.sort((a, b) => (a.nextRun || Infinity) - (b.nextRun || Infinity));
-  for (const s of schedules) {
-    const where = `${s.target.bot ? s.target.bot + ' · ' : ''}${s.target.chatId}${s.target.threadId ? ' / ' + s.target.threadId : ''}`;
+  const done = schedules.filter((s) => s.state !== 'active');
+  $('sched-done').parentElement.hidden = !done.length;
+  $('sched-done-n').textContent = t('schedules.showDone', { n: done.length });
+  for (const s of $('sched-done').checked ? schedules : schedules.filter((x) => x.state === 'active')) {
     const state = s.state !== 'active' ? SCHED_STATE()[s.state] || s.state : s.enabled ? t('schedules.state.enabled') : t('schedules.state.paused');
     const tags = [s.silent ? t('schedules.tag.silent') : '', s.untilDone ? t('schedules.tag.untilDone') : '', s.workdays ? t('schedules.tag.workdays') : '', s.newTopic ? t('schedules.tag.newTopic') : '', s.precondition ? t('schedules.tag.precondition') : '', s.onMessage ? t('schedules.tag.onMessage') : '', s.agent || '', s.model || ''].filter(Boolean).join(t('schedules.listSep'));
     const ops = el('td', { class: 'actions' });
@@ -53,15 +55,15 @@ async function loadSchedules() {
       el('td', { class: 'mono', text: s.id }),
       el('td', { class: 'mono', text: s.spec || s.rule, title: s.rule }),
       el('td', { class: 'path', text: s.name ? t('schedules.namedPrompt', { name: s.name, prompt: s.prompt }) : s.prompt, title: s.prompt }),
-      el('td', { class: 'mono', text: where }),
+      el('td', { class: 'mono', text: where(s.target) }),
       el('td', { text: tags ? t('schedules.stateWithTags', { state, tags }) : state, title: s.lastError || '' }),
       el('td', { text: s.nextRun ? fmtTime(s.nextRun) : '—' }),
       el('td', { class: 'muted', text: ledger, title: s.lastError || '' }),
       ops,
     ));
   }
-  $('schedules-empty').hidden = schedules.length > 0;
-  $('schedules-meta').textContent = t('schedules.meta', { n: schedules.length, tz });
+  $('schedules-empty').hidden = schedules.length > done.length;
+  $('schedules-meta').textContent = t('schedules.meta', { n: schedules.length - done.length, tz });
 }
 
 // ---------------------------------------------------------------- schedule form (create / edit)
@@ -77,6 +79,12 @@ function setOptions(sel, items, value) {
   sel.value = value;
 }
 
+let picker;
+function pick(v) {
+  $('f-chat').value = v ? String(v.chatId) : '';
+  if (v) $('f-bot').value = v.bot;
+}
+
 function openForm(s) {
   editing = s ? s.id : null;
   const f = $('sched-form');
@@ -87,7 +95,10 @@ function openForm(s) {
   setOptions($('f-agent'), [['', t('schedules.form.agentFollowChat')], ...schedMeta.agents.map((a) => [a, a])], s?.agent || '');
   const set = (id, v) => ($(id).value = v == null ? '' : String(v));
   for (const id of ['f-bot', 'f-chat', 'f-thread']) $(id).disabled = !!s;
-  set('f-chat', s?.target.chatId);
+  picker = chatPicker({ value: s?.target, change: pick });
+  picker.disable(!!s);
+  $('f-where').replaceChildren(picker);
+  pick(picker.read());
   set('f-thread', s?.target.threadId);
   set('f-name', s?.name);
   set('f-spec', s?.spec);
@@ -203,6 +214,7 @@ async function saveForm(ev) {
     if (editing) await api(`/api/schedules/${editing}/update`, { method: 'POST', body });
     else await api('/api/schedules', { method: 'POST', body });
     closeForm();
+    toast(t('common.saved'));
     loadSchedules();
   } catch (e) {
     formError(e.message);
@@ -266,7 +278,7 @@ async function loadRuns() {
       el('td', { text: trigger[r.trigger] || r.trigger }),
       el('td', {}, el('span', { class: `run ${r.status}`, text: status[r.status] || r.status })),
       el('td', { text: fmtDur(r.durationMs) }),
-      el('td', { class: 'mono', text: r.chatId != null ? `${r.chatId}${r.threadId ? ' / ' + r.threadId : ''}` : '' }),
+      el('td', { class: 'mono', text: r.chatId != null ? where(r) : '' }),
       el('td', { class: 'path', text: [r.reason, r.precondition ? (r.precondition.output ? t('schedules.run.preconditionOutput', { code: r.precondition.code ?? '—', output: r.precondition.output }) : t('schedules.run.precondition', { code: r.precondition.code ?? '—' })) : ''].filter(Boolean).join(t('schedules.clauseSep')) }),
       el('td', {}, r.link ? el('a', { href: r.link, target: '_blank', rel: 'noopener noreferrer', text: t('schedules.run.open') }) : document.createTextNode(r.messageId ? `#${r.messageId}` : '')),
     ));
@@ -282,6 +294,7 @@ function wire() {
   if (wired) return;
   wired = true;
   $('sched-new').addEventListener('click', () => openForm(null));
+  $('sched-done').addEventListener('change', loadSchedules);
   $('f-cancel').addEventListener('click', closeForm);
   $('sched-form').addEventListener('submit', saveForm);
   for (const id of ['f-spec', 'f-calendar', 'f-onmsg']) $(id).addEventListener('input', schedulePreview);
