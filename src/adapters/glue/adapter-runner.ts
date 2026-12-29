@@ -121,6 +121,8 @@ export class AdapterRunner implements Runner {
   private sessionReadySeen = false;
   private expectReadyHook = false;
   private spawnedAt = 0;
+  /** The model in use was reported (usage of a turn, or the status line). */
+  private modelSeen = false;
   private lastDataAt = 0;
   private needsPreamble = false;
   private compacted = false;
@@ -173,6 +175,7 @@ export class AdapterRunner implements Runner {
     this.startCot();
     this.startBridge(reattached);
     this.every(1000, () => this.watchScreen());
+    this.every(1000, () => this.watchModel());
   }
 
   /** botmux structured bridge (adapter `bridgeSpec`): CoT, native session id, transcript turn terminal, usage. */
@@ -592,18 +595,32 @@ export class AdapterRunner implements Runner {
       warn('cot side channel', e?.message);
     }
     const sl = this.statusline();
-    if (sl) usage = { ...(usage ?? {}), ...sl };
+    if (sl) usage = { ...sl, ...(usage ?? {}), ...(sl.contextUsed !== undefined ? { contextUsed: sl.contextUsed } : {}), ...(sl.contextWindow !== undefined ? { contextWindow: sl.contextWindow } : {}) };
+    if (usage?.model) this.modelSeen = true;
     if (usage) this.ev.usage?.(usage);
     log(`adapter: ${this.o.sessionName} turn end after ${Math.round((Date.now() - this.submittedAt) / 1000)}s${info.ok ? '' : ` (${info.error})`}${usage?.model ? ` model ${usage.model}` : ''}`);
     this.ev.turnEnd(info);
   }
 
-  /** Context-window numbers from the statusline snapshot (Claude). */
+  /**
+   * The model as soon as the CLI's status line names it, so that the first card of a session shows
+   * it too (transcripts of some CLIs, e.g. Antigravity, never do).
+   */
+  private watchModel(): void {
+    if (this.modelSeen || this.dead) return;
+    const model = this.statusline()?.model;
+    if (!model) return;
+    this.modelSeen = true;
+    this.ev.usage?.({ model });
+  }
+
+  /** Context-window numbers and model from the statusline snapshot (Claude, Antigravity). */
   private statusline(): UsageDelta | undefined {
     if (!this.o.sessionKey) return undefined;
     const snap = readStatuslineSnapshot(resolveBotmuxDataDir({ env: this.o.env }), this.o.sessionKey, { notBefore: this.spawnedAt || undefined });
     if (!snap) return undefined;
     const out: UsageDelta = {};
+    if (snap.model) out.model = snap.model;
     if (snap.contextUsedTokens !== undefined) out.contextUsed = snap.contextUsedTokens;
     if (snap.contextWindowTokens !== undefined) out.contextWindow = snap.contextWindowTokens;
     return Object.keys(out).length ? out : undefined;
