@@ -94,6 +94,8 @@ export interface SandboxSpec {
    * Most agents call their model API over the network and will fail. Default true.
    */
   net?: boolean;
+  /** Variables to pass on although their name looks like a secret (`OPENROUTER_API_KEY`). */
+  env?: string[];
 }
 
 /** A built-in agent whose description follows the active locale (read at display time); assigning it pins a value. */

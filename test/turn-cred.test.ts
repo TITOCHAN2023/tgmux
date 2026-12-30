@@ -90,8 +90,14 @@ test('authIpc: read ops take the secret any time; chat ops need a turn token or 
   assert.throws(() => authIpc(store, c, 'grace', req({ turn: t, secret: 's3cret' }), 'chat'), /expired/);
   // A stale token next to a valid secret does not block read ops (hooks after a daemon restart).
   assert.equal(authIpc(store, c, 'grace', req({ turn: 'stale', secret: 's3cret' }), 'read'), rec);
+  // Closed session: the long-lived secret opens nothing any more, under any policy.
+  rec.status = 'closed';
+  for (const level of ['read', 'chat'] as const) for (const p of ['grace', 'always', 'never'] as const) assert.throws(() => authIpc(store, c, p, req({ secret: 's3cret' }), level), /closed/);
+  assert.throws(() => authIpc(store, c, 'grace', req({ secret: 'nope' }), 'read'), /bad secret/, 'a wrong secret does not learn that it is closed');
+  rec.status = 'active';
+  assert.equal(authIpc(store, c, 'grace', req({ secret: 's3cret' }), 'read'), rec);
   const reasons = auditLines().filter((e) => e.event === 'ipc.auth_failed').map((e) => e.reason);
-  for (const r of ['outside_turn', 'turn_token_required', 'bad_secret', 'unknown_session', 'expired_token']) assert.ok(reasons.includes(r), r);
+  for (const r of ['outside_turn', 'turn_token_required', 'bad_secret', 'unknown_session', 'expired_token', 'session_closed']) assert.ok(reasons.includes(r), r);
 });
 
 test('sessionAuthFromEnv: env token, then the token file (default path for old sessions), else secret only', () => {
@@ -343,7 +349,7 @@ test('manager: /rename on a CLI without native names keeps only the tgmux title'
 });
 
 test('manager: a sandboxed session may only send files from its sandbox (cwd), even over raw IPC', async () => {
-  const proj = fs.mkdtempSync(path.join(home, 'proj-'));
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-')) /* not in the home of tgmux */;
   fs.writeFileSync(path.join(proj, 'ok.txt'), 'fine');
   const secret = path.join(home, 'outside-secret.txt');
   fs.writeFileSync(secret, 'host secret');
@@ -353,8 +359,8 @@ test('manager: a sandboxed session may only send files from its sandbox (cwd), e
   await tick();
   const rec = store.activeFor('main/43:0')!;
   const tok = runners[0].opts.env.TGMUX_TURN_TOKEN;
-  await assert.rejects(m.onIpc({ op: 'send', session: rec.id, secret: '', turn: tok, files: [secret] } as any), /沙箱/);
-  await assert.rejects(m.onIpc({ op: 'send', session: rec.id, secret: '', turn: tok, files: [path.join(proj, '..', path.basename(secret))] } as any), /沙箱/);
+  await assert.rejects(m.onIpc({ op: 'send', session: rec.id, secret: '', turn: tok, files: [secret] } as any), /沙箱|找不到/);
+  await assert.rejects(m.onIpc({ op: 'send', session: rec.id, secret: '', turn: tok, files: [path.join(proj, '..', path.basename(secret))] } as any), /沙箱|找不到/);
   fs.symlinkSync(secret, path.join(proj, 'link.txt'));
   await assert.rejects(m.onIpc({ op: 'send', session: rec.id, secret: '', turn: tok, files: [path.join(proj, 'link.txt')] } as any), /沙箱/, 'a link out of the sandbox');
   assert.ok(!tx.sent.some((s: any) => JSON.stringify(s).includes('outside-secret')));

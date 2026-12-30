@@ -111,6 +111,8 @@ export interface Runner {
   renameSelf?(): Promise<boolean>;
 }
 
+import type { SandboxOptions } from './sandbox.js';
+
 export interface RunnerOptions {
   /** Executable + leading args, e.g. ["claude"] or ["agy", "acp"]. */
   command: string[];
@@ -131,7 +133,7 @@ export interface RunnerOptions {
    */
   resumeTurnAt?: number;
   /** Run the CLI inside a bubblewrap file sandbox (see sandbox.ts). */
-  sandbox?: boolean | { rw?: string[]; ro?: string[]; net?: boolean };
+  sandbox?: boolean | SandboxOptions;
 }
 
 /** One-line description of a tool call, e.g. "Bash: ls -la". */

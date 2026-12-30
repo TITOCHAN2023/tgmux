@@ -11,7 +11,7 @@
  */
 import { audit } from '../audit.js';
 import type { Config } from '../config.js';
-import { ApiError, registerRoutes } from '../dashboard/routes.js';
+import { ApiError, registerRoutes, sees, type RouteContext } from '../dashboard/routes.js';
 import type { SessionExtender } from '../extension.js';
 import { warn } from '../log.js';
 import { t } from '../i18n/index.js';
@@ -378,17 +378,25 @@ export class DecisionService {
 
   registerApi(): void {
     const view = (x: Decision) => ({ ...x, activeSession: this.d.sessionActive(x.sessionId) });
+    /** As the owner of the session: whoever may answer may also withdraw it or send the answer again. */
+    const mine = (c: RouteContext): Decision => {
+      const dec = this.store.get(c.params.id);
+      if (!dec) throw new ApiError(404, t('chat.decide.api.notFound'));
+      if (c.who.role !== 'owner' && !(c.who.userId && this.canAnswer(c.who.userId, dec))) throw new ApiError(403, t('chat.decide.cb.ownerOnly'));
+      return dec;
+    };
+    /** Viewers: which question is open and what was chosen, not what people wrote about it. */
+    const shown = (c: RouteContext, x: Decision) =>
+      c.who.role !== 'viewer' ? view(x) : { ...view(x), context: undefined, reason: undefined, answer: x.answer && { ...x.answer, text: undefined }, delivery: x.delivery && { ...x.delivery, error: undefined } };
     current = this.store;
     registerRoutes('/api/decisions', [
-      { method: 'GET', path: '', role: 'viewer', handler: (c) => ({ decisions: this.list({ state: c.url.searchParams.get('state') ?? 'all' }).map(view), steward: this.steward ? { bot: this.stewardBot, chatId: this.steward.chatId ?? null } : null }) },
+      { method: 'GET', path: '', role: 'viewer', handler: (c) => ({ decisions: this.list({ state: c.url.searchParams.get('state') ?? 'all' }).filter((x) => sees(c, x.bot)).map((x) => shown(c, x)), steward: this.steward && sees(c, this.stewardBot) ? { bot: this.stewardBot, chatId: this.steward.chatId ?? null } : null }) },
       {
         method: 'POST',
         path: '/:id/answer',
         body: true,
         handler: async (c) => {
-          const dec = this.store.get(c.params.id);
-          if (!dec) throw new ApiError(404, t('chat.decide.api.notFound'));
-          if (c.who.role !== 'owner' && !(c.who.userId && this.canAnswer(c.who.userId, dec))) throw new ApiError(403, t('chat.decide.cb.ownerOnly'));
+          const dec = mine(c);
           try {
             return view(await this.answer(dec.id, { choice: c.body?.choice || undefined, text: c.body?.text || undefined, by: c.who.userId, byName: c.who.userId ? undefined : t('chat.decide.dashboardName'), via: 'dashboard' }));
           } catch (e: any) {
@@ -400,8 +408,9 @@ export class DecisionService {
         method: 'POST',
         path: '/:id/cancel',
         handler: async (c) => {
+          const dec = mine(c);
           try {
-            return view(await this.cancel(c.params.id));
+            return view(await this.cancel(dec.id));
           } catch (e: any) {
             throw new ApiError(400, e?.message || String(e));
           }
@@ -411,8 +420,9 @@ export class DecisionService {
         method: 'POST',
         path: '/:id/redeliver',
         handler: async (c) => {
+          const dec = mine(c);
           try {
-            return view(await this.redeliver(c.params.id));
+            return view(await this.redeliver(dec.id));
           } catch (e: any) {
             throw new ApiError(400, e?.message || String(e));
           }

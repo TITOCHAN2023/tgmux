@@ -23,7 +23,7 @@ const { ServiceSupervisor } = await import('../src/plugins/supervisor.ts');
 const { makePluginWiring } = await import('../src/plugins/wiring.ts');
 const { routes } = await import('../src/dashboard/routes.ts');
 const { tmuxEnvFlags } = await import('../src/env.ts');
-const { withSandboxRo } = await import('../src/extension.ts');
+const { sessionSandbox } = await import('../src/extension.ts');
 
 async function freePort(): Promise<number> {
   const s = net.createServer();
@@ -208,15 +208,15 @@ test('session extension: Claude flags + MCP file, prompt for other CLIs, sandbox
   const rec = store.activeFor('main/5:0')!;
   const o = m.runnerOptsPublic(rec);
   assert.ok(o.extraArgs.includes('--plugin-dir') && o.extraArgs.includes('--mcp-config'));
-  assert.deepEqual((o.sandbox as any).ro.includes(reg.manifest('sess')!.root), true);
+  assert.deepEqual((o.sandbox as any).own.ro.includes(reg.manifest('sess')!.root), true);
   assert.equal(o.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:9/x');
   assert.match(o.env.TGMUX_PANE_ENV!, /ANTHROPIC_BASE_URL/);
   const flags = tmuxEnvFlags(o.env);
   assert.ok(flags.includes('ANTHROPIC_BASE_URL=http://127.0.0.1:9/x'));
   assert.ok(!flags.some((f) => f.startsWith('TGMUX_PANE_ENV')));
   await m.shutdown();
-  assert.deepEqual(withSandboxRo(undefined, ['/x']), undefined);
-  assert.deepEqual(withSandboxRo({ rw: ['/a'] }, ['/x']), { rw: ['/a'], ro: ['/x'] });
+  assert.deepEqual(sessionSandbox(undefined, { ro: ['/x'] }), undefined);
+  assert.deepEqual(sessionSandbox({ rw: ['/a'] }, { ro: ['/x'] }), { rw: ['/a'], own: { ro: ['/x'] } });
   reg.remove('sess');
 });
 
@@ -371,5 +371,26 @@ test('plugin IPC: reload is a host op (host credential required, like status / s
   assert.equal(reloads, 0, 'nothing reloaded without the credential');
   assert.deepEqual(await w.ipc({ op: 'plugin', action: 'reload', host } as any), { ok: true });
   assert.ok(reloads > 0);
+  await w.stop();
+});
+
+test('plugin IPC: a skill needs an authenticated session, and the plugin enabled for its bot', async () => {
+  const w = makePluginWiring({ home, runDir: paths.run, bots: ['main', 'side'], isAdmin: () => false, canTalk: () => true });
+  const root = path.join(home, 'skill-ipc');
+  fs.mkdirSync(path.join(root, 'skills', 'hello'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'skills', 'hello', 'SKILL.md'), '---\nname: hello\ndescription: x\n---\nskill body\n');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'tgmux-plugin-skipc', version: '1.0.0', keywords: ['tgmux-plugin'], tgmux: { id: 'skipc' } }));
+  const id = w.registry.install(root, { running: () => false }).id;
+  w.registry.setEnabled(id, true, 'main', ['main', 'side']);
+  const bots: Record<string, string> = { s1: 'main', s2: 'side' };
+  const auth = (sid: string) => bots[sid] ?? (() => { throw new Error('unknown session or bad secret'); })();
+  const req = (session?: string) => ({ op: 'plugin', action: 'skill', ref: `${id}/hello`, ...(session ? { session } : {}) }) as any;
+  assert.match(((await w.ipc(req('s1'), auth)) as any).text, /skill body/);
+  await assert.rejects(w.ipc(req(), auth), /credential/, 'no session');
+  await assert.rejects(w.ipc(req('s1')), /credential/, 'nobody checked the session');
+  await assert.rejects(w.ipc(req('zz'), auth), /bad secret/);
+  await assert.rejects(w.ipc(req('s2'), auth), /hello/, 'not enabled for that bot');
+  w.registry.setEnabled(id, false, 'main', ['main', 'side']);
+  await assert.rejects(w.ipc(req('s1'), auth), /hello/, 'disabled');
   await w.stop();
 });

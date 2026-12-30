@@ -6,6 +6,7 @@
  */
 import path from 'node:path';
 import { registerGrantRoutes } from '../access/api.js';
+import { isHostCaller } from '../api/tokens.js';
 import { MENTION_MODES } from '../access/gate.js';
 import type { BotSpec } from '../bots.js';
 import { paths, type Config } from '../config.js';
@@ -43,6 +44,8 @@ export interface ChatWiringDeps {
 export interface ChatWiring {
   features: ChatFeatures;
   tgHooks(bot: string): ChatTgHooks;
+  mayTalk(bot: string, chatId: number, userId: number): boolean;
+  buttonOwner(data: string): { bot: string; chatId: number } | undefined;
   onBotReady(name: string, info: { id: number; username: string; canReadAll?: boolean; api?: unknown }): void;
   /** Wrap a bot's raw transport (hideLocalAddresses). */
   wrap(bot: string, tx: Transport): Transport;
@@ -87,6 +90,8 @@ export function makeChatWiring(d: ChatWiringDeps): ChatWiring {
   return {
     features: f,
     tgHooks: (bot) => f.tgHooks(bot),
+    mayTalk: (bot, chatId, userId) => f.mayTalk(bot, chatId, userId),
+    buttonOwner: (data) => f.buttonOwner(data),
     onBotReady: (name, info) => {
       if (info.api) f.registerBot(name, info.api as ChatBotApi, { id: info.id, username: info.username, canReadAll: info.canReadAll });
     },
@@ -95,6 +100,8 @@ export function makeChatWiring(d: ChatWiringDeps): ChatWiring {
       if (!CHAT_IPC_OPS.has(req?.op)) return undefined;
       return (async () => {
         if (req.op === 'whiteboard') {
+          // No session = every chat's boards: the host credential, never just the socket (`tgmux whiteboard` on the host opens the files itself).
+          if (req.session === undefined && !isHostCaller(paths.run, req.host)) throw new Error('tgmux whiteboard: needs a tgmux session (TGMUX_SESSION) or the host credential');
           const rec = req.session !== undefined ? d.manager.authIpc(req, ['read', 'status', 'list', 'current', 'path'].includes(req.action) && !req.create ? 'read' : 'chat') : undefined;
           return runWhiteboard(f.whiteboards, req, rec);
         }

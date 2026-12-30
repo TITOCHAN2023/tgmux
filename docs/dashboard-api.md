@@ -9,18 +9,25 @@ features implement (the UI pages for them already exist).
 
 | Role | How | Can |
 | --- | --- | --- |
-| `owner` | token link (`tgmux dashboard`) | everything, incl. host terminals and adding bots |
+| `owner` | token link (`tgmux dashboard`), or one-time code and device key | everything, incl. host terminals and adding bots |
 | `admin` | Telegram Mini App login, user in `admins` (global or the bot's) | management; not what runs commands on the host or hands out access |
-| `viewer` | Mini App login, allowed user, only when `dashboard.miniApp.viewers: true` | read-only pages |
+| `viewer` | Mini App login, allowed user, only when `dashboard.miniApp.viewers: true` | read-only pages, entries of the bots they may use |
 
-- Owner cookie `v1.<iat>.<nonce>.<hmac>` (30 d; without the nonce, from older versions, it still logs in but cannot unlock the host terminal). Mini App cookie `v2.<iat>.<role>.<uid>.<bot>.<hmac>` (24 h),
-  both HMAC'd with the dashboard token, so `tgmux dashboard rotate` logs everyone out.
+- Owner cookie `v1.<iat>.<nonce>.<hmac>` (30 d; without the nonce, from older versions, it still logs in but cannot unlock the host terminal). Login with code and device key: `v3.<iat>.<nonce>.<device>.<hmac>` (30 d), good while that device is enrolled. Mini App cookie `v2.<iat>.<role>.<uid>.<bot>.<init>.<hmac>` (24 h; `init` names the initData),
+  all HMAC'd with the dashboard token, so `tgmux dashboard rotate` logs everyone out.
 - Mini App users are re-checked against the **live** config on every request: removing someone from
   `admins` demotes them at once, removing them from `allowedUsers` logs them out.
-- An admin of single bots (not in the global `admins`) keeps the role `admin`, but every change must name bots they manage.
-  `src/dashboard/scope.ts` lists the routes; **a write route that is not listed there answers 403 to them**. `GET /api/me` has `bots`, the ones they manage.
-- Owner only, whatever the admin: schedule preconditions, webhooks and tokens (create, rotate, toggle), hooks, plugins, installing and updating skills, `options.env` / `options.workingDir` of a trigger, settings marked `owner`.
-- A terminal link made by or for a Telegram user stops working when that person is off the bot's lists.
+- An admin of single bots (not in the global `admins`) keeps the role `admin`, but every change must name bots they manage, and lists hold only the entries of those bots.
+  `src/dashboard/scope.ts` lists the routes; **a route that is not listed there answers 403 to them, read or write**. `GET /api/me` has `bots`, the ones they manage.
+  - Refused reads: `config`, `logs`, `hooks`, `connectors`, `skills`, `customization`, `plugins`, `model-proxy`, `hub`, `system`, `trigger/:id`, `turns/:id`, `workflows/library/:name`. `usage` too, if the ledger cannot tell bots apart.
+  - Cut down: `/api/agents` is `{ id, description }`; `/api/settings` has the `bots.*` fields and values of their bots, `values.global` is `{}`; `/api/overview` has no `budgets`; whiteboards and projects only of chats their bots know.
+  - `/api/monitor` stays as it is: load of the host and totals of all sessions, no entries.
+  - `sessions/start`, `dispatch` and schedules (`chatId` and every entry of `chats`) take only chats that bot has seen (`/api/chats`); a chat that only a schedule names does not count.
+- Viewers get no `cwd`, `attach` or `lastPrompt` of sessions, no prompt, precondition, result or error of schedules and their runs, no background, reason or answer text of decisions.
+- Owner only, whatever the admin: schedule preconditions, webhooks and tokens (create, rotate, toggle), hooks, plugins, installing and updating skills, `options.env` / `options.workingDir` of a trigger, settings marked `owner` (`steward.*` among them).
+- A terminal link made by or for a Telegram user stops working when that person is off the bot's lists. One made for a guest, who is on no list, is marked `guest` (audit: `dashboard.term_link_guest`) and works until it expires.
+- The login limiters count by client address; behind a proxy or tunnel on this host, by the last `X-Forwarded-For` entry. The right token is never refused by them.
+- Command lines (`/api/agents`, `/api/config`, `repro`) and hook targets come with secrets masked, for every role; the owner's edit form `GET /api/agents/:id` has the command as it is.
 - Telegram Web runs the Mini App in a cross-site iframe where `SameSite=Strict` cookies are not
   sent. There the login response also returns `session`, which the page sends as `X-Tgmux-Session`.
 - Every POST needs same-origin (`Origin`/`Referer`) and the `X-Tgmux-Csrf` header from `GET /api/me`.
@@ -50,6 +57,34 @@ Config:
 `/dash` in a private chat answers with a `web_app` button; with `menuButton` the bot's menu button
 in each admin's private chat opens the dashboard.
 
+Whoever holds a bot's token can make such a hash for any user. So a login through a bot other than the primary one,
+by somebody who manages more than that bot (global admin, or admin of another bot), also needs a valid `signature`:
+Ed25519 with Telegram's public key over `<bot_id>:WebAppData\n` + the same lines without `hash` and `signature`.
+Without it: 403, open the dashboard from the primary bot.
+
+The page gets the same `initData` again on every reload, so it may log in more than once, from the same address (IPv6: /64) and
+`User-Agent`, or with a session made from it. Anything else, and any use after a logout, is 401. Which clients used it is kept in
+memory: after a daemon restart the next client counts as the first.
+
+### Login with code and device key
+
+Off unless set up on the host (`tgmux dashboard otp`, `src/dashboard/device-login.ts`); no route can turn it on. POST with JSON, without a
+session; `Origin` must be exactly the origin of `dashboard.publicUrl` (or `http://localhost:<port>`). Binary values are base64url.
+
+| Path | Body | Result |
+| --- | --- | --- |
+| `/api/auth/device/start` | `{}` | `{ id, challenge, rpId, timeout }`; 404 when it is off |
+| `/api/auth/device/login` | `{ id, code, credential: { id, authenticatorData, clientDataJSON, signature } }` | `{ ok }` and the cookie; 401 without saying which factor was wrong; 429 while locked |
+| `/api/auth/device/enroll/start` | `{ code }`, the one-time code from the terminal | `{ id, challenge, rp, user, algs, exclude, timeout }` |
+| `/api/auth/device/enroll/finish` | `{ id, credential: { clientDataJSON, attestationObject } }` | `{ check }`; the device counts after a `y` in the terminal |
+
+A challenge is valid for 3 minutes and for one answer.
+
+### Logout
+
+`POST /api/logout` ends the session on the server (`~/.tgmux/dashboard-login/ended.json`, until it would have expired): copies of the cookie,
+open web terminals and terminal links made in it stop working. For a Mini App: every session from the same `initData`.
+
 ## Route registry
 
 ```ts
@@ -68,7 +103,8 @@ registerRoutes('/api/grants', [
 - `path`: `''` or `/...`; `:name` matches one segment `[A-Za-z0-9_.:@-]+` (`c.params.name`, decoded).
 - `role`: lowest role allowed. **Default `admin` for GET too**: mark read routes `viewer` on purpose.
 - `body: true` (POST only): JSON body, `Content-Type: application/json`, up to `maxBody` (64 KiB).
-- Handler context: `{ req, url, params, body, who: { role, userId?, bot? }, remote }`.
+- Handler context: `{ req, url, params, body, who: { role, userId?, bot? }, remote }`, and what the caller sees:
+  `sees(c, bot?)` (no name: the primary bot) and `seesAll(c)` (owner, global admin) from `routes.ts`. **Filter every list with `sees`.**
 - Return any JSON value (sent with 200). Throw `ApiError(status, zhTwMessage, extraFields?)` for
   errors; the response is `{ error, ...extra }`. Other exceptions become 500 with a generic message.
 - `GET /api/me` lists the registered prefixes in `apis`; pages for missing APIs show "not available".
@@ -82,7 +118,8 @@ registerRoutes('/api/grants', [
   `bots.*.x` paths are per-bot. `live` fields are applied to the running config in place and
   `configEvents` emits `change` `{ paths, bots, by }`.
 - `registerChatSetting(provider)` (`src/dashboard/core-api.ts`): a row in 群組 → 設定.
-  `{ key, label, type: 'bool'|'enum'|'string'|'int', values?, help?, chats?: 'group'|'private'|'any', get(bot, chatId), set(bot, chatId, value, by) }`.
+  `{ key, label, type: 'bool'|'enum'|'string'|'int', values?, help?, chats?: 'group'|'private'|'any', global?, get(bot, chatId), set(bot, chatId, value, by) }`.
+  `global: true`: counts for every bot in the chat (`contextSharing`), so only the owner and global admins change it (403 otherwise).
   `set(…, undefined)` = back to default; throw an `Error` with a zh-TW message to refuse.
 - `dash2.recordToolEvent(e)` (from `makeDashboardWiring`): tool spans for 數據洞察.
   `{ at, sessionId, bot?, chatId?, agent?, cwd?, tool, ok, durationMs?, target?, error? }`. Hook it
@@ -92,7 +129,7 @@ registerRoutes('/api/grants', [
 
 | Method | Path | Role | Body / query | Result |
 | --- | --- | --- | --- | --- |
-| GET | `/api/me` | any | | `{ authed, csrf, role, userId?, bot?, apis[] }` / `{ authed:false, miniApp }` |
+| GET | `/api/me` | any | | `{ authed, csrf, role, userId?, bot?, apis[] }` / `{ authed:false, miniApp, deviceLogin }` |
 | GET | `/api/overview` | viewer | | counts, bots, attention list, running turns |
 | GET | `/api/sessions/board` | viewer | | `{ sessions[] (+locked, attention, column, link), closed[≤30], bots[], agents[] }` |
 | POST | `/api/sessions/batch-close` | admin | `{ ids[] }` | `{ results[{ id, ok, error? }] }` |
@@ -255,4 +292,4 @@ Registered by `src/decide/service.ts`.
 
 - `GET ?state=pending|answered|cancelled` (viewer) → `{ decisions: [{ id, sessionId, bot, target, sessionTitle?, agent?, question, options[{ key, label }], recommend?, reason?, context?, state, createdAt, updatedAt, answer?: { choice?, text?, by?, byName?, via, at }, delivery?: { ok, at, error? }, activeSession }], steward: { bot, chatId: number|null } | null }`
 - `POST /:id/answer` `{ choice?, text? }` (owner, or a dashboard user whose id is a decision owner) → decision
-- `POST /:id/cancel`, `POST /:id/redeliver` (admin) → decision
+- `POST /:id/cancel`, `POST /:id/redeliver` (the same people) → decision

@@ -51,6 +51,7 @@ export interface SendLive {
   busy: boolean;
   interrupting: boolean;
   callerId?: number;
+  starterId?: number;
   turnUsage?: UsageTotals;
   turnCtx?: { used: number; window?: number };
 }
@@ -136,6 +137,8 @@ interface ButtonSet {
   target: Target;
   labels: string[];
   messageId: number;
+  /** Whose turn asked: a guest may only answer their own. */
+  starterId?: number;
 }
 
 const MAX_BUTTONS = 8;
@@ -463,7 +466,7 @@ export class SendModeController {
     }
     // ---- runners: observe mode remembers a final sent during a running turn (botmux transcript delivery).
     if (!this.send && kind === 'final' && req.dm === undefined && live.busy) this.observeFinals.add(rec.id);
-    if (tok) this.buttonSets.set(tok, { sessionId: rec.id, target, labels, messageId: ids[ids.length - 1] ?? 0 });
+    if (tok) this.buttonSets.set(tok, { sessionId: rec.id, target, labels, messageId: ids[ids.length - 1] ?? 0, starterId: live.starterId });
     return {
       success: true,
       ...(ids[0] !== undefined ? { messageId: ids[0] } : {}),
@@ -587,6 +590,11 @@ export class SendModeController {
   }
 
   // ------------------------------------------------------------- --buttons
+
+  /** Chat of a `sb:` button and who it was meant for. */
+  buttonOwner(tok: string): { target: Target; starterId?: number } | undefined {
+    return this.buttonSets.get(tok);
+  }
 
   /** `sb:<tok>:<i>` pressed. */
   async onButton(tok: string, idx: string | undefined, userId?: number): Promise<string> {

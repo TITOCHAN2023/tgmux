@@ -15,12 +15,14 @@
  * See docs/dashboard-api.md for the conventions and the shapes the UI expects.
  */
 import type http from 'node:http';
+import type { GrantLogin } from './auth.js';
 
 /**
  * Who is calling.
  *  - owner: logged in with the dashboard token (host access). Everything; the host terminal also needs shell-gate.ts.
- *  - admin: Telegram Mini App login of a user in `admins` (global or a bot's). Everything except host-level pages.
- *  - viewer: Mini App login of an allowed (non-admin) user. Read-only routes marked `role: 'viewer'`.
+ *  - admin: Telegram Mini App login of a user in `admins` (global or a bot's). Everything except host-level pages;
+ *    admins of single bots only what scope.ts lists, for their bots.
+ *  - viewer: Mini App login of an allowed (non-admin) user. Read-only routes marked `role: 'viewer'`, bots they may use.
  */
 export type Role = 'owner' | 'admin' | 'viewer';
 
@@ -50,7 +52,17 @@ export interface RouteContext {
   remote: string;
   /** Hash of the caller's browser session (shell-gate.ts). */
   sessionKey: string;
+  /** The caller's browser session, for links that have to end with it. */
+  login?: GrantLogin;
+  /** Does the caller see entries of this bot (no name: the primary one)? Use sees() / seesAll(). */
+  canSee?(bot?: string): boolean;
+  /** Owner or global admin: every bot, and what counts for all of them. */
+  allBots?: boolean;
 }
+
+/** Lists: only entries of bots the caller sees (scope.ts). Without the server's word, only the owner sees any. */
+export const sees = (c: RouteContext, bot?: string): boolean => (c.canSee ? c.canSee(bot) : c.who.role === 'owner');
+export const seesAll = (c: RouteContext): boolean => c.allBots ?? c.who.role === 'owner';
 
 export interface RouteDef {
   method: 'GET' | 'POST';

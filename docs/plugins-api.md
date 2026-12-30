@@ -55,6 +55,8 @@ Manifest env keys must not start with `TGMUX_` / `BOTMUX_`.
 
 Children of the daemon, process group per service. Env is an allow-list (`PATH HOME USER LOGNAME SHELL LANG LANGUAGE LC_* TZ TMPDIR TERM NODE_EXTRA_CA_CERTS SSL_CERT_*`)
 plus the manifest env plus `TGMUX_PLUGIN_ID`, `TGMUX_PLUGIN_DIR`, `TGMUX_PLUGIN_HOME`, `TGMUX_PLUGIN_TOKEN`, `PORT`, `TGMUX_BIN`.
+The service runs under the daemon, so `TGMUX_BIN` refuses what bot sessions may not run
+([permissions](guide/permissions.md#commands-on-the-host)), and `schedule` and `workflow`.
 Bot tokens, the master key and `CLAUDE*` / `BOTMUX_*` never reach a service. Logs: `plugins/home/<id>/logs/{out,err}.log` (rotated at 5 MB).
 Crash → restart with backoff 1 s × 2ⁿ (max 60 s); 20 quick crashes in a row → `failed`. Stop: SIGTERM, then SIGKILL after `killTimeoutMs`.
 
@@ -108,6 +110,7 @@ or `{ "protocols": ["anthropic", "openai"], "clientToken": false }`. The session
 (`clientToken: true` also sets `ANTHROPIC_AUTH_TOKEN` / `OPENAI_API_KEY` to the session token).
 
 - Binds 127.0.0.1 only. The path token is an HMAC of the session id (key in the secret store as `model-proxy-key`), so it survives restarts; the port is kept in `run/model-proxy.port`. Requests with an `Origin` header, a bad token or a closed session are refused.
+- Passed on: `POST /v1/messages`, `/v1/messages/count_tokens`, `/v1/chat/completions`, `/v1/responses`, `/v1/responses/compact` and `GET /v1/models[/<id>]`; anything else is 404. All of them that generate count for the budget.
 - Routing: first route whose glob matches the model, else the first upstream of the protocol. Fallback on network errors, 408, 429, 5xx, 529.
 - Keys: `tgmux model-proxy key set <upstream>` (stdin, encrypted). With a key the proxy replaces the client's credentials; without one, the client's own login passes through.
 - Usage: read from the response (JSON or SSE; OpenAI chat streams get `stream_options.include_usage`) and written to the usage ledger. `accounting: "auto"` = only in send mode (where the runners' own readers are off); `always` / `off`.

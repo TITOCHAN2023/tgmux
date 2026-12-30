@@ -42,6 +42,7 @@ An optional local proxy in front of the model APIs (Anthropic and OpenAI protoco
 
 - Agents opt in with `agents.<id>.options.modelProxy: true`. The session then gets `ANTHROPIC_BASE_URL` and / or `OPENAI_BASE_URL` pointing at `127.0.0.1` with a per-session path token.
 - Keys: `tgmux model-proxy key set <upstream>` (read from stdin, stored encrypted). Without a key, the client's own login passes through.
+- Only the calls the CLIs need are passed on (`POST /v1/messages`, `/v1/messages/count_tokens`, `/v1/chat/completions`, `/v1/responses`, `/v1/responses/compact`, `GET /v1/models`); anything else, such as files, batches or embeddings, gets 404.
 - Fallback to the next upstream on network errors, 408, 429, 5xx and 529.
 - Usage is read from responses and written to the [usage ledger](usage-and-budgets.md). With `enforceBudget`, calls of a session whose budget is used up get `403 budget_exceeded`.
 - `tgmux model-proxy status`; dashboard page "Model proxy".

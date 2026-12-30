@@ -103,7 +103,7 @@ async function openChat(c) {
   const inputs = new Map();
   const settings = el('div', { class: 'grid2' }, ...d.settings.map((p) => {
     const w = settingInput(p);
-    w.disabled = !can.admin();
+    w.disabled = p.global ? !can.global() : !can.admin();
     inputs.set(p, w);
     return field(p.label, w, p.help);
   }));

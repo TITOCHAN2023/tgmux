@@ -52,7 +52,7 @@ These can be set globally or per bot (`bots[].<field>`; the bot's value wins). T
 | `p2pOpen` | Anyone may DM the bot to talk (operating commands still need `allowedUsers`) |
 | `regularGroupMentionMode` | Whether groups need an @: `always` (default), `topic`, `never`, `ambient` |
 | `soloGroupMentionBypass` | A group with one person and this bot needs no @ (default true) |
-| `defaultOncall` | `{enabled, workingDir}`: bind every new group to this directory (on-call) |
+| `defaultOncall` | `{enabled, workingDir}`: bind a group to this directory (on-call) once a user of the bot adds the bot there or speaks to it |
 | `restrictGrantCommands` | Guests (granted users) may only talk, no slash commands |
 | `canTalkDaemonCommands` | tgmux commands guests may run, e.g. `["status", "help"]` |
 | `grantDefaultMinutes`, `grantDefaultQuota` | Defaults of the grant card (60 minutes, 3 messages) |

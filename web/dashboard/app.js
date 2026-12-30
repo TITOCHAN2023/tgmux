@@ -1,6 +1,7 @@
 // Dashboard shell: login (token cookie or Telegram Mini App), grouped navigation,
 // hash router, ⌘K palette. Each page lives in its own module under tabs/.
 import { $, api, el, state, toast, showError, can, has, loadChats } from './core.js';
+import { enrollPage, offerDeviceLogin } from './device-login.js';
 import overview from './tabs/overview.js';
 import workbench from './tabs/workbench.js';
 import sessions from './tabs/sessions.js';
@@ -56,7 +57,7 @@ let current = null;
 const mounted = new Map();
 
 /** Pages about the whole host: every change (or the page itself) is refused to admins of single bots. */
-const GLOBAL_ONLY = new Set(['logs', 'settings', 'system', 'customization', 'skills', 'plugins', 'hooks', 'connectors']);
+const GLOBAL_ONLY = new Set(['logs', 'settings', 'system', 'customization', 'skills', 'plugins', 'hooks', 'connectors', 'model-proxy', 'hub']);
 
 function allowed(t) {
   if (state.bots && GLOBAL_ONLY.has(t.id)) return false;
@@ -81,6 +82,7 @@ function showLogin(msg) {
   document.body.classList.remove('authed');
   $('login').hidden = false;
   if (msg) $('login-msg').textContent = msg;
+  offerDeviceLogin();
   for (const s of document.querySelectorAll('section.tab')) s.hidden = true;
 }
 
@@ -133,7 +135,8 @@ async function miniAppLogin(initData) {
   const res = await fetch('/api/auth/telegram', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-Tgmux-Lang': locale },
+    // The session of the page before a reload: it shows that this is still the same client.
+    headers: { 'Content-Type': 'application/json', 'X-Tgmux-Lang': locale, ...(state.session ? { 'X-Tgmux-Session': state.session } : {}) },
     body: JSON.stringify({ initData, embedded }),
   });
   const body = await res.json().catch(() => ({}));
@@ -172,6 +175,7 @@ async function initLocale() {
 
 async function main() {
   await initLocale();
+  if (enrollPage()) return;
   state.onUnauthorized = () => showLogin();
   const initData = miniAppInitData();
   let loginError = '';

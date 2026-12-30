@@ -80,6 +80,19 @@ export function isAdmin(cfg: Pick<Config, 'admins'> & { bots?: Config['bots'] },
   return adminsFor(cfg, bot).includes(userId);
 }
 
+/** Admins of the bot; where no admin is configured at all, every user of the bot is one. */
+export function mayAdminister(cfg: AccessCfg & Pick<Config, 'admins'>, userId: number, bot?: string): boolean {
+  const list = adminsFor(cfg, bot);
+  return (list.length ? list : allowedFor(cfg, bot)).includes(userId);
+}
+
+/** Bots whose own allow-list holds nobody but `uid`: without them the list is empty, which means the global one. */
+function onlyUserOf(cfg: { bots?: Config['bots'] }, uid: number, bot?: string): string[] {
+  return (cfg.bots ?? [])
+    .filter((b) => (!bot || String(b.name).toLowerCase() === bot.toLowerCase()) && ownList(b.allowedUsers) && b.allowedUsers.every((x) => x === uid))
+    .map((b) => String(b.name));
+}
+
 function nums(v: unknown): number[] {
   return (Array.isArray(v) ? v : []).map(Number).filter(Number.isFinite);
 }
@@ -116,7 +129,7 @@ export async function adminCommand(deps: AdminDeps, who: AdminCaller, arg: strin
       const strays = admins.filter((a) => !allowed.includes(a));
       if (strays.length) lines.push(t('chat.admin.users.strays', { ids: strays.join(', ') }));
       if (scoped) lines.push(t('chat.admin.users.scoped'));
-      for (const b of cfg.bots ?? []) {
+      for (const b of cfg.admins.includes(who.userId) ? (cfg.bots ?? []) : []) {
         if (b.allowedUsers && String(b.name).toLowerCase() !== (bot ?? '').toLowerCase()) lines.push(t('chat.admin.users.botList', { bot: escapeHtml(b.name), ids: b.allowedUsers.join(', ') || t('chat.admin.users.empty') }));
         if (Array.isArray(b.admins) && String(b.name).toLowerCase() !== (bot ?? '').toLowerCase()) lines.push(t('chat.admin.users.botAdmins', { bot: escapeHtml(b.name), ids: b.admins.join(', ') || t('chat.admin.users.empty') }));
       }
@@ -192,6 +205,10 @@ function changeAccess(deps: AdminDeps, who: AdminCaller, cmd: 'revoke' | 'promot
   if (cmd === 'revoke' && !global && !admins.includes(uid)) {
     if (!hasOwnUsers(cfg, bot)) return t('chat.admin.globalOnly', { cmd });
     if (!allowed.includes(uid)) return t('chat.admin.access.notListed', { uid });
+  }
+  if (cmd === 'revoke') {
+    const left = onlyUserOf(cfg, uid, global ? undefined : bot);
+    if (left.length) return t('chat.admin.access.lastUser', { bots: escapeHtml(left.join(', ')) });
   }
   // Persist first (atomic); only then change the live config.
   updateConfigFile((raw) => {

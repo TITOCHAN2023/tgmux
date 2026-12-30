@@ -180,7 +180,9 @@ class JsonlTail {
   read(discard = false): void {
     if (!this.bind(false) || !this.file) return;
     try {
-      const size = fs.statSync(this.file).size;
+      const st = fs.lstatSync(this.file);
+      if (st.isSymbolicLink()) return;
+      const size = st.size;
       if (size < this.offset) this.offset = 0; // rewritten
       if (size === this.offset) return;
       const r = scanJsonlFromOffset(this.file, this.offset, { onLine: discard ? undefined : (l) => this.line(l) });
@@ -221,7 +223,8 @@ export function findClaudeTranscript(sessionId: string, env: NodeJS.ProcessEnv):
   }
   for (const d of dirs) {
     const f = path.join(root, d, `${sessionId}.jsonl`);
-    if (fs.existsSync(f)) return f;
+    // Not a link: a sandboxed session could lead us to the transcript of another project.
+    if (fs.lstatSync(f, { throwIfNoEntry: false })?.isFile()) return f;
   }
   return undefined;
 }

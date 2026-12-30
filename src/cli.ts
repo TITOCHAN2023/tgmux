@@ -21,7 +21,7 @@ import { handleHistoryIpc } from './history/cli.js';
 import { historyCmd, hubCmd, secretCmd } from './security-cli.js';
 import { events } from './events.js';
 import { botOf, keyOf, setPrimaryBot, Store, type SessionRec, type Target } from './store.js';
-import { refuseBot } from './host-only.js';
+import { hostOnlyCommand, refuseBot } from './host-only.js';
 import { runsSandboxed } from './access/opts.js';
 import type { Transport } from './transport.js';
 import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots } from './bots.js';
@@ -78,7 +78,7 @@ import { skillByName, skillMarkdown, SKILLS } from './sendmode/skills.js';
 // ---- /g group creation (src/group/)
 import { groupCmd, groupExtras, makeGroupService } from './group/index.js';
 import type { CommandMeta } from './group/types.js';
-import { adminsFor, allowedFor as liveAllowedFor } from './admin.js';
+import { adminsFor, mayAdminister, allowedFor as liveAllowedFor } from './admin.js';
 // ---- extensions: plugins, model proxy, decision board (src/plugins/, src/proxy/, src/decide/)
 import { makeExtensionsWiring } from './ext-wiring.js';
 import { pluginCmd } from './plugins/cli.js';
@@ -129,6 +129,7 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
   tgmux dashboard local|public [port]   listen on this machine only (bring your own tunnel) / on all interfaces
   tgmux dashboard url [<domain|ip:port>|off]   custom address for web links
   tgmux dashboard shell [on <telegram id>|lock|off]   who confirms the dashboard's host terminal
+  tgmux dashboard otp [setup|add [name]|status|devices|remove <id>|off]   log in to the dashboard with a one-time code and a device key
   tgmux agy-hook install|uninstall|status   forward Antigravity ask_question to Telegram
                              (adds/removes a "tgmux" entry in ~/.gemini/config/hooks.json)
   tgmux group login|logout|status   opt-in real groups for /g: log in your own Telegram account (MTProto)
@@ -158,6 +159,8 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
 async function main(argv: string[]): Promise<number> {
   initLocaleFromConfig();
   const [cmd, ...rest] = argv;
+  const hostOnly = hostOnlyCommand(argv);
+  if (hostOnly && refuseBot(hostOnly)) return 1;
   switch (cmd) {
     case '--version':
     case '-v':
@@ -180,7 +183,7 @@ async function main(argv: string[]): Promise<number> {
     case 'setup':
       return runSetup(rest);
     case 'pair':
-      return refuseBot('tgmux pair') ? 1 : pairCmd(rest);
+      return pairCmd(rest);
     case 'doctor':
       return runDoctor({ offline: rest.includes('--offline') });
     case 'service':
@@ -266,10 +269,10 @@ async function main(argv: string[]): Promise<number> {
     case 'sessions':
       return sessionCmd(rest);
     case 'api':
-      return /^(add|create)$/.test(rest[1] ?? '') && refuseBot('tgmux api token add') ? 1 : apiCmd(rest);
+      return apiCmd(rest);
     case 'webhook':
     case 'webhooks':
-      return /^(add|rotate)$/.test(rest[0] ?? '') && refuseBot(`tgmux webhook ${rest[0]}`) ? 1 : webhookCmd(rest);
+      return webhookCmd(rest);
     case 'hooks':
       return hooksCmd(rest);
     case 'voice':
@@ -383,7 +386,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   manager.setBotDefaults((name) => specs.find((sp) => sp.name === name) ?? {});
   // data: the hub roster (other machines' bots) is filled in below once the history/hub client exists.
   let remoteBots: (() => Promise<import('./bots.js').RemoteBot[]>) | undefined;
-  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text) => void (await manager.onMessage({ target, text, auto: {} })), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])), sendRemote: (h) => (history?.hub ? history.hub.sendHandoff(h) : Promise.reject(new Error('no hub'))) });
+  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text, fromId) => void (await manager.onMessage({ target, text, ...(fromId ? { fromId } : {}), auto: {} })), callerOf: (id) => manager.callerOf(id), peopleOf: (id) => manager.peopleOf(id), escapes: (rec, to) => (to ? manager.escapes(rec, to) : runsSandboxed(cfg, rec.agent, rec.target.bot ?? specs[0].name)), isUser: (bot, uid) => liveAllowedFor(cfg, bot).includes(uid) || adminsFor(cfg, bot).includes(uid), mayTalk: (bot, chatId, userId) => chat.mayTalk(bot, chatId, userId), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])), sendRemote: (h) => (history?.hub ? history.hub.sendHandoff(h) : Promise.reject(new Error('no hub'))) });
   const historyBot = (name = specs[0].name) => tokens.get(name)?.split(':')[0] ?? (name === specs[0].name ? 'console' : `console-${name}`);
 
   // Message history: local JSONL, optionally pushed to a central hub. One recorder per bot.
@@ -461,7 +464,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     // data: the run identity left allowedUsers → a claim button in the task's chat.
     claimNotice: (s, text) => withTargetLocale(s.target, async () => void (await router.send(s.target, escapeHtml(text), { buttons: [[{ text: t('cli.schedule.claimButton'), data: `sch:claim:${s.id}` }]] }))),
   });
-  const policy = schedulePolicy(cfg.schedule?.permissions, (bot) => adminsFor(cfg, bot));
+  const policy = schedulePolicy(cfg.schedule?.permissions, (bot) => adminsFor(cfg, bot), (bot) => liveAllowedFor(cfg, bot));
   triggers = new MessageTriggers({
     scheduler,
     senderAllowed: (bot, f) => (f.ownBot ? true : f.isBot ? !!f.id && !!specs.find((sp) => sp.name === bot)?.allowedBots?.includes(f.id) : !!f.id && allowedFor(bot).includes(f.id)),
@@ -475,6 +478,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     },
     // data: the run identity (claimer / --run-as / creator) must still be allowed.
     creatorAllowed: (s) => !!scheduler.validIdentity(s).userId,
+    present: (bot, chatId) => botHub.runtime(bot)?.canPost?.(chatId),
     notice: async (s, text) => void (await router.send(s.target, escapeHtml(text))),
   });
 
@@ -542,7 +546,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     // runners: daily budgets (src/usage/budget.ts)
     budget: async (target: Target, arg: string, userId: number) => manager.budgetCommand(target, arg, userId),
     ...groupSvc.commands(),
-    schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed, policy }),
+    schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed, policy, escapes: (t, agent) => manager.escapes(t, t, agent) && !mayAdminister(cfg, userId, t.bot ?? specs[0].name) }),
     peers: async (target: Target, arg: string) => peers.command(target, arg),
     bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.listAll(target)))}</pre>`,
     ...wf.commands, // ---- workflow
@@ -717,6 +721,10 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
                 return t('cli.schedule.claimedToast', { id: v.id });
               },
             },
+            buttonOwner: (data) => {
+              const own = manager.buttonOwner(data);
+              return own ? { bot: botOf(own), chatId: own.chatId } : (chat.buttonOwner(data) ?? wf.buttonOwner(data) ?? integ.buttonOwner(data));
+            },
             onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), integ.registerBot(sp.name, info), chat.onBotReady(sp.name, info)),
             chat: chat.tgHooks(sp.name),
             ...ext.tgHooks(sp.name), // ---- extensions: plugin commands in the menu
@@ -765,7 +773,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     if (req.op === 'schedule') {
       if (req.session === undefined) hostOnly();
       const rec = req.session !== undefined ? manager.authIpc(req, 'chat') : undefined;
-      return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? runsSandboxed(cfg, rec.agent, rec.target.bot ?? specs[0].name) : false, policy }, specs[0].name);
+      return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? runsSandboxed(cfg, rec.agent, rec.target.bot ?? specs[0].name) : false, policy, escapes: (agent) => !runsSandboxed(cfg, agent, rec?.target.bot ?? specs[0].name) }, specs[0].name);
     }
     if (req.op === 'bots') {
       const rec = manager.authIpc(req, 'read');

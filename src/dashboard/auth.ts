@@ -129,8 +129,18 @@ export function mintSessionCookie(token: string, now = Date.now()): string {
 }
 
 const SESSION_RE = /^v1\.((\d{1,12})(\.[A-Za-z0-9_-]{22})?)\.([A-Za-z0-9_-]{43})$/;
+const DEVICE_RE = /^v3\.((\d{1,12})\.[A-Za-z0-9_-]{22}\.([0-9a-f]{8}))\.([A-Za-z0-9_-]{43})$/;
 
-export const hasNonce = (value: string): boolean => !!SESSION_RE.exec(value)?.[3];
+export const hasNonce = (value: string): boolean => !!SESSION_RE.exec(value)?.[3] || DEVICE_RE.test(value);
+
+/**
+ * Login with one-time code and device key (device-login.ts): `v3.<iat>.<random>.<device>.<hmac>`. An owner
+ * session like v1; naming the device lets the server end it when the device is removed.
+ */
+export function mintDeviceCookie(token: string, device: string, now = Date.now()): string {
+  const body = `${Math.floor(now / 1000)}.${crypto.randomBytes(16).toString('base64url')}.${device}`;
+  return `v3.${body}.${hmac(token, `device:${body}`)}`;
+}
 
 export function verifySessionCookie(token: string | null, value: string | undefined, now = Date.now()): boolean {
   if (!token || !value) return false;
@@ -228,11 +238,22 @@ export interface TermGrant {
   nonce: string;
   /** Telegram user it was made for: void once that person may not use the bot any more. */
   uid?: number;
+  /** That person was on no list of the bot when the link was made (a guest): only time ends it. */
+  guest?: boolean;
+  /** Made in a browser session of the dashboard: ends with it. */
+  login?: GrantLogin;
+}
+
+/** The browser session a link was made in: its id (sessionId), and the device it logged in with. */
+export interface GrantLogin {
+  id: string;
+  iat: number;
+  device?: string;
 }
 
 /** `t1.<base64url(json)>.<hmac>`; keyed by the admin token so rotation revokes it. */
-export function mintTermGrant(token: string, sid: string, scope: TermScope, ttlMs: number, now = Date.now(), uid?: number): { grant: string; exp: number } {
-  const g: TermGrant = { sid, scope, exp: now + ttlMs, nonce: crypto.randomBytes(9).toString('base64url'), ...(uid ? { uid } : {}) };
+export function mintTermGrant(token: string, sid: string, scope: TermScope, ttlMs: number, now = Date.now(), uid?: number, guest = false, login?: GrantLogin): { grant: string; exp: number } {
+  const g: TermGrant = { sid, scope, exp: now + ttlMs, nonce: crypto.randomBytes(9).toString('base64url'), ...(uid ? { uid, ...(guest ? { guest } : {}) } : {}), ...(login ? { login } : {}) };
   const payload = Buffer.from(JSON.stringify(g)).toString('base64url');
   return { grant: `t1.${payload}.${hmac(token, `term:${payload}`)}`, exp: g.exp };
 }
@@ -297,14 +318,28 @@ export interface SessionInfo {
   userId?: number;
   bot?: string;
   iat: number;
+  /** Device of a login with code and device key. */
+  device?: string;
+  /** Names the initData a Mini App login came from (initTag). */
+  init?: string;
 }
 
-/** `v2.<iat>.<role>.<userId>.<bot>.<hmac>`. */
-export function mintUserCookie(token: string, u: { role: UserRole; userId: number; bot: string }, now = Date.now()): string {
+/** Names one initData, by its verified `hash`; not reversible without the token. */
+export const initTag = (token: string, hash: string): string => hmac(token, `init:${hash}`).slice(0, 22);
+
+/**
+ * What a session is called in the list of ended ones (revoked.ts). Mini App sessions go by their
+ * initData: reloading the page makes several from the same one, and they end together.
+ */
+export const sessionId = (value: string, s: SessionInfo): string =>
+  s.init ? `init:${s.init}` : crypto.createHash('sha256').update(value).digest('base64url');
+
+/** `v2.<iat>.<role>.<userId>.<bot>[.<initTag>].<hmac>`; without the tag: from an older version. */
+export function mintUserCookie(token: string, u: { role: UserRole; userId: number; bot: string; init?: string }, now = Date.now()): string {
   if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(u.bot)) throw new Error('bad bot name');
   if (!Number.isSafeInteger(u.userId) || u.userId <= 0) throw new Error('bad user id');
   const iat = Math.floor(now / 1000);
-  const body = `${iat}.${u.role}.${u.userId}.${u.bot}`;
+  const body = `${iat}.${u.role}.${u.userId}.${u.bot}${u.init ? `.${u.init}` : ''}`;
   return `v2.${body}.${hmac(token, `user:${body}`)}`;
 }
 
@@ -315,15 +350,22 @@ export function readSessionCookie(token: string | null, value: string | undefine
     if (!verifySessionCookie(token, value, now)) return null;
     return { kind: 'owner', role: 'owner', iat: Number(value.split('.')[1]) };
   }
-  const m = /^v2\.((\d{1,12})\.(admin|viewer)\.(\d{1,16})\.([a-z0-9][a-z0-9_-]{0,31}))\.([A-Za-z0-9_-]{43})$/.exec(value);
+  const nowS = Math.floor(now / 1000);
+  if (value.startsWith('v3.')) {
+    const d = DEVICE_RE.exec(value);
+    if (!d) return null;
+    const iat = Number(d[2]);
+    if (iat > nowS + 60 || nowS - iat > COOKIE_MAX_AGE_S || !safeEqual(d[4], hmac(token, `device:${d[1]}`))) return null;
+    return { kind: 'owner', role: 'owner', iat, device: d[3] };
+  }
+  const m = /^v2\.((\d{1,12})\.(admin|viewer)\.(\d{1,16})\.([a-z0-9][a-z0-9_-]{0,31})(?:\.([A-Za-z0-9_-]{22}))?)\.([A-Za-z0-9_-]{43})$/.exec(value);
   if (!m) return null;
   const iat = Number(m[2]);
-  const nowS = Math.floor(now / 1000);
   if (iat > nowS + 60 || nowS - iat > USER_COOKIE_MAX_AGE_S) return null;
-  if (!safeEqual(m[6], hmac(token, `user:${m[1]}`))) return null;
+  if (!safeEqual(m[7], hmac(token, `user:${m[1]}`))) return null;
   const userId = Number(m[4]);
   if (!Number.isSafeInteger(userId)) return null;
-  return { kind: 'user', role: m[3] as UserRole, userId, bot: m[5], iat };
+  return { kind: 'user', role: m[3] as UserRole, userId, bot: m[5], iat, ...(m[6] ? { init: m[6] } : {}) };
 }
 
 export function buildSetUserCookie(value: string, secure: boolean): string {

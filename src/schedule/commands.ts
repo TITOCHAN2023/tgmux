@@ -183,6 +183,8 @@ export interface ScheduleCaller {
   sandboxed?: boolean;
   /** Permission tiers (absent = everyone allowed may do everything, the old behaviour). */
   policy?: SchedulePolicy;
+  /** Would this agent run outside the sandbox the caller is in? */
+  escapes?: (agent: string) => boolean;
 }
 
 // ---------------------------------------------------------------- data: permission tiers
@@ -203,9 +205,11 @@ export interface SchedulePolicy {
   manage: 'allowed' | 'creator' | 'admins';
   claim: 'allowed' | 'admins';
   isAdmin: (userId: number, bot?: string) => boolean;
+  /** User of the bot at all (a guest may talk, but not leave work behind that outlives the grant). */
+  isUser?: (userId: number, bot?: string) => boolean;
 }
 
-export function schedulePolicy(p: { create?: string; manage?: string; claim?: string } | undefined, admins: number[] | ((bot?: string) => number[])): SchedulePolicy {
+export function schedulePolicy(p: { create?: string; manage?: string; claim?: string } | undefined, admins: number[] | ((bot?: string) => number[]), users?: (bot?: string) => number[]): SchedulePolicy {
   const list = typeof admins === 'function' ? admins : () => admins;
   const pick = <T extends string>(v: string | undefined, ok: readonly T[], def: T): T => (ok.includes(v as T) ? (v as T) : def);
   return {
@@ -216,6 +220,7 @@ export function schedulePolicy(p: { create?: string; manage?: string; claim?: st
       const a = list(bot);
       return !a.length || a.includes(uid);
     },
+    ...(users ? { isUser: (uid: number, bot?: string) => users(bot).includes(uid) || list(bot).includes(uid) } : {}),
   };
 }
 
@@ -223,12 +228,18 @@ function tierLabel(tier: 'allowed' | 'creator' | 'admins'): string {
   return t(`automation.schedule.tier.${tier}`);
 }
 
+function mustBeUser(p: SchedulePolicy | undefined, uid: number | undefined, bot?: string): void {
+  if (uid && p?.isUser?.(uid, bot) === false) throw new ScheduleError(t('automation.schedule.perm.usersOnly'));
+}
+
 function mayCreate(p: SchedulePolicy | undefined, uid: number | undefined, bot?: string): void {
+  mustBeUser(p, uid, bot);
   if (!p || p.create === 'allowed') return;
   if (!uid || !p.isAdmin(uid, bot)) throw new ScheduleError(t('automation.schedule.perm.create', { who: tierLabel(p.create) }));
 }
 
 function mayManage(p: SchedulePolicy | undefined, uid: number | undefined, s: { target: Target; createdBy?: { userId?: number }; claimedBy?: { userId: number }; runAs?: number }): void {
+  mustBeUser(p, uid, s.target.bot);
   if (!p || p.manage === 'allowed') return;
   if (uid && p.isAdmin(uid, s.target.bot)) return;
   if (p.manage === 'creator' && uid && (uid === s.createdBy?.userId || uid === s.claimedBy?.userId || uid === s.runAs)) return;
@@ -238,6 +249,7 @@ function mayManage(p: SchedulePolicy | undefined, uid: number | undefined, s: { 
 /** Claim checks: tier, plus manage rights when the current identity is still valid. */
 export function claimSchedule(sch: Scheduler, ref: string, uid: number, p: SchedulePolicy | undefined): ScheduleView {
   const s = sch.resolve(ref);
+  mustBeUser(p, uid, s.target.bot);
   if (p?.claim === 'admins' && !p.isAdmin(uid, s.target.bot)) throw new ScheduleError(t('automation.schedule.perm.claim'));
   const id = sch.validIdentity(s);
   if (id.userId && id.userId !== uid) mayManage(p, uid, s);
@@ -319,6 +331,7 @@ export async function handleScheduleIpc(req: ScheduleIpcReq, sch: Scheduler, cal
     if (req.creatorId !== undefined) throw new ScheduleError(t('automation.schedule.cmd.creatorHostOnly'));
     if (req.runAs !== undefined || req.chats !== undefined) throw new ScheduleError(t('automation.schedule.cmd.runAsHostOnly'));
     if (caller.sandboxed && typeof req.precondition === 'string') throw new ScheduleError(t('automation.schedule.cmd.sandboxSession'));
+    if (caller.sandboxed && req.agent && caller.escapes?.(req.agent)) throw new ScheduleError(t('automation.schedule.cmd.sandboxAgent', { agent: req.agent }));
   }
   const view = (s: Parameters<Scheduler['view']>[0]) => sch.view(s);
   switch (req.action) {
@@ -328,6 +341,7 @@ export async function handleScheduleIpc(req: ScheduleIpcReq, sch: Scheduler, cal
       return { schedules: shown.map(view), tz: sch.tz };
     }
     case 'add': {
+      if (rec && caller.policy && !caller.userId) throw new ScheduleError(t('automation.schedule.cmd.noCallerSelfOnly'));
       if (rec) mayCreate(caller.policy, caller.userId, rec.target.bot);
       let target: Target;
       if (rec) target = req.topLevel ? { chatId: rec.target.chatId, bot: rec.target.bot } : { ...rec.target };
@@ -502,6 +516,8 @@ export function takeFlags(text: string): { req: Req; rest: string } {
 export interface TelegramScheduleEnv {
   /** The agent of this chat runs sandboxed: refuse host-side preconditions. */
   sandboxed?: (t: Target) => boolean;
+  /** Would this agent take the chat's work out of its sandbox, without an admin asking for it? */
+  escapes?: (t: Target, agent: string) => boolean;
   /** Permission tiers (src/schedule/commands.ts SchedulePolicy). */
   policy?: SchedulePolicy;
 }
@@ -522,6 +538,7 @@ export async function telegramSchedule(target: Target, arg: string, sch: Schedul
     if (r.creatorId !== undefined || r.chatId !== undefined || r.threadId !== undefined || r.bot !== undefined || r.runAs !== undefined || r.chats !== undefined)
       throw new ScheduleError(t('automation.schedule.tg.hostOnlyFlags'));
     if (typeof r.precondition === 'string' && env.sandboxed?.(target)) throw new ScheduleError(t('automation.schedule.tg.sandboxChat'));
+    if (r.agent && env.escapes?.(target, r.agent)) throw new ScheduleError(t('core.sandbox.leave', { agent: r.agent }));
   };
   try {
     if (action === 'list') {

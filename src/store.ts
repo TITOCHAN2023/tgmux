@@ -17,6 +17,8 @@ export interface SessionRec {
   key: string;
   target: Target;
   cwd: string;
+  /** Real path of `cwd` when a sandboxed session first started. */
+  realCwd?: string;
   /** Agent id (key of config.agents). */
   agent: string;
   /** The agent's own session/thread id, used to resume. */
@@ -50,7 +52,7 @@ export interface SessionRec {
   /** Reasoning effort (scheduled task --reasoning-effort): Claude --effort, Codex model_reasoning_effort. */
   effort?: string;
   /** /fork requests queued while this session was busy (persisted so a daemon restart keeps them). */
-  pendingForks?: { target: Target; task: string; at?: number }[];
+  pendingForks?: { target: Target; task: string; at?: number; by?: number }[];
   /** A turn in flight (cleared when it ends): lets a daemon restart pick the reply up again. */
   turn?: TurnState;
   // ---- chat features (package B)
@@ -71,6 +73,10 @@ export interface TurnState {
   msgIds: number[];
   draftId?: number;
   replyTo?: number;
+  /** Person the turn acts for (a daemon restart must not lose or swap them). */
+  callerId?: number;
+  starterId?: number;
+  people?: number[];
   /** Agent that ran the turn and how the reply streamed. */
   agent: string;
   stream: 'native' | 'edit';
@@ -150,6 +156,9 @@ export function getPrimaryBot(): string {
 export function botOf(t: Target): string {
   return t.bot || primaryBot;
 }
+
+/** A topic nobody has: what a new one would start with. */
+export const NEW_TOPIC = 2 ** 31 - 1;
 
 export function keyOf(t: Target): string {
   return `${botOf(t)}/${t.chatId}:${t.threadId ?? 0}`;
@@ -238,6 +247,10 @@ export class Store {
 
   find(prefix: string): SessionRec | undefined {
     return Object.values(this.s.sessions).find((r) => r.id.startsWith(prefix));
+  }
+
+  listAll(): SessionRec[] {
+    return Object.values(this.s.sessions);
   }
 
   listActive(): SessionRec[] {

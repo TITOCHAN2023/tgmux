@@ -197,9 +197,9 @@ export const BASE_FIELDS: ConfigField[] = (
   { path: 'dashboard.miniApp.viewers', owner: true, type: 'bool', optional: true, group: 'dashboard', placeholder: 'false', apply: 'live' },
   { path: 'dashboard.miniApp.maxAgeSeconds', owner: true, type: 'int', min: 60, max: 86400, optional: true, group: 'dashboard', placeholder: '3600', apply: 'live' },
   // ---- monitoring (src/monitor.ts)
-  { path: 'steward.enabled', type: 'bool', optional: true, group: 'features', placeholder: 'false', apply: 'live' },
-  { path: 'steward.chatId', type: 'int', optional: true, group: 'features', apply: 'live' },
-  { path: 'steward.bot', type: 'string', optional: true, group: 'features', apply: 'live', maxLen: 32 },
+  { path: 'steward.enabled', owner: true, type: 'bool', optional: true, group: 'features', placeholder: 'false', apply: 'live' },
+  { path: 'steward.chatId', owner: true, type: 'int', optional: true, group: 'features', apply: 'live' },
+  { path: 'steward.bot', owner: true, type: 'string', optional: true, group: 'features', apply: 'live', maxLen: 32 },
 
   { path: 'monitor.memPercent', type: 'int', min: 50, max: 100, optional: true, group: 'monitoring', placeholder: '90', apply: 'live' },
   { path: 'monitor.loadPerCpu', type: 'number', min: 0.5, max: 64, optional: true, group: 'monitoring', placeholder: '2', apply: 'live' },

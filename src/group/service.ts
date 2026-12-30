@@ -4,6 +4,7 @@
  */
 import { InputFile } from 'grammy';
 import { isAdmin } from '../admin.js';
+import { runsSandboxed } from '../access/opts.js';
 import { audit } from '../audit.js';
 import type { BotSpec } from '../bots.js';
 import type { Config } from '../config.js';
@@ -361,7 +362,7 @@ export class GroupService {
     if (backend === 'topic' && this.maySetWorkspace(req.userId) && (await this.noTopicPlace(me, meta))) return this.offerForum(req, { resume: true });
     let wt: Worktree | undefined;
     if (args.branch) {
-      wt = createWorktree(cwd ?? base, args.branch, { root: this.d.cfg.group?.worktreeDir });
+      wt = createWorktree(cwd ?? base, args.branch, { root: this.d.cfg.group?.worktreeDir, sandboxed: this.sandboxed(origin) });
       cwd = wt.path;
     }
 
@@ -680,6 +681,10 @@ export class GroupService {
   }
 
   /** The workspace is shared by every bot of the daemon: an admin of one bot only may not move it. */
+  private sandboxed(t: Target): boolean {
+    return runsSandboxed(this.d.cfg, this.d.agentFor(t), t.bot);
+  }
+
   private maySetWorkspace(userId: number): boolean {
     return this.d.cfg.admins.includes(userId);
   }
@@ -853,7 +858,7 @@ export class GroupService {
           let cwd = args.dir ? resolveDirArg(args.dir, base) : base;
           let wt: Worktree | undefined;
           if (worktree || args.branch) {
-            wt = createWorktree(cwd, args.branch ?? autoBranchName(name, new Date(this.now())), { root: this.d.cfg.group?.worktreeDir });
+            wt = createWorktree(cwd, args.branch ?? autoBranchName(name, new Date(this.now())), { root: this.d.cfg.group?.worktreeDir, sandboxed: this.sandboxed(target) });
             cwd = wt.path;
           }
           const title = name ? name.slice(0, 128) : task ? truncateTitle(task, this.maxLen()) : placeholderTitle(new Date(this.now()), this.d.tz);
@@ -1036,7 +1041,8 @@ export class GroupService {
     this.titleBusy.add(rec.key);
     try {
       const target: Target = { chatId: rec.chatId, threadId: rec.threadId, bot: rec.bot };
-      const plan = planTitler(this.d.cfg.group, this.d.cfg.agents[this.d.agentFor(target)]);
+      const agent = this.d.agentFor(target);
+      const plan = planTitler(this.d.cfg.group, this.d.cfg.agents[agent], runsSandboxed(this.d.cfg, agent, rec.bot));
       let title: string | null = null;
       try {
         title = await (this.d.titler ?? ((t, p) => generateTitle(t, p)))(text, plan);

@@ -93,8 +93,8 @@ body:not(.authed) .only-auth { display: none !important; }
 
 main { padding: 36px 48px 64px; flex: 1; min-width: 0; }
 main.narrow { max-width: 560px; margin: 64px auto; }
-#login { max-width: 34rem; margin: 14vh auto 0; color: var(--muted); font-size: 15px; line-height: 1.7; }
-#login h1 { font-size: clamp(32px, 6vw, 44px); color: var(--fg); margin-bottom: 20px; }
+#login, #enroll { max-width: 34rem; margin: 14vh auto 0; color: var(--muted); font-size: 15px; line-height: 1.7; }
+#login h1, #enroll h1 { font-size: clamp(32px, 6vw, 44px); color: var(--fg); margin-bottom: 20px; }
 main.narrow h1 { font-size: 36px; }
 .head { display: flex; align-items: center; gap: 12px 14px; margin-bottom: 28px; flex-wrap: wrap; }
 .head > .muted { font-size: 13px; }
@@ -185,6 +185,12 @@ tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
 .form .checks > label:not(.inline) { flex-direction: row; align-items: center; gap: 6px; margin: 0; color: var(--fg); }
 .form .buttons { display: flex; gap: 10px; margin: 6px 0 0; }
 .box .buttons:last-child { margin-bottom: 0; }
+.form.device { max-width: 420px; }
+.form.device input { font-size: 18px; letter-spacing: .12em; padding: 9px 12px; width: 100%; }
+.form.device p { margin-top: 0; }
+.form.device p:last-child { margin-bottom: 0; }
+.form.device .error:empty { display: none; }
+.check-number { font-size: 34px; letter-spacing: .14em; margin: 8px 0 16px; }
 .form .invalid { border-color: var(--bad); }
 #f-preview { margin: -4px 0 10px; white-space: pre-line; }
 #f-calendars { margin-bottom: 12px; }

@@ -79,6 +79,8 @@ export interface Integrations {
   preHandler: ApiHandler;
   commands: Record<string, (target: Target, arg: string, userId: number) => Promise<string>>;
   callbacks: Record<string, (data: string, userId: number) => Promise<string>>;
+  /** Bot and chat an `adp:` menu belongs to. */
+  buttonOwner(data: string): { bot: string; chatId: number } | undefined;
   transcribe: VoiceService['transcribeHook'];
   registerBot(name: string, info: { api?: unknown }): void;
   ipc(req: HostIpcReq): Promise<unknown>;
@@ -124,6 +126,7 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
     interrupt: (id) => m.interruptById(id),
     close: (id) => m.closeById(id, 'API'),
     defaults,
+    sandboxed: (agent, bot) => runsSandboxed(d.cfg, agent, bot),
     createTopic: d.tx.createTopic ? (chatId, name, bot) => d.tx.createTopic!(chatId, name, bot) : undefined,
     send: (t, html) => d.tx.send(t, html),
     canPost: d.canPost,
@@ -198,7 +201,7 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
   const recovery = new Recovery({
     cfg: () => icfg.recovery,
     send: (t, html, buttons) => d.tx.send(t, html, buttons ? { buttons } : undefined),
-    deliver: async (t, text, notice) => void (await m.onMessage({ target: t, text, auto: { notice } })),
+    deliver: async (t, text, notice, fromId) => void (await m.onMessage({ target: t, text, ...(fromId ? { fromId } : {}), auto: { notice } })),
     switchAgent: async (t, agent) => void (await m.command(t, 'agent', agent)),
     agentOf: (t) => m.agentFor(t),
     lastPrompt: (sid) => store.get(sid)?.lastPrompt,
@@ -279,6 +282,7 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
       skills: async () => cmds.skills(),
     },
     callbacks: { adp: (data, uid) => cmds.onButton(data, uid) },
+    buttonOwner: (data) => cmds.buttonOwner(data),
     transcribe: voice.transcribeHook,
     registerBot: (name, info) => {
       const api = info.api as BotApi | undefined;

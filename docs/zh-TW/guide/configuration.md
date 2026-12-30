@@ -52,7 +52,7 @@ v0.1 的舊欄位仍可載入：`claudeBin`（設定 `claude` 指令）和 `defa
 | `p2pOpen` | 任何人都可以私訊 bot 聊天（操作類指令仍需在 `allowedUsers` 裡） |
 | `regularGroupMentionMode` | 群組是否需要 @：`always`（預設）、`topic`、`never`、`ambient` |
 | `soloGroupMentionBypass` | 只有一個人加這個 bot 的群組不需要 @（預設 true） |
-| `defaultOncall` | `{enabled, workingDir}`：把每個新群組綁定到這個目錄（值班） |
+| `defaultOncall` | `{enabled, workingDir}`：該 bot 的使用者把它加進群組或在群組裡說話時，把群組綁定到這個目錄（值班） |
 | `restrictGrantCommands` | 訪客（被授權的使用者）只能說話，不能用斜線指令 |
 | `canTalkDaemonCommands` | 訪客可以執行的 tgmux 指令，例如 `["status", "help"]` |
 | `grantDefaultMinutes`、`grantDefaultQuota` | 授權卡的預設值（60 分鐘、3 則訊息） |

@@ -68,9 +68,9 @@ Send these in a private chat with the bot, or in a group / topic where the bot i
 | `/topics [name]` | Admins: create a topics group with one button; in a forum group, same as `/workspace` |
 | `/workspace` | Admins: make this forum group the `/g --topic` workspace |
 | `/invite all`, `/dismiss` | Inside a `/g` space: invite the people from the original chat; close the space |
-| `/grant [count]`, `/revoke` | Let others in a group talk to the bot (whole group, or reply to / @ someone); take it back |
+| `/grant [count]`, `/revoke` | Let others in a group talk to the bot, admins only (whole group, or reply to / @ someone); take it back |
 | `/mention_mode always\|topic\|never\|ambient` | Whether groups need to @ the bot |
-| `/oncall bind <dir>\|unbind\|status` | On-call group: anyone can ask, fixed directory |
+| `/oncall bind <dir>\|unbind\|status` | On-call group: anyone can ask, fixed directory (changing it: admins only) |
 | `/serial on\|off` | Process group messages one at a time |
 | `/context-sharing on\|off\|default` | Group context sharing for this group (menu entry `/context_sharing`); see [Groups](groups.md#group-context-sharing) |
 | `/schedule …` | Scheduled tasks; see [Schedules](schedules.md) |
@@ -130,6 +130,7 @@ Run `tgmux` with no arguments for the full list. Most subcommands have `--help`.
 | `tgmux list`, `tgmux attach <id-prefix>` | List sessions; enter a tmux session (Ctrl-b d to leave) |
 | `tgmux dashboard [current\|rotate]` | Dashboard login link / rotate its token |
 | `tgmux dashboard shell [on <Telegram id>\|lock\|off]` | Who can confirm the [host terminal](dashboard.md#host-terminal); `on` only from a terminal of the host |
+| `tgmux dashboard otp [setup\|add [name]\|status\|devices\|remove <id>\|off]` | [Log in to the dashboard with code and device key](dashboard.md#log-in-with-code-and-device-key); `setup` and `add` only from a terminal of the host |
 | `tgmux dashboard local\|public [port]`, `tgmux dashboard url …` | Same as `/dash local`, `/dash public`, `/dash url` |
 | `tgmux send`, `history`, `skill`, `bots`, `handoff`, `peers`, `ask`, `assign`, `schedule`, `workflow`, `decide`, `project`, `dispatch`, `report`, `whiteboard` | Used by the agent inside a session; see [Reply modes](reply-modes.md) and the topic pages |
 | `tgmux usage` | Token usage from the ledger |

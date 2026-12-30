@@ -36,7 +36,7 @@ export interface RecoveryDeps {
   cfg: () => RecoveryConfig | undefined;
   send: (t: Target, html: string, buttons?: { text: string; data: string }[][]) => Promise<unknown>;
   /** Deliver an automated message (manager.onMessage with auto). */
-  deliver: (t: Target, text: string, notice: string) => Promise<void>;
+  deliver: (t: Target, text: string, notice: string, fromId?: number) => Promise<void>;
   /** Switch the chat's agent (opens a new session). */
   switchAgent: (t: Target, agent: string) => Promise<void>;
   agentOf: (t: Target) => string;
@@ -88,7 +88,7 @@ export class Recovery {
         }
         await (this.d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(cfg.transientDelayMs ?? 5000);
         log(`recovery: transient failure in ${k}, continuing (${n + 1}/${max})`);
-        await this.d.deliver(target, t('core.recovery.continuePrompt', undefined, loc), t('core.recovery.continueNotice', { n: n + 1, max }, loc));
+        await this.d.deliver(target, t('core.recovery.continuePrompt', undefined, loc), t('core.recovery.continueNotice', { n: n + 1, max }, loc), p.senderId);
         return;
       }
       const chain = (cfg.quotaFallbackChain ?? []).filter((a) => this.d.hasAgent(a));
@@ -106,7 +106,7 @@ export class Recovery {
         t('core.recovery.carry', { agent: cur, output: p.output ? t('core.recovery.carryOutput', { output: p.output.slice(-1500) }, loc) : '' }, loc),
         prompt ? t('core.recovery.carryPrompt', { prompt }, loc) : '',
       ].join('');
-      await this.d.deliver(target, carry, t('core.recovery.switched', { from: escapeHtml(cur), to: escapeHtml(next) }, loc));
+      await this.d.deliver(target, carry, t('core.recovery.switched', { from: escapeHtml(cur), to: escapeHtml(next) }, loc), p.senderId);
     } catch (e: any) {
       warn('recovery', e?.message || e);
     }

@@ -213,6 +213,31 @@ test('whiteboard: disabled by default, chat board, CAS mismatch, empty refused, 
   assert.equal(parseWhiteboardArgs(['update'], () => 'from stdin').content, 'from stdin');
 });
 
+test('whiteboard IPC: a request without a session needs the host credential', async () => {
+  const { makeChatWiring } = await import('../src/chatcmd/wiring.ts');
+  const { mintHostToken } = await import('../src/api/tokens.ts');
+  const { paths } = await import('../src/config.ts');
+  const { m, store, tx } = mk();
+  const w = makeChatWiring({ cfg: { allowedUsers: [1], admins: [1], agents: {} } as any, specs: [{ name: 'main' }] as any, store, manager: m, router: tx as any, historyBot: () => 'x', dashboard: false });
+  try {
+    const list = (o: any = {}) => w.ipc({ op: 'whiteboard', action: 'list', ...o })!;
+    await assert.rejects(list(), /host credential/, 'no credential was ever minted');
+    fs.mkdirSync(paths.run, { recursive: true });
+    const host = mintHostToken(paths.run);
+    await assert.rejects(list(), /host credential/);
+    await assert.rejects(list({ host: 'wrong' }), /host credential/);
+    await assert.rejects(w.ipc({ op: 'whiteboard', action: 'enable' })!, /host credential/);
+    assert.equal(w.features.whiteboards.enabled(), false);
+    assert.deepEqual(await list({ host }), { boards: [] });
+    await assert.rejects(list({ session: null }), /unknown session/);
+    await assert.rejects(list({ session: 'x', host }), /unknown session/, 'a named session is always checked');
+    const rec = store.create({ chatId: -70, bot: 'main' }, home, 'cc');
+    assert.deepEqual(await list({ session: rec.id, secret: rec.secret }), { boards: [] });
+  } finally {
+    w.stop();
+  }
+});
+
 test('feedback: buttons rewrite the row, negative asks for a reason, summary counts the latest rating', () => {
   const fb = new FeedbackStore(tmp('fb'));
   const sid = 'abcdef12-0000-0000-0000-000000000000';

@@ -1,9 +1,12 @@
 import { execFile, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { scrubEnv, tmuxEnvFlags } from '../env.js';
+import { paths } from '../config.js';
 import { log, warn } from '../log.js';
-import { sandboxArgv } from './sandbox.js';
+import { ownTranscript, sandboxArgv } from './sandbox.js';
 import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
 import { ClaudeTranscriptUsage } from './usage.js';
 import { ClaudeBackground } from './background.js';
@@ -13,6 +16,41 @@ import { startupDialogKeys } from './startup-dialog.js';
 export const ASK_HOOK_TIMEOUT_S = 35 * 60;
 /** PermissionRequest hook timeout (seconds): above the daemon's wait (PERM_WAIT_MS), so tgmux decides first. */
 export const PERM_HOOK_TIMEOUT_S = 16 * 60;
+
+/** Variables of a pane that may stand in tmux's arguments; the rest could be secrets. */
+const PLAIN_ENV = new Set(['TGMUX_SESSION', 'TGMUX_TURN_FILE', 'TGMUX_SOCK', 'TGMUX_HOME', 'TGMUX_REPLY_MODE', 'CLAUDE_ENV_FILE', 'PATH']);
+
+/**
+ * Every account of the machine can read a process's arguments, and the tmux server keeps those of
+ * the client that started it for as long as it runs. So `-e KEY=value` with a login goes into a
+ * private file instead, which the pane reads, deletes, and then becomes the CLI.
+ */
+export function hideEnv(args: string[], dir = path.join(paths.run, 'env')): string[] {
+  const sep = args.indexOf('--');
+  if (sep < 0 || !/^new-(session|window)$/.test(args[0])) return args;
+  const head: string[] = [];
+  const lines: string[] = [];
+  for (let i = 0; i < sep; i++) {
+    const m = args[i] === '-e' ? /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(args[i + 1]) : null;
+    if (!m || PLAIN_ENV.has(m[1])) {
+      head.push(args[i]);
+      if (m) head.push(args[++i]);
+      continue;
+    }
+    lines.push(`export ${m[1]}='${m[2].replace(/'/g, `'\\''`)}'`);
+    i++;
+  }
+  if (!lines.length) return args;
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Left behind by panes that never started.
+  for (const f of fs.readdirSync(dir)) {
+    const p = path.join(dir, f);
+    if (Date.now() - (fs.statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 10 * 60_000) fs.rmSync(p, { force: true });
+  }
+  const file = path.join(dir, randomUUID());
+  fs.writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600, flag: 'wx' });
+  return [...head, '--', '/bin/sh', '-c', '. "$0"; rm -f -- "$0"; exec "$@"', file, ...args.slice(sep + 1)];
+}
 
 const pexec = promisify(execFile);
 /** tmux server socket (-L). TGMUX_TMUX_SOCKET isolates test daemons from a running one. */
@@ -26,7 +64,7 @@ export function tmux(args: string[], input?: string): Promise<string> {
     // tgmux's bin dir would never reach the CLI: run the client with the PATH the pane should get.
     const i = args.findIndex((a, j) => args[j - 1] === '-e' && a.startsWith('PATH='));
     if (i > 0) env.PATH = args[i].slice(5);
-    const child = execFile('tmux', ['-L', TMUX_SOCKET, ...args], { timeout: 10_000, env }, (err, stdout) =>
+    const child = execFile('tmux', ['-L', TMUX_SOCKET, ...hideEnv(args)], { timeout: 10_000, env }, (err, stdout) =>
       err ? reject(err) : resolve(stdout),
     );
     if (input !== undefined) {
@@ -59,6 +97,8 @@ export interface TmuxRunnerOptions extends RunnerOptions {
 const TURN_END_MARKERS = new Set(['stop_hook_summary', 'turn_duration']);
 /** A turn-end marker without a Stop hook call (the hook could not reach the daemon) ends the turn after this. */
 const MISSED_STOP_MS = 2500;
+/** Most that is read of a transcript at once; a file written by the agent can claim any size. */
+export const MAX_READ = 64 * 1024 * 1024;
 /** Claude's busy line in the pane ("esc to interrupt"). */
 const BUSY_RE = /esc to (?:interrupt|cancel)/i;
 
@@ -137,7 +177,7 @@ export class TmuxRunner implements Runner {
     // Run the tmux server itself with the scrubbed env, so panes never inherit secrets.
     await pexec(
       'tmux',
-      ['-L', TMUX_SOCKET, 'new-session', '-d', '-s', this.o.sessionName, '-x', '110', '-y', '45', '-c', this.o.cwd, ...envArgs, '--', ...sandboxArgv(claudeArgs, { ...this.o, tty: true })],
+      ['-L', TMUX_SOCKET, ...hideEnv(['new-session', '-d', '-s', this.o.sessionName, '-x', '110', '-y', '45', '-c', this.o.cwd, ...envArgs, '--', ...sandboxArgv(claudeArgs, { ...this.o, tty: true })])],
       { env: this.o.env, timeout: 10_000 },
     );
     log(`tmux: started ${this.o.sessionName} in ${this.o.cwd}`);
@@ -275,6 +315,7 @@ export class TmuxRunner implements Runner {
   }
 
   private follow(file: string, fromEnd: boolean, at?: number): void {
+    if (this.o.sandbox && !ownTranscript(file, this.o.cwd)) return warn(`tmux: ${this.o.sessionName} named a transcript that is not its own`);
     this.transcript = file;
     this.partial = '';
     this.offset = at !== undefined ? at : fromEnd && fs.existsSync(file) ? fs.statSync(file).size : 0;
@@ -287,10 +328,16 @@ export class TmuxRunner implements Runner {
     const size = fs.statSync(file).size;
     if (size < this.offset) this.offset = 0; // truncated / rewritten
     if (size === this.offset) return;
-    const fd = fs.openSync(file, 'r');
+    let fd: number;
     try {
-      const buf = Buffer.alloc(size - this.offset);
-      fs.readSync(fd, buf, 0, buf.length, this.offset);
+      fd = fs.openSync(file, fs.constants.O_RDONLY | (this.o.sandbox ? fs.constants.O_NOFOLLOW : 0));
+    } catch {
+      return;
+    }
+    try {
+      const from = Math.max(this.offset, size - MAX_READ);
+      const buf = Buffer.alloc(size - from);
+      fs.readSync(fd, buf, 0, buf.length, from);
       this.offset = size;
       const text = this.partial + buf.toString('utf8');
       const lines = text.split('\n');

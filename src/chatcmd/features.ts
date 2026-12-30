@@ -14,8 +14,8 @@ import { GrantStore } from '../access/grants.js';
 import { AccessGate, implicitlyAddressed, type TalkVerdict } from '../access/gate.js';
 import { AccessCommands } from '../access/commands.js';
 import { mentionModeCommand, oncallCommand } from '../access/modes.js';
-import { opt } from '../access/opts.js';
-import { adminsFor, allowedFor, isAdmin } from '../admin.js';
+import { opt, runsSandboxed } from '../access/opts.js';
+import { accessEvents, adminsFor, allowedFor, isAdmin, mayAdminister } from '../admin.js';
 import { audit } from '../audit.js';
 import { events, whereOf } from '../events.js';
 import type { AgentSpec, Config } from '../config.js';
@@ -34,7 +34,7 @@ import { escapeHtml } from '../render.js';
 import type { ReplyStream } from '../reply.js';
 import { roleCommand } from '../roles/commands.js';
 import { roleBlock, RoleStore } from '../roles/store.js';
-import { botOf, keyOf, type SessionRec, type Store, type Target } from '../store.js';
+import { botOf, keyOf, NEW_TOPIC, type SessionRec, type Store, type Target } from '../store.js';
 import type { Button, Transport } from '../transport.js';
 import { whiteboardHint, WhiteboardStore } from '../whiteboard/store.js';
 import { REPO_PAGE, scanRepos, type RepoEntry } from './repo.js';
@@ -130,8 +130,32 @@ export class ChatFeatures {
       grants: this.grants,
       tx: d.tx,
       deliver: (m) => this.d.manager.onMessage({ target: m.target, text: m.text, messageId: m.messageId, fromId: m.fromId, from: m.from ? { id: m.from.id, name: m.from.name } : undefined }),
+      dropOwner: (bot, chatId, uid) => {
+        if (d.store.chatSettings(chatId, bot).assistantOwner === uid) d.store.setChatSettings(chatId, { assistantOwner: undefined }, bot);
+      },
       resolveUsername: (u) => this.users.get(u.toLowerCase()),
     });
+  }
+
+  /** Somebody was taken off the lists: their grants and the chats they own as an assistant go too. */
+  private readonly onRevoke = (userId: number, bot?: string): void => {
+    this.grants.revokeUser(userId, bot);
+    for (const x of this.d.store.allChatSettings()) {
+      if (x.s.assistantOwner === userId && (!bot || x.bot.toLowerCase() === bot.toLowerCase())) this.d.store.setChatSettings(x.chatId, { assistantOwner: undefined }, x.bot);
+    }
+  };
+
+  /** May this person talk to `bot` in that chat (user, grant, on-call, open private chat)? */
+  mayTalk(bot: string, chatId: number, userId: number): boolean {
+    return this.gate.talk(bot, chatId, userId, allowedFor(this.cfg, bot).includes(userId)).ok;
+  }
+
+  /** Bot and chat of the card a button belongs to (chat features' own buttons). */
+  buttonOwner(data: string): { bot: string; chatId: number } | undefined {
+    const [kind, tok] = data.split(':');
+    if (kind === 'gc' || kind === 'gr') return this.access.buttonBot(data);
+    const t = kind === 'ky' || kind === 'fb' ? this.d.store.find(this.sessionsByPrefix.get(tok) ?? tok)?.target : ['md', 'ef', 'rp', 'rl', 'qt'].includes(kind) ? this.pickers.get(tok)?.target : undefined;
+    return t && { bot: botOf(t), chatId: t.chatId };
   }
 
   private now(): number {
@@ -147,11 +171,13 @@ export class ChatFeatures {
   }
 
   start(): void {
+    accessEvents.off('revoke', this.onRevoke).on('revoke', this.onRevoke);
     this.timer ??= setInterval(() => void this.tick().catch((e) => warn('chat tick', e?.message)), 60_000);
     this.timer.unref?.();
   }
 
   stop(): void {
+    accessEvents.off('revoke', this.onRevoke);
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     for (const t of this.reminders.values()) clearTimeout(t);
@@ -355,11 +381,10 @@ export class ChatFeatures {
         return implicitlyAddressed({ mode, continues: o.continues, mentionsOthers: o.mentionsOthers, solo, soloBypass: this.gate.soloBypass(bot) });
       },
       talk: (t, uid, operator) => {
+        if (operator) this.gate.autoOncall(bot, t.chatId); // a stranger's word never opens a group
         const v = this.gate.talk(bot, t.chatId, uid, operator);
         if (!v.ok && !v.blocked && opt(this.cfg, bot, 'assistantMode') && this.assistantOwner(bot, t.chatId, uid)) return { ok: true, operator: false, via: 'assistant' };
-        if (v.ok || v.blocked) return v;
-        this.gate.autoOncall(bot, t.chatId);
-        return this.gate.talk(bot, t.chatId, uid, operator);
+        return v;
       },
       consume: (t, uid, v) => this.gate.consume(bot, t.chatId, uid, v as TalkVerdict),
       request: (m) => this.access.request({ target: { ...m.target, bot }, userId: m.userId, name: m.name, username: m.username, messageId: m.messageId, text: m.text }),
@@ -446,9 +471,9 @@ export class ChatFeatures {
       case 'mention_mode':
         return mentionModeCommand({ store: this.d.store, gate: this.gate, canReadAll: async () => this.apis.get(bot)?.canReadAll }, t, arg, c.userId, c.chatType);
       case 'oncall':
-        return oncallCommand({ store: this.d.store, gate: this.gate }, t, arg, c.userId);
+        return oncallCommand({ store: this.d.store, gate: this.gate }, t, arg, c.userId, mayAdminister(this.cfg, c.userId, bot));
       case 'role':
-        return roleCommand(this.roles, t, arg, c.userId);
+        return roleCommand(this.roles, t, arg, c.userId, mayAdminister(this.cfg, c.userId, bot));
       case 'model':
       case 'effort':
         return this.modelCommand(t, name, arg);
@@ -684,7 +709,7 @@ export class ChatFeatures {
       const b = branch ?? autoBranchName(path.basename(dir), new Date(this.now()));
       if (!validBranchName(b)) return tr('chat.f.repo.badBranch', { b: escapeHtml(b) });
       try {
-        const w = createWorktree(dir, b);
+        const w = createWorktree(dir, b, { sandboxed: runsSandboxed(this.cfg, this.d.manager.agentFor(t), t.bot) });
         target = w.path;
         note = tr('chat.f.repo.wtNote', { path: escapeHtml(w.path), branch: escapeHtml(w.branch), isNew: w.newBranch ? tr('chat.f.repo.wtNew') : '' });
       } catch (e: any) {
@@ -911,7 +936,7 @@ export class ChatFeatures {
       return tr('chat.f.as.claimed', { dir: escapeHtml(this.assistantDir(t.bot, t.chatId) ?? '') });
     }
     if (sub === 'owner') {
-      if (!c.operator) return tr('chat.f.as.operatorOnly');
+      if (!c.operator || !mayAdminister(this.cfg, c.userId, t.bot)) return tr('chat.f.as.adminOnly');
       const uid = Number(who) || c.replyUser?.id;
       if (!uid || t.chatId > 0) return tr('chat.f.as.ownerUsage');
       this.d.store.setChatSettings(t.chatId, { assistantOwner: uid }, t.bot);
@@ -1008,6 +1033,10 @@ export class ChatFeatures {
       const p = this.projects.get(chatId);
       const to = String(req.bot ?? '');
       if (!this.apis.has(to) && !(this.cfg.bots ?? []).some((b) => b.name === to)) throw new Error(tr('chat.f.dispatch.noBot', { bot: to }));
+      const user = this.d.manager.callerOf(rec.id);
+      if (this.d.manager.peopleOf(rec.id).some((u) => !this.mayTalk(to, chatId, u))) throw new Error(tr('core.bots.handoff.notAllowed', { name: to }));
+      // In this chat, or in the topic made for it, which has the bot's default agent.
+      if ([{ chatId, bot: to }, { chatId, threadId: NEW_TOPIC, bot: to }].some((x) => this.d.manager.escapes(rec, x))) throw new Error(tr('core.bots.handoff.sandbox', { name: to }));
       const title = String(req.title ?? '').trim().slice(0, 24);
       const task = String(req.task ?? '').trim();
       if (!title || !task) throw new Error(tr('chat.f.dispatch.usage'));
@@ -1024,7 +1053,7 @@ export class ChatFeatures {
       const t = p ? this.projects.addTask(p, { title, desc: task.slice(0, 500), bot: to, ...(threadId ? { threadId } : {}), status: 'in_progress' }) : undefined;
       if (p) await this.renderCard(p);
       const text = `${task}\n\n${p ? workerNote(title) : ''}`.trim();
-      void this.d.manager.onMessage({ target, text, auto: { notice: withTargetLocale(target, () => tr('chat.f.dispatch.notice', { title: escapeHtml(title), bot: escapeHtml(bot) })) } }).catch((e) => warn('dispatch', e?.message));
+      void this.d.manager.onMessage({ target, text, ...(user ? { fromId: user } : {}), auto: { notice: withTargetLocale(target, () => tr('chat.f.dispatch.notice', { title: escapeHtml(title), bot: escapeHtml(bot) })) } }).catch((e) => warn('dispatch', e?.message));
       audit('project.dispatch', { from: bot, to, chatId, threadId });
       return { dispatched: true, bot: to, threadId, task: t?.id };
     }
@@ -1045,12 +1074,14 @@ export class ChatFeatures {
         await this.renderCard(p);
       }
       const ctl: Target | undefined = p ? { chatId, ...(p.controller.threadId ? { threadId: p.controller.threadId } : {}), bot: p.controller.bot } : undefined;
-      if (ctl && keyOf(ctl) !== keyOf(rec.target)) {
+      // Out of a sandbox only as the answer to a task it was given.
+      if (ctl && keyOf(ctl) !== keyOf(rec.target) && (task || !this.d.manager.escapes(rec, ctl))) {
         const msg = withTargetLocale(ctl, () => ({
           text: tr('chat.f.report.msg', { bot, task: task ? tr('chat.f.report.msgTask', { title: task.title }) : '', status: TASK_STATUS[status], text }),
           notice: tr('chat.f.report.notice', { bot: escapeHtml(bot), task: task ? tr('chat.f.report.noticeTask', { title: escapeHtml(task.title) }) : '', status: TASK_STATUS[status] }),
         }));
-        void this.d.manager.onMessage({ target: ctl, text: msg.text, auto: { notice: msg.notice } }).catch((e) => warn('report', e?.message));
+        const user = this.d.manager.callerOf(rec.id);
+        void this.d.manager.onMessage({ target: ctl, text: msg.text, ...(user ? { fromId: user } : {}), auto: { notice: msg.notice } }).catch((e) => warn('report', e?.message));
       }
       audit('project.report', { bot, chatId, status });
       return { reported: true, task: task?.id, delivered: !!ctl };
@@ -1105,7 +1136,7 @@ export class ChatFeatures {
     if (opt(this.cfg, bot, 'assistantMode') && !this.d.store.chatSettings(u.chatId, bot).assistantOwner) {
       this.d.store.setChatSettings(u.chatId, { assistantOwner: u.fromId }, bot);
     }
-    this.gate.autoOncall(bot, u.chatId);
+    if (u.operator) this.gate.autoOncall(bot, u.chatId);
     const target: Target = { chatId: u.chatId, bot };
     if (opt(this.cfg, bot, 'autoStartOnGroupJoin') && u.operator) {
       await this.d.manager.command(target, 'new', '').catch((e) => warn('auto start', e?.message));
@@ -1151,7 +1182,7 @@ export class ChatFeatures {
     switch (kind) {
       case 'gc':
       case 'gr':
-        return { toast: await this.access.onButton(data, c.userId, c.operator) };
+        return { toast: await this.access.onButton(data, c.userId) };
       case 'fb': {
         if (!c.chatId) return { toast: '' };
         const r = feedbackPress(this.feedback, {

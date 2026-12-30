@@ -14,7 +14,7 @@
  * admins' private chats with grantRequestToOwnerDm). Approving it re-delivers their message.
  */
 import crypto from 'node:crypto';
-import { adminsFor, isAdmin } from '../admin.js';
+import { adminsFor, isAdmin, mayAdminister } from '../admin.js';
 import { audit } from '../audit.js';
 import { events } from '../events.js';
 import type { Config } from '../config.js';
@@ -39,6 +39,8 @@ export interface AccessCommandDeps {
   /** Re-deliver a message after approval (manager.onMessage). */
   deliver(m: { target: Target; text: string; messageId?: number; fromId: number; from?: { id: number; name?: string; username?: string } }): Promise<unknown>;
   /** Users seen by the bot (username → id), for /grant @username. */
+  /** The person no longer owns this chat's assistant. */
+  dropOwner?(bot: string, chatId: number, userId: number): void;
   resolveUsername(username: string): UserRef | undefined;
   now?: () => number;
 }
@@ -65,6 +67,12 @@ function choiceRows(tok: string, prefix: string, minutes: number, quota: number)
     GRANT_MINUTES.map((m) => ({ text: `${m.minutes === minutes ? '✓ ' : ''}${m.label}`, data: `${prefix}:${tok}:m${m.minutes}` })),
     GRANT_QUOTAS.map((q) => ({ text: `${q === quota ? '✓ ' : ''}${q ? tr('chat.access.btn.quota', { n: q }) : tr('chat.access.btn.unlimited')}`, data: `${prefix}:${tok}:q${q}` })),
   ];
+}
+
+/** What the approver reads before the message goes to the agent: says so when there is more. */
+function excerptOf(text: string): string {
+  const s = text.replace(/\s+/g, ' ');
+  return s.length > 1500 ? `${s.slice(0, 1500)}… (+${s.length - 1500})` : s;
 }
 
 function who(u: UserRef): string {
@@ -114,8 +122,9 @@ export class AccessCommands {
     return { users, unknown, number };
   }
 
-  /** `/grant` (operators only; checked by the gate). */
+  /** `/grant` (admins of the bot). */
   async grant(t: Target & { bot: string }, arg: string, by: number, mentions: UserRef[], replyUser?: UserRef): Promise<string> {
+    if (!mayAdminister(this.d.cfg, by, t.bot)) return tr('chat.access.adminOnly', { cmd: 'grant' });
     const a = arg.trim();
     const group = t.chatId < 0;
     if (!a || a.toLowerCase() === 'all') {
@@ -168,6 +177,7 @@ export class AccessCommands {
     const lines: string[] = [];
     for (const u of users) {
       const scopes = this.d.grants.revoke(t.bot, t.chatId, u.id!);
+      this.d.dropOwner?.(t.bot, t.chatId, u.id!);
       audit('grant.revoke', { bot: t.bot, chatId: t.chatId, userId: u.id, by, scopes: scopes.join(',') });
       const allowed = (this.d.cfg.allowedUsers ?? []).includes(u.id!);
       lines.push(
@@ -239,7 +249,7 @@ export class AccessCommands {
   private requestText(r: AccessRequest): string {
     const u = { id: r.userId, name: r.name };
     const where = r.chatId < 0 ? tr('chat.access.req.whereGroup', { id: r.chatId }) : tr('chat.access.req.wherePrivate');
-    const excerpt = r.text ? tr('chat.access.req.excerpt', { text: escapeHtml(r.text.replace(/\s+/g, ' ').slice(0, 200)) }) : '';
+    const excerpt = r.text ? tr('chat.access.req.excerpt', { text: escapeHtml(excerptOf(r.text)) }) : '';
     return tr('chat.access.req.text', {
       user: mentionHtml(u),
       id: r.userId,
@@ -256,10 +266,18 @@ export class AccessCommands {
 
   // ---------------------------------------------------------------- buttons
 
-  /** `gc:` (grant card) and `gr:` (request card) presses. `operator`: the presser is in allowedUsers. */
-  async onButton(data: string, userId: number, operator: boolean): Promise<string> {
+  /** The bot a `gc:` / `gr:` card belongs to. */
+  buttonBot(data: string): { bot: string; chatId: number } | undefined {
+    const [kind, tok] = data.split(':');
+    const c = kind === 'gc' ? this.cards.get(tok) : kind === 'gr' ? this.d.grants.request(tok) : undefined;
+    return c && { bot: c.bot, chatId: c.chatId };
+  }
+
+  /** `gc:` (grant card) and `gr:` (request card) presses: admins of the card's bot. */
+  async onButton(data: string, userId: number): Promise<string> {
     const [kind, tok, act = ''] = data.split(':');
-    if (!operator) return tr('chat.access.btn.onlyOperators');
+    const bot = this.buttonBot(data)?.bot;
+    if (bot && !mayAdminister(this.d.cfg, userId, bot)) return tr('chat.access.btn.onlyAdmins');
     if (kind === 'gc') return this.onGrantCard(tok, act, userId);
     if (kind === 'gr') return this.onRequestCard(tok, act, userId);
     return '';

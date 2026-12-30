@@ -141,6 +141,19 @@ export class GrantStore {
     return out;
   }
 
+  /** Every grant of the user, in all chats of `bot` (of all bots without one). */
+  revokeUser(userId: number, bot?: string): void {
+    const b = bot?.toLowerCase();
+    let hit = false;
+    for (const map of [this.s.chat, this.s.global]) {
+      for (const [k, users] of Object.entries(map)) {
+        if (b && k.split('/')[0].toLowerCase() !== b) continue;
+        if (users[userId]) hit = delete users[userId];
+      }
+    }
+    if (hit) this.save();
+  }
+
   list(bot?: string, chatId?: number): { bot: string; chatId: number | 'global'; userId: number; grant: Grant }[] {
     this.prune();
     const out: { bot: string; chatId: number | 'global'; userId: number; grant: Grant }[] = [];

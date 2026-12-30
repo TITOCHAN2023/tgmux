@@ -18,7 +18,7 @@ import { CAP_MAX, type RoleStore } from './store.js';
 
 const show = (t: string, max = 3500) => `<pre>${escapeHtml(t.length > max ? t.slice(0, max) + '\n…' : t)}</pre>`;
 
-export function roleCommand(roles: RoleStore, t: Target & { bot: string }, rawArg: string, by: number): string {
+export function roleCommand(roles: RoleStore, t: Target & { bot: string }, rawArg: string, by: number, admin = true): string {
   const bot = t.bot;
   const chatId = t.chatId;
   const m = rawArg.match(/^\s*(\S*)\s*([\s\S]*)$/)!;
@@ -74,6 +74,7 @@ export function roleCommand(roles: RoleStore, t: Target & { bot: string }, rawAr
         const d = roles.text(bot);
         return d ? tr('chat.role.team', { text: show(d) }) : tr('chat.role.teamNone');
       }
+      if (!admin && ['set', 'delete'].includes(s2)) return tr('chat.gate.needAdmin');
       if (s2 === 'set') {
         if (!tm[2].trim()) return tr('chat.role.teamSetUsage');
         roles.set(bot, undefined, tm[2], { by: who });
@@ -93,6 +94,7 @@ export function roleCommand(roles: RoleStore, t: Target & { bot: string }, rawAr
         const c = roles.cap(bot);
         return c ? tr('chat.role.cap', { cap: escapeHtml(c) }) : tr('chat.role.capNone', { n: CAP_MAX });
       }
+      if (!admin && ['set', 'clear'].includes(s2)) return tr('chat.gate.needAdmin');
       if (s2 === 'set') {
         if (!cm[2].trim()) return tr('chat.role.capSetUsage');
         try {
@@ -110,7 +112,7 @@ export function roleCommand(roles: RoleStore, t: Target & { bot: string }, rawAr
       return tr('chat.role.capUsage');
     }
     case 'profile':
-      return profileCommand(roles, t, rest, by);
+      return profileCommand(roles, t, rest, by, admin);
     default:
       return roleHelp();
   }
@@ -120,12 +122,13 @@ export function roleHelp(): string {
   return tr('chat.role.help');
 }
 
-function profileCommand(roles: RoleStore, t: Target & { bot: string }, arg: string, by: number): string {
+function profileCommand(roles: RoleStore, t: Target & { bot: string }, arg: string, by: number, admin: boolean): string {
   const bot = t.bot;
   const m = arg.match(/^\s*(\S*)\s*(\S*)\s*([\s\S]*)$/)!;
   const sub = m[1].toLowerCase();
   const name = m[2];
   const rest = m[3];
+  if (!admin && ['set', 'save', 'delete'].includes(sub)) return tr('chat.gate.needAdmin');
   try {
     switch (sub) {
       case 'list': {

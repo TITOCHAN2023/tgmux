@@ -70,7 +70,7 @@ export interface ReplyOpts {
   /** Time zone for clock times on the card (limit reset). Default: host. */
   timeZone?: string;
   /** Local images the answer shows as ![alt](/path) are sent after it when this allows the file. */
-  allowFile?: (file: string) => boolean;
+  allowFile?: (file: string) => string | undefined;
 }
 
 /** ---- chatcore: what finish() can say about how the turn ended. */
@@ -615,7 +615,7 @@ export class ReplyStream {
   private async sendImages(): Promise<void> {
     if (this.imagesSent || this.running || !this.opts.allowFile || !this.msgIds.length) return;
     this.imagesSent = true;
-    const files = markdownImagePaths(this.raw()).filter((f) => this.opts.allowFile!(f)).slice(0, 20);
+    const files = markdownImagePaths(this.raw()).slice(0, 20).flatMap((f) => this.opts.allowFile!(f) ?? []);
     await sendReplyFiles(this.tx, this.target, files, this.msgIds[this.msgIds.length - 1]).catch((e) => warn('send answer images', e?.description || e?.message || e));
   }
 

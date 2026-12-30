@@ -17,7 +17,7 @@ import { Manager, UserError } from './manager.js';
 import { handlePairMessage, PairLimiter } from './pairing.js';
 import { escapeHtml } from './render.js';
 import { isRichUnsupported, richState } from './rich.js';
-import type { Target } from './store.js';
+import { botOf, type Target } from './store.js';
 import type { ReplyRef } from './history/types.js';
 import type { DraftOpts, FileOpts, PhotoOpts, SendOpts, Transport } from './transport.js';
 import type { CommandMeta, RouteMessage } from './group/types.js';
@@ -281,6 +281,8 @@ export interface TelegramHooks {
   }) => void;
   /** Inline-button callbacks by data prefix (`<prefix>:...`), e.g. schedule claim; return the toast text. */
   callbacks?: Record<string, (data: string, userId: number) => Promise<string>>;
+  /** Bot and chat of whatever a button acts on: clients can send any button data, so it is checked. */
+  buttonOwner?: (data: string) => { bot: string; chatId: number } | undefined;
   // ---- multi-bot / automation (src/bots.ts, src/schedule/)
   /** Which configured bot this is; its allowedUsers override the global list. */
   bot?: { name: string; allowedUsers?: number[]; allowedBots?: number[]; ownIds?: () => Set<number> };
@@ -466,6 +468,11 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
   bot.on('callback_query:data', async (ctx) => {
     const data = ctx.callbackQuery.data;
+    const owner = hooks.buttonOwner?.(data);
+    if (owner && (owner.bot !== botOf({ chatId: 0, bot: hooks.bot?.name }) || (!allowed.has(ctx.from.id) && !/^g[cr]:/.test(data) && owner.chatId !== ctx.callbackQuery.message?.chat.id))) {
+      audit('button.refused', { bot: hooks.bot?.name, owner: owner.bot, userId: ctx.from.id, kind: data.split(':')[0] });
+      return ctx.answerCallbackQuery({ text: t('chat.tg.unauthorized') });
+    }
     // ---- chat features: guests may press some buttons (feedback, send buttons, questions); grant cards check operate themselves.
     const ch = hooks.chat;
     if (ch) {
@@ -501,7 +508,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       const target = manager.sessionTarget(data.slice(5));
       if (!target) return ctx.answerCallbackQuery({ text: t('chat.tg.sessionClosed') });
       await ctx.answerCallbackQuery({ text: t('chat.tg.termGenerating') });
-      await sendTermLink(bot, tx, manager, target, ctx.callbackQuery.message?.chat.type === 'private', ctx.from.id);
+      await sendTermLink(bot, tx, manager, target, ctx.from.id);
       return;
     }
     return ctx.answerCallbackQuery({ text: await manager.onButton(data, ctx.from.id, [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') || ctx.from.username) });
@@ -594,6 +601,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
 
     // chat features: guests (grants, oncall, p2pOpen) may talk; unauthorised @ in a group opens a request card.
     let verdict: Verdict = { ok: isOperator, operator: isOperator, via: isOperator ? 'operator' : undefined };
+    if (ch && isOperator && msg.chat.type !== 'private') ch.talk(target, msg.from.id, true); // defaultOncall: a user of the bot speaks here
     if (ch && !isOperator) {
       verdict = ch.talk(target, msg.from.id, false);
       if (!verdict.ok) {
@@ -663,7 +671,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
             else out = await manager.command(target, name, m[2].trim(), { id: msg.from!.id }).catch((e) => escapeHtml(e?.message || String(e)));
             if (out) await tx.send(target, out).catch(() => {});
             if (out === undefined) {
-              const refused = ch.passthrough(target, name, verdict);
+              const refused = ch.passthrough(target, m[1].toLowerCase(), verdict);
               if (refused) {
                 await tx.send(target, refused).catch(() => {});
                 continue;
@@ -709,7 +717,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
       }
     }
     if (cmd?.[1].toLowerCase() === 'term') {
-      await sendTermLink(bot, tx, manager, target, msg.chat.type === 'private', msg.from.id);
+      await sendTermLink(bot, tx, manager, target, msg.from.id);
       return;
     }
     if (cmd?.[1].toLowerCase() === 'admin') {
@@ -747,7 +755,8 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
         return;
       }
       // Unknown command: pass through to Claude as-is (e.g. its own slash commands in tmux mode).
-      const refused = ch?.passthrough(target, cmd[1].toLowerCase(), verdict);
+      // The whole name (`/add-dir`, `/plugin:cmd`), which the command pattern above cuts at the first "-" or ":".
+      const refused = ch?.passthrough(target, (text.match(/^\/([\w:-]+)/)?.[1] ?? cmd[1]).toLowerCase(), verdict);
       if (refused) {
         await tx.send(target, refused);
         return;
@@ -1068,7 +1077,7 @@ export class CommandMenus {
 }
 
 /** /term: the writable link is a credential, so it only ever goes to the requester's private chat. */
-async function sendTermLink(bot: Bot, tx: Transport, manager: Manager, target: Target, isPrivate: boolean, userId: number): Promise<void> {
+async function sendTermLink(bot: Bot, tx: Transport, manager: Manager, target: Target, userId: number): Promise<void> {
   let link: { url: string; minutes: number };
   try {
     link = await manager.termLink(target, userId);
@@ -1077,7 +1086,8 @@ async function sendTermLink(bot: Bot, tx: Transport, manager: Manager, target: T
     return;
   }
   const html = t('chat.tg.term.html', { minutes: link.minutes, url: escapeHtml(link.url) }) + loopbackHint(link.url);
-  if (isPrivate) {
+  // The session may have moved to a group since the button was sent: only the chat with this person counts.
+  if (target.chatId === userId) {
     await tx.send(target, html);
     return;
   }

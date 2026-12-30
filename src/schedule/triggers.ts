@@ -1,7 +1,7 @@
 import { t } from '../i18n/index.js';
 import { withTargetLocale } from '../i18n/resolve.js';
 import { log, warn } from '../log.js';
-import type { Target } from '../store.js';
+import { botOf, type Target } from '../store.js';
 import type { DraftOpts, FileOpts, PhotoOpts, SendOpts, Transport } from '../transport.js';
 import type { ReplyRef } from '../history/types.js';
 import { DEFAULT_TRIGGER_DEBOUNCE_MS, DEFAULT_TRIGGER_PER_HOUR, type Schedule, type Scheduler } from './scheduler.js';
@@ -16,6 +16,8 @@ import { DEFAULT_TRIGGER_DEBOUNCE_MS, DEFAULT_TRIGGER_PER_HOUR, type Schedule, t
  *
  * Guards:
  * - a task never fires on messages of its own bot (no self-trigger);
+ * - only what the task's own bot could read counts: messages it received, and posts of this
+ *   daemon's other bots in a group it is in (never another bot's private chat);
  * - only allowed senders count: allowed users of the task's bot, this daemon's bots, and
  *   the bot's `allowedBots`; strangers in a group never trigger anything;
  * - the task needs a creator (a Telegram user) who is still allowed;
@@ -65,6 +67,8 @@ export interface TriggerDeps {
   fromBotMatches: (ref: string, from: ObservedMessage['from']) => boolean;
   /** Is the task's creator still allowed? */
   creatorAllowed: (s: Schedule) => boolean;
+  /** Is this bot in the group? undefined = cannot tell (then: did it receive or post something there). */
+  present?: (bot: string, chatId: number) => boolean | undefined | Promise<boolean | undefined>;
   /** Post a short notice into the task's chat (rate limit hit). */
   notice?: (s: Schedule, text: string) => Promise<void>;
 }
@@ -81,6 +85,8 @@ export class MessageTriggers {
   private chatHits = new Map<string, number[]>();
   private seen = new Map<string, number>();
   private warned = new Map<string, number>();
+  /** `<bot>/<group>`: the bot received or posted something there. */
+  private active = new Set<string>();
   private now: () => number;
 
   constructor(private d: TriggerDeps) {
@@ -89,30 +95,44 @@ export class MessageTriggers {
 
   /** Feed one message. Cheap when the chat has no triggers. */
   observe(m: ObservedMessage): void {
+    const seer = botOf(m.target);
+    if (m.target.chatId < 0) this.active.add(`${seer}/${m.target.chatId}`);
     const text = m.text?.trim();
     if (!text) return;
     const tasks = this.d.scheduler.all().filter((s) => s.onMessage && s.state === 'active' && s.enabled && s.target.chatId === m.target.chatId);
     if (!tasks.length) return;
-    // The same Telegram message is seen by every bot of the daemon that is in the group.
+    // Once per bot: every bot of the daemon in the group gets its own copy, a task counts its bot's.
     if (m.messageId !== undefined && !m.from.ownBot) {
-      const k = `${m.target.chatId}:${m.messageId}`;
+      const k = `${seer}/${m.target.chatId}:${m.messageId}`;
       if (this.seen.has(k)) return;
       this.seen.set(k, this.now());
       if (this.seen.size > 5000) this.seen.delete(this.seen.keys().next().value!);
     }
     for (const s of tasks) {
       try {
-        if (this.matches(s, m, text)) this.enqueue(s, m);
+        if (!this.matches(s, m, text)) continue;
+        const ok = m.from.ownBot === undefined || this.reads(botOf(s.target), m.target.chatId);
+        if (ok === true) this.enqueue(s, m);
+        else if (ok) void ok.then((y) => y && this.enqueue(s, m)).catch((e) => warn(`trigger ${s.id}`, e?.message || e));
       } catch (e: any) {
         warn(`trigger ${s.id}`, e?.message || e);
       }
     }
   }
 
+  /** Could `bot` read what another local bot posted in this chat? (chat 0: the console, shared by all bots) */
+  private reads(bot: string, chatId: number): boolean | Promise<boolean> {
+    if (chatId >= 0) return chatId === 0;
+    const known = (v: boolean | undefined) => v ?? this.active.has(`${bot}/${chatId}`);
+    const v = this.d.present?.(bot, chatId);
+    return v instanceof Promise ? v.then(known, () => known(undefined)) : known(v);
+  }
+
   private matches(s: Schedule, m: ObservedMessage, text: string): boolean {
     const t = s.onMessage!;
     if (s.target.threadId !== undefined && (m.target.threadId ?? 0) !== s.target.threadId) return false;
-    const taskBot = s.target.bot ?? '';
+    const taskBot = botOf(s.target);
+    if (m.from.ownBot === undefined && botOf(m.target) !== taskBot) return false;
     // No self-trigger: the task's own bot posting (e.g. its own reply) never fires it.
     if (m.from.ownBot !== undefined && m.from.ownBot === taskBot) return false;
     if (t.fromBot) {

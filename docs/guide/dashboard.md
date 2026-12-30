@@ -41,7 +41,7 @@ With an https `dashboard.publicUrl`, Telegram users can log in through a Mini Ap
 
 | Role | How | Can |
 |---|---|---|
-| owner | Token link from `tgmux dashboard` | Everything, including the [host terminal](#host-terminal), adding bots, and [what only the host decides](security.md) |
+| owner | Token link from `tgmux dashboard`, or [code and device key](#log-in-with-code-and-device-key) | Everything, including the [host terminal](#host-terminal), adding bots, and [what only the host decides](security.md) |
 | admin | Mini App login by a user in `admins`, global or of the bot it was opened from | Management. An admin of single bots only changes those bots |
 | viewer | Mini App login by an allowed user, only with `dashboard.miniApp.viewers: true` | Read-only pages |
 
@@ -52,7 +52,33 @@ With an https `dashboard.publicUrl`, Telegram users can log in through a Mini Ap
 }
 ```
 
-Removing someone from `admins` or `allowedUsers` takes effect on their next request. `tgmux dashboard rotate` logs everyone out. API and security details: [docs/dashboard-api.md](../dashboard-api.md).
+Removing someone from `admins` or `allowedUsers` takes effect on their next request. "Log out" ends the session for good, copies of the cookie and terminal links made in it included. `tgmux dashboard rotate` logs everyone out. API and security details: [docs/dashboard-api.md](../dashboard-api.md).
+
+## Log in with code and device key
+
+For when no terminal is at hand to run `tgmux dashboard`: the login page takes a 6-digit code from an authenticator app **and** a device key (passkey) of an enrolled phone or computer. Both are needed every time. The login gives the same rights as the token link.
+
+It is off until you set it up in a terminal of the host (SSH or local). The bot, the dashboard and commands run inside a bot session cannot.
+
+1. The dashboard needs an https domain: `tgmux dashboard url dash.example.com`. Device keys do not work with an IP address or plain http; `http://localhost:<port>` works on the host itself or through an SSH tunnel to the same port.
+2. `tgmux dashboard otp setup` shows a secret, once. Add it to the authenticator app and type the code it shows.
+3. The command then prints a link that is valid for 10 minutes and works once. Check that it starts with your own address, open it on the device and create the key.
+4. The device and the terminal show the same number. Type `y`.
+
+| Command (on the host) | Effect |
+|---|---|
+| `tgmux dashboard otp` | Is it on, for which address, is it locked |
+| `tgmux dashboard otp add [name]` | Enrol another device |
+| `tgmux dashboard otp devices` | List the devices |
+| `tgmux dashboard otp remove <id>` | Remove one; browsers logged in with it are logged out |
+| `tgmux dashboard otp off` | Delete the secret and all devices; browsers logged in this way are logged out |
+
+- Every login, every lockout and every device added or removed is reported to the global admins in Telegram and written to the audit log.
+- 5 failures block an address for 10 minutes. 20 failures from anywhere lock this login for everybody, for 5 minutes at first and up to an hour if it goes on. The token link keeps working.
+- The keys belong to the address they were made for. After changing `dashboard.publicUrl`, run `off` and `setup` again.
+- The form is not shown in the Telegram Mini App.
+
+Lost phone, threat model: [Security](security.md#login-with-code-and-device-key).
 
 ## Pages
 
@@ -72,7 +98,7 @@ Overview, workbench, sessions, closed sessions, terminal, monitor room, history,
 
 A shell on the host with the permissions of the daemon's user, for troubleshooting and repairs. It runs any command, so it is locked three times:
 
-1. **Token login only.** Only an owner (the link from `tgmux dashboard`) has the Terminal page. The dashboard opened in Telegram does not.
+1. **Owner login only.** Only an owner (the link from `tgmux dashboard`, or code and device key) has the Terminal page. The dashboard opened in Telegram does not.
 2. **Off by default, turned on at the host.** `tgmux dashboard shell on <Telegram id>`, typed in a terminal of the host (SSH or local), registers a global admin (`admins` in `config.json`) who can confirm it. The bot, the dashboard and commands run inside a bot session cannot.
 3. **Confirmed each time.** "Ask to unlock" shows a number and sends a card with the asking address and browser to every registered admin. One of them presses the same number within 3 minutes. A wrong number refuses the request.
 

@@ -74,7 +74,7 @@ export default {
   group: 'staff',
   role: 'admin',
   mount(root) {
-    const cols = ['ID', t('agents.col.command'), t('agents.col.binary'), t('agents.col.bots'), t('agents.col.description'), ''];
+    const cols = ['ID', ...(can.global() ? [t('agents.col.command'), t('agents.col.binary')] : []), t('agents.col.bots'), t('agents.col.description'), ''];
     ui = { h: head('Agents'), form: el('div', { class: 'box', hidden: true }), t: table(cols), more: table(cols) };
     ui.absent = el('details', { class: 'raw' }, el('summary'), ui.more.wrap);
     root.append(ui.h, ui.form, ui.t.wrap, ui.absent, el('p', { class: 'muted small', text: can.owner() ? t('agents.noteOwner') : t('agents.noteAdmin') }));
@@ -87,22 +87,22 @@ export default {
       const users = bots.bots.filter((b) => b.defaultAgent === a.id).map((b) => b.name);
       return el('tr', {},
         el('td', {}, el('div', { class: 'mono', text: a.id }), a.default ? el('span', { class: 'tag', text: t('common.default') }) : null, a.modelProxy ? el('span', { class: 'tag', text: t('nav.model-proxy') }) : null),
-        el('td', { class: 'mono path', text: a.command }),
-        el('td', { class: 'mono path' }, a.path ? a.path : el('span', { class: 'error', text: t('agents.notFound') })),
+        ...(can.global() ? [el('td', { class: 'mono path', text: a.command }), el('td', { class: 'mono path' }, a.path ? a.path : el('span', { class: 'error', text: t('agents.notFound') }))] : []),
         el('td', { text: users.join(t('agents.listSep')) || (a.default ? t('agents.globalDefault') : '') }),
         el('td', { text: a.description || '' }),
         el('td', { class: 'actions' },
           can.owner() ? button(t('common.edit'), () => openForm(a, false, reload)) : null,
           can.owner() ? button(t('agents.copy'), () => openForm(a, true, reload)) : null,
-          !a.default && a.path && can.admin() ? button(t('agents.setDefault'), () => act(() => api('/api/settings/patch', { method: 'POST', body: { ops: [{ path: 'defaultAgent', value: a.id }] } })).then(reload)) : null),
+          !a.default && a.path && can.global() ? button(t('agents.setDefault'), () => act(() => api('/api/settings/patch', { method: 'POST', body: { ops: [{ path: 'defaultAgent', value: a.id }] } })).then(reload)) : null),
       );
     };
-    const here = agents.filter((a) => a.path);
-    const absent = agents.filter((a) => !a.path);
+    // Admins of single bots get names only.
+    const here = agents.filter((a) => a.path || !can.global());
+    const absent = agents.filter((a) => !here.includes(a));
     ui.t.tbody.replaceChildren(...here.map(row));
     ui.more.tbody.replaceChildren(...absent.map(row));
     ui.absent.hidden = !absent.length;
     ui.absent.firstChild.textContent = t('agents.absent', { n: absent.length });
-    ui.h.meta.textContent = t('agents.installed', { n: here.length });
+    if (can.global()) ui.h.meta.textContent = t('agents.installed', { n: here.length });
   },
 };

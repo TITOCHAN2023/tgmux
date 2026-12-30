@@ -43,7 +43,7 @@ test('stranger: request card → admin approves → message re-delivered; guests
   const card = await e.waitMsg(/對話申請/, { chat: PLAIN });
   // the stranger cannot approve themselves
   const self = await e.press(card, /授權本群對話/, STRANGER);
-  assert.match(self, /未授權|allowedUsers/);
+  assert.match(self, /未授權|管理者/);
   const ok = await e.press(card, /授權本群對話/);
   assert.match(ok, /已授權/);
   await e.waitMsg(/已授權/, { chat: PLAIN });

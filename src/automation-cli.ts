@@ -9,6 +9,7 @@ import { sessionAuthFromEnv } from './turn-cred.js';
 import { readHostToken } from './api/tokens.js';
 import { formatResult, parseScheduleArgv, scheduleUsage } from './schedule/commands.js';
 import { t } from './i18n/index.js';
+import { startedByBot } from './host-only.js';
 import { workflowClient } from './workflow/commands.js';
 import { loadConfig } from './config.js';
 import { workflowsDir } from './data-wiring.js';
@@ -20,8 +21,11 @@ function sessionAuth(): { session: string; secret: string; turn?: string } | und
 }
 
 /** Session credentials inside a session; on the host, the host credential (src/api/tokens.ts). */
-function callerAuth(): Record<string, string | undefined> {
-  return sessionAuth() ?? { host: readHostToken(paths.run) };
+function callerAuth(cmd: string): Record<string, string | undefined> {
+  const auth = sessionAuth();
+  // A session that dropped its own credential does not become the host.
+  if (!auth && startedByBot()) throw new Error(t('cli.hostOnly.bot', { cmd }));
+  return auth ?? { host: readHostToken(paths.run) };
 }
 
 export async function scheduleCmd(args: string[]): Promise<number> {
@@ -37,7 +41,7 @@ export async function scheduleCmd(args: string[]): Promise<number> {
     return 1;
   }
   const { json, ...rest } = req;
-  const res = await callIpc(paths.sock, { op: 'schedule', ...callerAuth(), ...rest }, 120_000);
+  const res = await callIpc(paths.sock, { op: 'schedule', ...callerAuth('tgmux schedule'), ...rest }, 120_000);
   console.log(json ? JSON.stringify(res, null, 2) : formatResult(req.action, res));
   return 0;
 }
@@ -96,7 +100,7 @@ export async function renameCmd(args: string[]): Promise<number> {
 export async function workflowCmd(args: string[]): Promise<number> {
   return workflowClient(args, {
     call: (req) => callIpc(paths.sock, req as any, 120_000),
-    sessionAuth: () => callerAuth() as Record<string, string>,
+    sessionAuth: () => callerAuth('tgmux workflow') as Record<string, string>,
     dir: () => {
       try {
         return workflowsDir(loadConfig(), paths.home);

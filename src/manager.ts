@@ -2,14 +2,19 @@ import { AdapterRunner } from './adapters/glue/adapter-runner.js';
 import { loopbackHint } from './dashboard/public-url.js';
 import { hasCliAdapter } from './adapters/glue/available.js';
 import { adapterCliFor, driverKind } from './config.js';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { audit } from './audit.js';
 // ---- events (src/events.ts)
 import { events, promptSubmit, toolFinished, toolStarted, turnEnded, whereOf } from './events.js';
-import { isAdmin } from './admin.js';
-import { opt } from './access/opts.js';
+import { allowedFor, isAdmin, mayAdminister } from './admin.js';
+import { runsSandboxed } from './access/opts.js';
+import { sandboxDir, sandboxRoots, sandboxTmp } from './runners/sandbox.js';
+import { endLogin, resumeLogins } from './runners/sandbox-login.js';
+import { stageFiles } from './runners/stage.js';
+import { botEntry, opt } from './access/opts.js';
 import { contextPct, gitBranch, runtimeText, type Runtime } from './runtime-info.js';
 import { contextWindowFor } from './runtime-info.js';
 import type { ChatManagerHooks } from './chatcmd/types.js';
@@ -62,6 +67,9 @@ interface Live {
   gen: number;
   /** Telegram user who sent the message that started the current turn. */
   callerId?: number;
+  /** Who started the turn (answers its questions), and everybody who wrote into it. */
+  starterId?: number;
+  people?: number[];
   /** Usage reported during the open reply, and for the reply that just ended. */
   turnUsage?: UsageTotals;
   turnCtx?: { used: number; window?: number };
@@ -184,7 +192,7 @@ const NULL_TX: Transport = {
 
 export { scrubEnv } from './env.js';
 import { scrubEnv } from './env.js';
-import { withSandboxRo, type SessionExtender } from './extension.js'; // ---- extensions
+import { sessionSandbox, type SessionExtender } from './extension.js'; // ---- extensions
 
 export class Manager {
   private live = new Map<string, Live>();
@@ -379,7 +387,6 @@ export class Manager {
       prompt += `\n\n[User attached files]\n${m.attachments.map((p) => `- ${p}`).join('\n')}`;
     }
     if (!prompt) return;
-    if (m.fromId) live.callerId = m.fromId;
     if (rec.lastPrompt !== prompt || (m.fromId && rec.callerId !== m.fromId)) this.store.update(rec, { lastPrompt: prompt, ...(m.fromId ? { callerId: m.fromId } : {}) });
 
     // Budgets (src/usage/budget.ts): at 100% new turns wait for the next day or an admin's /budget override.
@@ -402,6 +409,13 @@ export class Manager {
     if (extra && !this.sendMode.send) prompt = `${extra}\n\n${prompt}`;
     const sendInfo = { text: m.text, sender: m.from ?? (m.fromId ? { id: m.fromId } : undefined), chat: m.chat, attachments: m.attachments, context, messageId: m.messageId, automated: !!m.auto, silent: !!m.auto?.silent, direct: !!m.direct };
     const joining = live.busy && !(this.sendMode.send && live.reply && !live.reply.running && !m.auto?.silent);
+    // Whose turn it is: a new turn takes its own sender (or nobody), one that joins never raises it.
+    live.callerId = live.busy ? this.lesserCaller(live.callerId, m.fromId, botOf(m.target)) : m.fromId;
+    if (!live.busy) {
+      live.starterId = m.fromId;
+      live.people = [];
+    }
+    if (m.fromId && !live.people?.includes(m.fromId)) live.people = [...(live.people ?? []), m.fromId];
     this.sendMode.beginTurn(live, sendInfo, joining);
     if (m.auto?.silent && !live.busy) {
       live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0, silent: true });
@@ -457,6 +471,34 @@ export class Manager {
     return this.live.get(sessionId)?.callerId;
   }
 
+  /** Everybody who wrote into the session's current turn: work for another bot needs all of them to be allowed there. */
+  peopleOf(sessionId: string): number[] {
+    return this.live.get(sessionId)?.people ?? [];
+  }
+
+  /** Of two people in one turn, the one with fewer rights; nobody (automation) has the fewest. */
+  private lesserCaller(cur: number | undefined, next: number | undefined, bot: string): number | undefined {
+    const rank = (u?: number) => (!u ? 0 : isAdmin(this.cfg, u, bot) ? 3 : this.operates(u, bot) ? 2 : 1);
+    return rank(next) <= rank(cur) ? next : cur;
+  }
+
+  private operates(userId: number, bot: string): boolean {
+    return (allowedFor(this.cfg, bot) ?? []).includes(userId) || isAdmin(this.cfg, userId, bot) || !!botEntry(this.cfg, bot)?.allowedBots?.includes(userId);
+  }
+
+  /** May this person answer what the session asks: users of the bot, or the guest whose turn it is. */
+  private mayAnswer(target: Target, starterId: number | undefined, userId: number | undefined): boolean {
+    return userId === undefined || this.operates(userId, botOf(target)) || starterId === userId;
+  }
+
+  /** Chat of the session, prompt or question a button belongs to. */
+  buttonOwner(data: string): Target | undefined {
+    const [kind, id] = data.split(':');
+    if (kind === 'sb') return this.sendMode.buttonOwner(id)?.target;
+    if (kind === 'aq') return this.questions.get(id)?.target;
+    return (this.asks.get(id) ?? this.store.get(id))?.target;
+  }
+
   /** Working directory a new message in `target` would use (schedule preconditions). */
   cwdFor(target: Target): string {
     return this.store.activeFor(keyOf(target))?.cwd ?? this.prefCwd(keyOf(target));
@@ -510,6 +552,7 @@ export class Manager {
             .join('\n');
           return `${want ? `${t('core.manager.agent.unknown', { agent: escapeHtml(want) })}\n\n` : ''}${t('core.manager.agent.current', { agent: escapeHtml(cur), list })}`;
         }
+        if (from && this.escapes(target, target, want) && !mayAdminister(this.cfg, from.id, botOf(target))) return t('core.sandbox.leave', { agent: escapeHtml(want) });
         this.store.setPrefs(key, { agent: want });
         if (rec) await this.closeSession(rec);
         const r = this.createSession(target);
@@ -523,7 +566,10 @@ export class Manager {
       }
       case 'term': {
         const l = await this.termLink(target, from?.id);
-        return t('core.manager.term.link', { n: l.minutes, url: escapeHtml(l.url) }) + loopbackHint(l.url);
+        const html = t('core.manager.term.link', { n: l.minutes, url: escapeHtml(l.url) }) + loopbackHint(l.url);
+        if (!from || target.chatId === from.id) return html;
+        // The link is a credential: a group (command cascade, card button) never sees it.
+        return this.tx.send({ chatId: from.id, bot: botOf(target) }, html).then(() => t('chat.tg.term.sentDm'), () => t('chat.tg.term.cannotDm'));
       }
       case 'close': {
         if (!rec) return t('core.manager.noSessionHere');
@@ -556,8 +602,14 @@ export class Manager {
 
   private async onButtonIn(data: string, userId?: number, userName?: string): Promise<string> {
     const [kind, id, key] = data.split(':');
-    if (kind === 'aq') return this.onAskButton(id, key);
+    if (kind === 'aq') {
+      const q = this.questions.get(id);
+      if (q && !this.mayAnswer(q.target, this.live.get(q.sessionId)?.starterId, userId)) return t('core.manager.ask.notYours');
+      return this.onAskButton(id, key);
+    }
     if (kind === 'rs') return this.resumeButton(id);
+    const sb = kind === 'sb' ? this.sendMode.buttonOwner(id) : undefined;
+    if (sb && !this.mayAnswer(sb.target, sb.starterId, userId)) return t('core.manager.ask.notYours');
     if (kind === 'sb') return this.sendMode.onButton(id, key, userId); // sendmode: `tgmux send --buttons`
     if (kind === 'stop') {
       const live = this.live.get(id);
@@ -566,7 +618,7 @@ export class Manager {
       this.display.poke(live.rec);
       return t('core.manager.btn.stopping');
     }
-    if (kind === 'shot' || kind === 'disp' || kind === 'retry') return this.displayButton(kind, id, key);
+    if (kind === 'shot' || kind === 'disp' || kind === 'retry') return this.displayButton(kind, id, key, userId);
     if (kind === 'restart') {
       // 🔄 on a stalled reply (src/status.ts): same as /restart in that session's chat.
       const rec = this.store.get(id);
@@ -827,6 +879,12 @@ export class Manager {
     const text = m.text.trim();
     if (!text) return false;
     const key = keyOf(m.target);
+    // Somebody else's question: their text neither answers it nor is typed into the open dialog.
+    const open = m.auto ? undefined : ([...this.asks.values()].find((a) => keyOf(a.target) === key) ?? [...this.questions.values()].find((q) => keyOf(q.target) === key));
+    if (open && !this.mayAnswer(open.target, this.live.get(open.sessionId)?.starterId, m.fromId)) {
+      await this.tx.send(m.target, t('core.manager.ask.waitOthers'), m.messageId ? { replyTo: m.messageId } : {}).catch(() => {});
+      return true;
+    }
     if (!m.auto && (await this.denyByText(m, text))) return true; // ---- chatcore
     for (const q of this.questions.values()) {
       if (keyOf(q.target) !== key) continue;
@@ -892,14 +950,17 @@ export class Manager {
     }
   }
 
-  /** ---- chatcore: may a reply attach this local file (Markdown image)? Same rule as `tgmux send --files`. */
-  private mayPostFile(rec: SessionRec, file: string): boolean {
+  /** ---- chatcore: the file a reply may attach for this path (Markdown image). Same rule as `tgmux send --files`. */
+  private mayPostFile(rec: SessionRec, file: string): string | undefined {
     try {
-      if (!fs.statSync(file).isFile() || fs.statSync(file).size > MAX_UPLOAD) return false;
-      this.checkSendFiles(rec, [file]);
-      return true;
+      const staged = this.stageSendFiles(rec, [file]);
+      if (staged) {
+        setTimeout(() => staged.done(), 10 * 60_000).unref();
+        return staged.files[0];
+      }
+      return fs.statSync(file).isFile() && fs.statSync(file).size <= MAX_UPLOAD ? file : undefined;
     } catch {
-      return false;
+      return undefined;
     }
   }
 
@@ -1031,7 +1092,7 @@ export class Manager {
       case 'resume':
         return this.resumeCommand(target, arg);
       case 'retry':
-        return this.retry(target);
+        return this.retry(target, from?.id);
       case 'rename': {
         if (!rec) return t('core.manager.noSession');
         const title = arg.replace(/\s+/g, ' ').trim().slice(0, 64);
@@ -1049,7 +1110,7 @@ export class Manager {
       case 'restart':
         return this.restart(target);
       case 'fork':
-        return this.fork(target, arg);
+        return this.fork(target, arg, from?.id);
       case 'forklist':
         return this.forkList(target);
       case 'cot':
@@ -1177,7 +1238,7 @@ export class Manager {
     return lines.join('\n');
   }
 
-  private async retry(target: Target): Promise<string> {
+  private async retry(target: Target, by?: number): Promise<string> {
     const rec = this.store.activeFor(keyOf(target));
     if (!rec) return t('core.manager.noSession');
     if (!rec.lastPrompt) return t('core.manager.retry.nothing');
@@ -1186,7 +1247,7 @@ export class Manager {
     if (live.lastRetryAt && Date.now() - live.lastRetryAt < 10_000) return t('core.manager.retry.tooSoon');
     live.lastRetryAt = Date.now();
     await this.tx.send(target, t('core.manager.retry.resending', { text: escapeHtml(snippet(rec.lastPrompt, 80)) }));
-    void this.onMessage({ target, text: rec.lastPrompt, fromId: live.callerId }).catch((e) => warn('retry', e?.message));
+    void this.onMessage({ target, text: rec.lastPrompt, fromId: by ?? live.callerId }).catch((e) => warn('retry', e?.message));
     return '';
   }
 
@@ -1217,7 +1278,7 @@ export class Manager {
       : t('core.manager.restart.fresh');
   }
 
-  private async fork(target: Target, task: string): Promise<string> {
+  private async fork(target: Target, task: string, by?: number): Promise<string> {
     const parent = this.store.activeFor(keyOf(target));
     if (!parent) return t('core.manager.fork.noSession');
     if (!task.trim()) return t('core.manager.fork.usage');
@@ -1227,7 +1288,7 @@ export class Manager {
       // botmux: a busy source waits; the fork runs from the context after this turn.
       // The queue lives in state.json (deduped), so a daemon restart does not lose it.
       const q = parent.pendingForks ?? [];
-      const item = { target: { chatId: target.chatId, threadId: target.threadId, bot: botOf(target) }, task: task.trim() };
+      const item = { target: { chatId: target.chatId, threadId: target.threadId, bot: botOf(target) }, task: task.trim(), ...(by ? { by } : {}) };
       const dup = q.some((f) => keyOf(f.target) === keyOf(item.target) && f.task === item.task);
       if (!dup) {
         this.store.update(parent, { pendingForks: [...q, { ...item, at: Date.now() }].slice(-20) });
@@ -1238,7 +1299,7 @@ export class Manager {
         ? t('core.manager.fork.dupQueued', { n })
         : t('core.manager.fork.queued', { id: parent.id.slice(0, 8), n });
     }
-    return this.forkFrom(parent, target, task.trim(), false);
+    return this.forkFrom(parent, target, task.trim(), false, by);
   }
 
   /** Work deferred until the turn ends: queued /fork requests and a /rename for the CLI. */
@@ -1258,7 +1319,7 @@ export class Manager {
         continue;
       }
       try {
-        const msg = await this.forkFrom(rec, f.target, f.task, false);
+        const msg = await this.forkFrom(rec, f.target, f.task, false, f.by);
         if (msg) await this.tx.send(f.target, msg);
       } catch (e: any) {
         await this.tx.send(f.target, escapeHtml(t('core.manager.fork.failed', { error: e instanceof UserError ? e.message : e?.message || String(e) }))).catch(() => {});
@@ -1352,7 +1413,7 @@ export class Manager {
    * Start a new session that inherits `parent`'s context (native CLI fork when possible,
    * otherwise a summary of recent history), in a new forum topic when the chat supports it.
    */
-  private async forkFrom(parent: SessionRec, here: Target, task: string, viaResume: boolean): Promise<string> {
+  private async forkFrom(parent: SessionRec, here: Target, task: string, viaResume: boolean, by?: number): Promise<string> {
     const spec = this.cfg.agents[parent.agent];
     if (!spec) throw new UserError(t('core.manager.fork.agentGone', { agent: parent.agent }));
     const native = !!parent.cliSessionId && canForkNatively(spec);
@@ -1391,7 +1452,7 @@ export class Manager {
     // Announce before the first turn starts, so the reply lands below it.
     await this.tx.send(dest, intro).catch(() => {});
     const prompt = native ? task : await this.forkSummaryPrompt(parent, task);
-    if (prompt) void this.onMessage({ target: dest, text: prompt, fromId: this.live.get(parent.id)?.callerId }).catch((e) => warn('fork', e?.message));
+    if (prompt) void this.onMessage({ target: dest, text: prompt, fromId: by ?? this.live.get(parent.id)?.callerId }).catch((e) => warn('fork', e?.message));
     return newTopic ? t('core.manager.fork.done', { name: escapeHtml(name), id: rec.id.slice(0, 8) }) : '';
   }
 
@@ -1837,12 +1898,12 @@ export class Manager {
     return err ? escapeHtml(err) : '';
   }
 
-  private async displayButton(kind: string, id: string, key?: string): Promise<string> {
+  private async displayButton(kind: string, id: string, key?: string, by?: number): Promise<string> {
     const rec = this.store.get(id);
     if (!rec || rec.status !== 'active') return t('core.manager.sessionClosed');
     const live = this.live.get(id);
     if (kind === 'retry') {
-      const out = await this.retry(rec.target);
+      const out = await this.retry(rec.target, by);
       return out ? out.replace(/<[^>]+>/g, '').slice(0, 180) : t('core.manager.display.resent');
     }
     if (kind === 'disp') {
@@ -1905,7 +1966,21 @@ export class Manager {
     }
     if (req.op === 'send') {
       if (rec.status !== 'active') throw new Error('session is closed');
-      this.checkSendFiles(rec, req.files);
+      const staged = this.stageSendFiles(rec, req.files);
+      if (staged) {
+        try {
+          return await this.ipcSend(rec, { ...req, files: staged.files });
+        } finally {
+          staged.done();
+        }
+      }
+      return this.ipcSend(rec, req);
+    }
+    throw new Error('unknown op');
+  }
+
+  private async ipcSend(rec: SessionRec, req: Extract<IpcRequest, { op: 'send' }>): Promise<unknown> {
+    {
       // ---- sendmode: new-style sends (response kinds, mentions, buttons); the old shape below stays for old clients
       if (req.v === 2) {
         try {
@@ -1945,7 +2020,6 @@ export class Manager {
       events.emit('agent.send', { ...whereOf(rec, botOf(rec.target)), text: req.text, files: req.files, responseKind: req.kind, dm: req.dm !== undefined || undefined, turnId });
       return { sent: true, ...(req.dm !== undefined ? { dm: target.chatId } : {}) };
     }
-    throw new Error('unknown op');
   }
 
   /**
@@ -1967,6 +2041,7 @@ export class Manager {
 
   /** Reconnect to tmux sessions that survived a daemon restart, and pick up turns that were in flight. */
   async restore(): Promise<void> {
+    resumeLogins();
     for (const rec of this.store.listActive()) {
       // Pollers start before restore() (multi-bot daemons start every bot first): a message that
       // arrived in that window already opened a turn and a card. Its rec.turn is not a leftover,
@@ -2003,6 +2078,9 @@ export class Manager {
   private async resumeTurn(rec: SessionRec, alive: boolean): Promise<void> {
     const turn = rec.turn!;
     const live = this.liveOf(rec);
+    live.callerId = turn.callerId;
+    live.starterId = turn.starterId;
+    live.people = turn.people;
     const snap: ReplySnapshot = { startedAt: turn.startedAt, msgIds: turn.msgIds ?? [], ...(turn.draftId ? { draftId: turn.draftId } : {}) };
     const claude = driverKind(this.cfg.agents[rec.agent]) === 'claude-tmux';
     // ---- sendmode: no transcript to replay. A screen agent still running keeps its card and the
@@ -2087,6 +2165,9 @@ export class Manager {
       msgIds: s.msgIds,
       ...(s.draftId && reply.native() ? { draftId: s.draftId } : {}),
       ...(live.replyTo !== undefined ? { replyTo: live.replyTo } : prev?.replyTo !== undefined ? { replyTo: prev.replyTo } : {}),
+      ...(live.callerId ? { callerId: live.callerId } : {}),
+      ...(live.starterId ? { starterId: live.starterId } : {}),
+      ...(live.people?.length ? { people: live.people } : {}),
       agent: live.rec.agent,
       stream: reply.native() ? 'native' : 'edit',
       ...(pos?.transcript ? { transcript: pos.transcript, offset: pos.offset } : prev?.transcript ? { transcript: prev.transcript, offset: prev.offset } : {}),
@@ -2226,6 +2307,8 @@ export class Manager {
     const live = this.live.get(rec.id);
     if (live) {
       live.stopping = true;
+      if (live.starting) await live.starting.catch(() => {}); // else its pane would outlive it
+      live.stopping = true;
       if (live.reply?.running) await live.reply.finish('interrupted', t('core.manager.close.note'));
       this.display.dispose(rec.id);
       await live.runner?.stop();
@@ -2234,6 +2317,9 @@ export class Manager {
       await tmux(['kill-session', '-t', `=${tmuxName(rec)}`]).catch(() => {});
     }
     this.store.close(rec);
+    // Also when the sandbox was turned off since.
+    endLogin(sandboxDir(rec.id));
+    fs.rmSync(sandboxDir(rec.id), { recursive: true, force: true });
   }
 
   private newReply(live: Live, replyTo?: number, resume?: ReplySnapshot, o: { quiet?: boolean; starting?: boolean } = {}): ReplyStream {
@@ -2415,38 +2501,64 @@ export class Manager {
       transcriptPath: rec.transcriptPath,
       resumeOffset: this.live.get(rec.id)?.resumeOffset,
       resumeTurnAt: this.live.get(rec.id)?.resumeTurnAt, // ---- runners
-      sandbox: withSandboxRo(this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined), ext.sandboxRo),
+      sandbox: sessionSandbox(this.sandboxOf(rec), { ro: [...ext.sandboxRo, ...(pluginDir ? [pluginDir] : [])], attachments: this.attachmentsOf(rec) }),
       // Claude tmux: PermissionRequest hook -> Telegram buttons (agent option "permissionHook": false turns it off).
       permissionHook: (this.cfg.agents[rec.agent]?.options as any)?.permissionHook !== false,
     };
   }
 
+  private sandboxOf(rec: SessionRec) {
+    return this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined);
+  }
+
+  /**
+   * The real path of the working directory, fixed the first time: another session that can write
+   * above it could put a link to somewhere else in its place.
+   */
+  private sandboxCwd(rec: SessionRec): string {
+    const now = fs.realpathSync(rec.cwd);
+    if (!rec.realCwd) this.store.update(rec, { realCwd: now });
+    if (rec.realCwd !== now) throw new UserError(t('core.sandbox.cwdMoved', { cwd: rec.cwd, now }));
+    return now;
+  }
+
+  /** A pane started without the sandbox, or by a version that showed it more, does not go on: start it again. */
+  private dropOldSandbox(rec: SessionRec): void {
+    if (process.platform !== 'linux' || !this.sandboxOf(rec) || !tmuxHasSession(tmuxName(rec))) return;
+    const r = spawnSync('tmux', ['-L', TMUX_SOCKET, 'list-panes', '-s', '-t', `=${tmuxName(rec)}`, '-F', '#{pane_start_command}'], { encoding: 'utf8' });
+    if (r.stdout?.includes(sandboxDir(rec.id))) return;
+    log(`sandbox: restarting ${tmuxName(rec)}, started without this sandbox`);
+    spawnSync('tmux', ['-L', TMUX_SOCKET, 'kill-session', '-t', `=${tmuxName(rec)}`]);
+  }
+
+  /** Attachments of the session's chat (src/tg.ts saves them there). */
+  private attachmentsOf(rec: SessionRec): string {
+    const dir = path.join(paths.attachments, String(rec.target.chatId));
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
+  /** Would work that goes from this session or chat to `to` (or to `agent` there) leave a sandbox? */
+  escapes(from: SessionRec | Target, to: Target, agent = this.agentFor(to)): boolean {
+    const [t, a] = 'target' in from ? [from.target, from.agent] : [from, this.agentFor(from)];
+    return runsSandboxed(this.cfg, a, botOf(t)) && !runsSandboxed(this.cfg, agent, botOf(to));
+  }
+
   /**
    * A sandboxed CLI only sees its cwd and a few configured paths, but the daemon reads `--files`
    * with the user's full rights: refuse anything outside what the sandbox exposes (raw IPC skips
-   * the client-side checks of `tgmux send`).
+   * the client-side checks of `tgmux send`). The files are copied first, so that nobody inside
+   * can swap one for a link after the check.
    */
-  private checkSendFiles(rec: SessionRec, files: unknown): void {
-    if (!Array.isArray(files) || !files.length) return;
-    const sb = this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined);
-    if (!sb) return;
-    const extra = typeof sb === 'object' ? [...(sb.rw ?? []), ...(sb.ro ?? [])] : [];
-    const roots = [rec.cwd, paths.attachments, ...extra.map((p) => expandHome(p))].map((p) => {
-      try {
-        return fs.realpathSync(p);
-      } catch {
-        return path.resolve(p);
-      }
-    });
-    for (const f of files) {
-      let realFile: string;
-      try {
-        realFile = fs.realpathSync(String(f));
-      } catch {
-        throw new Error(t('core.manager.send.fileMissing', { file: String(f) }));
-      }
-      if (!roots.some((r) => realFile === r || realFile.startsWith(r + path.sep))) throw new Error(t('core.manager.send.sandboxOnly', { file: String(f) }));
-    }
+  private stageSendFiles(rec: SessionRec, files: unknown): { files: string[]; done(): void } | undefined {
+    if (!Array.isArray(files) || !files.length) return undefined;
+    const sb = this.sandboxOf(rec);
+    if (!sb) return undefined;
+    const { roots, denied } = sandboxRoots({ sandbox: sessionSandbox(sb, { attachments: this.attachmentsOf(rec) }), cwd: this.sandboxCwd(rec), session: rec.id });
+    const tmp = sandboxTmp(rec.id);
+    // Its /tmp is a directory of ours.
+    const onHost = (f: string) => (f.startsWith('/tmp/') && !roots.some((r) => f.startsWith(r + path.sep)) ? path.join(tmp, f.slice(5)) : f);
+    return stageFiles(files.map((f) => ({ name: String(f), path: onHost(path.normalize(String(f))) })), roots, path.join(paths.home, 'sandbox', 'outbox'), MAX_UPLOAD, denied);
   }
 
   private ensureRunner(live: Live): Promise<Runner> {
@@ -2464,6 +2576,8 @@ export class Manager {
       const ev = Object.fromEntries(
         Object.entries(raw).map(([k, fn]) => [k, (...a: unknown[]) => (live.gen === gen ? (fn as (...x: unknown[]) => void)(...a) : undefined)]),
       ) as unknown as RunnerEvents;
+      if (this.sandboxOf(rec)) this.sandboxCwd(rec);
+      this.dropOldSandbox(rec);
       const opts = this.runnerOpts(rec);
       // Per-turn credentials: tmux panes read the rotating token file; headless processes get a per-process token.
       if (isTmuxAgent(this.spec(rec))) {
