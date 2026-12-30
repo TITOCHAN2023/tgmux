@@ -43,7 +43,7 @@ export async function mentionModeCommand(d: ModeDeps, t: Target & { bot: string 
 
 const SUB: Record<string, 'bind' | 'unbind' | 'status'> = { bind: 'bind', 綁定: 'bind', unbind: 'unbind', 解綁: 'unbind', 解绑: 'unbind', status: 'status', 狀態: 'status', 状态: 'status', 绑定: 'bind' };
 
-export function oncallCommand(d: ModeDeps, t: Target & { bot: string }, arg: string, by: number): string {
+export function oncallCommand(d: ModeDeps, t: Target & { bot: string }, arg: string, by: number, admin = true): string {
   if (t.chatId > 0) return tr('chat.oncall.groupOnly');
   const [first = '', ...rest] = arg.trim().split(/\s+/);
   const sub = SUB[first.toLowerCase()] ?? (first ? undefined : 'status');
@@ -54,6 +54,7 @@ export function oncallCommand(d: ModeDeps, t: Target & { bot: string }, arg: str
       ? tr('chat.oncall.bound', { dir: escapeHtml(s.oncall.dir), auto: s.oncall.auto ? tr('chat.oncall.auto') : '' })
       : tr('chat.oncall.noneUsage');
   }
+  if (!admin) return tr('chat.access.adminOnly', { cmd: 'oncall' });
   if (sub === 'unbind') {
     if (!s.oncall) return tr('chat.oncall.none');
     d.store.setChatSettings(t.chatId, { oncall: undefined, oncallReleased: true }, t.bot);

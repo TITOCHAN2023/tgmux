@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { currentLocale, t } from '../i18n/index.js';
 import { escapeHtml } from '../render.js';
-import type { SessionRec, Target } from '../store.js';
+import { botOf, type SessionRec, type Target } from '../store.js';
 import { describeDef, fmtDur, nodeLabel, runLabel } from './board.js';
 import type { DraftService } from './draft.js';
 import type { WorkflowEngine, WorkflowRun } from './engine.js';
@@ -268,19 +268,19 @@ export async function handleWorkflowIpc(req: WorkflowIpcReq, c: WorkflowCtx, cal
     case 'cancel':
       return { run: await eng.cancel(runOf(req.id).id, by) };
     case 'approve':
-      return { message: await eng.approve(runOf(req.id).id, String(req.node ?? ''), { userId, by, option: req.option }) };
+      return { message: await eng.approve(runOf(req.id).id, String(req.node ?? ''), { userId, by, session: !!rec, option: req.option }) };
     case 'reject':
-      return { message: await eng.reject(runOf(req.id).id, String(req.node ?? ''), { userId, by }) };
+      return { message: await eng.reject(runOf(req.id).id, String(req.node ?? ''), { userId, by, session: !!rec }) };
     case 'edit':
-      return { message: await eng.editGate(runOf(req.id).id, String(req.node ?? ''), String(req.text ?? ''), { userId, by }) };
+      return { message: await eng.editGate(runOf(req.id).id, String(req.node ?? ''), String(req.text ?? ''), { userId, by, session: !!rec }) };
     case 'retry':
-      return { message: await eng.retry(runOf(req.id).id, req.node, { userId, by }) };
+      return { message: await eng.retry(runOf(req.id).id, req.node, { userId, by, session: !!rec }) };
     case 'skip':
-      return { message: await eng.skip(runOf(req.id).id, String(req.node ?? ''), { userId, by }) };
+      return { message: await eng.skip(runOf(req.id).id, String(req.node ?? ''), { userId, by, session: !!rec }) };
     case 'accept':
-      return { message: await eng.accept(runOf(req.id).id, String(req.node ?? ''), { userId, by }) };
+      return { message: await eng.accept(runOf(req.id).id, String(req.node ?? ''), { userId, by, session: !!rec }) };
     case 'grant':
-      return { message: await eng.grant(runOf(req.id).id, req.node, { userId, by }) };
+      return { message: await eng.grant(runOf(req.id).id, req.node, { userId, by, session: !!rec }) };
     case 'save':
       return { message: await saveFrom(c, String(req.id ?? ''), String(req.name ?? ''), { overwrite: !!req.overwrite, visible }) };
     case 'clone': {
@@ -462,7 +462,7 @@ export async function telegramWorkflow(target: Target, arg: string, c: WorkflowC
         return '';
       }
       case 'drafts': {
-        const ds = c.drafts.list((d) => d.target.chatId === target.chatId).slice(0, 10);
+        const ds = c.drafts.list((d) => d.target.chatId === target.chatId && botOf(d.target) === botOf(target)).slice(0, 10);
         return ds.length ? `<pre>${escapeHtml(ds.map((d) => `${d.id}  ${d.status}  ${d.name ?? ''}  ${d.goal.replace(/\s+/g, ' ').slice(0, 50)}`).join('\n'))}</pre>` : t('workflow.cmd.tgNoDrafts');
       }
       case 'status':

@@ -383,7 +383,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   manager.setBotDefaults((name) => specs.find((sp) => sp.name === name) ?? {});
   // data: the hub roster (other machines' bots) is filled in below once the history/hub client exists.
   let remoteBots: (() => Promise<import('./bots.js').RemoteBot[]>) | undefined;
-  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text) => void (await manager.onMessage({ target, text, auto: {} })), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])), sendRemote: (h) => (history?.hub ? history.hub.sendHandoff(h) : Promise.reject(new Error('no hub'))) });
+  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text, fromId) => void (await manager.onMessage({ target, text, ...(fromId ? { fromId } : {}), auto: {} })), callerOf: (id) => manager.callerOf(id), mayTalk: (bot, chatId, userId) => chat.mayTalk(bot, chatId, userId), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])), sendRemote: (h) => (history?.hub ? history.hub.sendHandoff(h) : Promise.reject(new Error('no hub'))) });
   const historyBot = (name = specs[0].name) => tokens.get(name)?.split(':')[0] ?? (name === specs[0].name ? 'console' : `console-${name}`);
 
   // Message history: local JSONL, optionally pushed to a central hub. One recorder per bot.
@@ -461,7 +461,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     // data: the run identity left allowedUsers → a claim button in the task's chat.
     claimNotice: (s, text) => withTargetLocale(s.target, async () => void (await router.send(s.target, escapeHtml(text), { buttons: [[{ text: t('cli.schedule.claimButton'), data: `sch:claim:${s.id}` }]] }))),
   });
-  const policy = schedulePolicy(cfg.schedule?.permissions, (bot) => adminsFor(cfg, bot));
+  const policy = schedulePolicy(cfg.schedule?.permissions, (bot) => adminsFor(cfg, bot), (bot) => liveAllowedFor(cfg, bot));
   triggers = new MessageTriggers({
     scheduler,
     senderAllowed: (bot, f) => (f.ownBot ? true : f.isBot ? !!f.id && !!specs.find((sp) => sp.name === bot)?.allowedBots?.includes(f.id) : !!f.id && allowedFor(bot).includes(f.id)),
@@ -717,6 +717,10 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
                 return t('cli.schedule.claimedToast', { id: v.id });
               },
             },
+            buttonOwner: (data) => {
+              const own = manager.buttonOwner(data);
+              return own ? { bot: botOf(own), chatId: own.chatId } : (chat.buttonOwner(data) ?? wf.buttonOwner(data) ?? integ.buttonOwner(data));
+            },
             onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), integ.registerBot(sp.name, info), chat.onBotReady(sp.name, info)),
             chat: chat.tgHooks(sp.name),
             ...ext.tgHooks(sp.name), // ---- extensions: plugin commands in the menu
@@ -765,7 +769,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     if (req.op === 'schedule') {
       if (req.session === undefined) hostOnly();
       const rec = req.session !== undefined ? manager.authIpc(req, 'chat') : undefined;
-      return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? runsSandboxed(cfg, rec.agent, rec.target.bot ?? specs[0].name) : false, policy }, specs[0].name);
+      return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? runsSandboxed(cfg, rec.agent, rec.target.bot ?? specs[0].name) : false, policy, escapes: (agent) => !runsSandboxed(cfg, agent, rec?.target.bot ?? specs[0].name) }, specs[0].name);
     }
     if (req.op === 'bots') {
       const rec = manager.authIpc(req, 'read');

@@ -93,7 +93,7 @@ export class AccessGate {
     // Read-only forms.
     if (c === 'mention_mode' && (!a || a === 'status')) return undefined;
     if (c === 'role' && (!a || a === 'raw' || a === 'team' || a === 'cap' || /^profile\s+(list|show)\b/.test(a))) return undefined;
-    if (c === 'assistant' && (!a || a === 'status' || a === 'claim')) return undefined;
+    if (c === 'assistant' && (!a || a === 'status' || (a === 'claim' && !guest))) return undefined; // a passing guest does not become the owner
     // botmux: the topic starter may close their own per-topic session.
     if (c === 'close' && ownSession) return undefined;
     return t('chat.gate.needOperator');
@@ -106,7 +106,7 @@ export class AccessGate {
     return this.d.store.chatSettings(chatId, bot).oncall?.dir;
   }
 
-  /** defaultOncall: bind a group the first time the bot hears from it (never after an unbind). */
+  /** defaultOncall: bind a group once a user of the bot added it there or speaks there (never after an unbind). */
   autoOncall(bot: string, chatId: number): boolean {
     if (chatId > 0) return false;
     const d = opt(this.cfg, bot, 'defaultOncall');

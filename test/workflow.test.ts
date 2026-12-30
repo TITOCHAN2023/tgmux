@@ -420,6 +420,10 @@ test('engine gates: approval card, approve / reject / edit through buttons and a
   assert.match(pc.html, /即將發出的訊息[\s\S]*POST: hello world/);
   assert.deepEqual(pc.buttons!.flat().map((b: any) => b.text), ['✅ 通過', '❌ 拒絕', '✏️ 修改']);
   assert.match(await h.eng.onCallback(`wf:ap:${run.id}:post:0`, 99), /核准人名單/);
+  // Nobody slips past the approvers by skipping, and an agent decides nothing.
+  assert.match(await h.eng.onCallback(`wf:sk:${run.id}:post`, 99), /核准人名單/);
+  for (const act of ['approve', 'reject', 'skip'] as const) await assert.rejects(h.eng[act](run.id, 'post', { userId: 7, session: true }), /要由人決定/, act);
+  await assert.rejects(h.eng.editGate(run.id, 'post', 'x', { userId: 7, session: true }), /要由人決定/);
   // ✏️ then the person's reply replaces the message.
   assert.equal(await h.eng.onCallback(`wf:ed:${run.id}:post`, 7), '請回覆修改內容');
   assert.equal(h.eng.route({ target: { chatId: -5, bot: 'main' }, text: 'POST: edited text', fromId: 8 }), false); // someone else

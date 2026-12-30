@@ -43,6 +43,8 @@ export interface ChatWiringDeps {
 export interface ChatWiring {
   features: ChatFeatures;
   tgHooks(bot: string): ChatTgHooks;
+  mayTalk(bot: string, chatId: number, userId: number): boolean;
+  buttonOwner(data: string): { bot: string; chatId: number } | undefined;
   onBotReady(name: string, info: { id: number; username: string; canReadAll?: boolean; api?: unknown }): void;
   /** Wrap a bot's raw transport (hideLocalAddresses). */
   wrap(bot: string, tx: Transport): Transport;
@@ -87,6 +89,8 @@ export function makeChatWiring(d: ChatWiringDeps): ChatWiring {
   return {
     features: f,
     tgHooks: (bot) => f.tgHooks(bot),
+    mayTalk: (bot, chatId, userId) => f.mayTalk(bot, chatId, userId),
+    buttonOwner: (data) => f.buttonOwner(data),
     onBotReady: (name, info) => {
       if (info.api) f.registerBot(name, info.api as ChatBotApi, { id: info.id, username: info.username, canReadAll: info.canReadAll });
     },

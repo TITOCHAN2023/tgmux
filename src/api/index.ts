@@ -79,6 +79,8 @@ export interface Integrations {
   preHandler: ApiHandler;
   commands: Record<string, (target: Target, arg: string, userId: number) => Promise<string>>;
   callbacks: Record<string, (data: string, userId: number) => Promise<string>>;
+  /** Bot and chat an `adp:` menu belongs to. */
+  buttonOwner(data: string): { bot: string; chatId: number } | undefined;
   transcribe: VoiceService['transcribeHook'];
   registerBot(name: string, info: { api?: unknown }): void;
   ipc(req: HostIpcReq): Promise<unknown>;
@@ -279,6 +281,7 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
       skills: async () => cmds.skills(),
     },
     callbacks: { adp: (data, uid) => cmds.onButton(data, uid) },
+    buttonOwner: (data) => cmds.buttonOwner(data),
     transcribe: voice.transcribeHook,
     registerBot: (name, info) => {
       const api = info.api as BotApi | undefined;

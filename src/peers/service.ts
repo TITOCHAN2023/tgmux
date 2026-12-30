@@ -141,7 +141,7 @@ export class PeerService {
 
   /** The person behind the session's current turn. */
   private userOf(rec: SessionRec): number {
-    const user = this.serving(rec.id)?.user ?? this.d.callerOf(rec.id) ?? rec.callerId;
+    const user = this.serving(rec.id)?.user ?? this.d.callerOf(rec.id);
     if (!user) throw new UserError(t('core.peers.noUser'));
     return user;
   }

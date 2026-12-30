@@ -6,7 +6,7 @@ import type { AgentSpec } from '../config.js';
 import { escapeHtml } from '../render.js';
 import { listHistory, listPanes, type HistoryItem, type PaneInfo, type TmuxExec } from '../runners/adopt.js';
 import { SkillManager } from '../skills/index.js';
-import { keyOf, type SessionRec, type Store, type Target } from '../store.js';
+import { botOf, keyOf, type SessionRec, type Store, type Target } from '../store.js';
 import type { Transport } from '../transport.js';
 import type { AdoptRegistry } from './runner-wrap.js';
 import { t as tr } from '../i18n/index.js';
@@ -66,11 +66,16 @@ export class IntegrationCommands {
     const panes = (await listPanes(this.d.tmux)).filter((p) => p.cli === family && !known.has(p.target));
     const out: Candidate[] = panes.map((pane) => ({ kind: 'pane', pane }));
     if (family === 'claude' || family === 'codex') {
-      const mine = new Set(this.d.store.listActive().map((r) => r.cliSessionId).filter(Boolean));
+      const mine = new Set(this.taken(t));
       const hist = (this.d.history ?? ((k) => listHistory(k)))(family).filter((h) => !mine.has(h.id));
       out.push(...hist.slice(0, 10).map((item) => ({ kind: 'history' as const, item })));
     }
     return out;
+  }
+
+  /** CLI conversations that belong to tgmux sessions: running ones, and every one of another bot. */
+  private taken(t: Target): string[] {
+    return this.d.store.listAll().filter((r) => r.status === 'active' || botOf(r.target) !== botOf(t)).map((r) => r.cliSessionId ?? '').filter(Boolean);
   }
 
   async adopt(t: Target, arg: string, userId: number): Promise<string> {
@@ -95,6 +100,7 @@ export class IntegrationCommands {
       const p = panes.find((x) => x.target === a || x.paneId === a || x.target === `${a}.0`);
       if (!p) return tr('integrations.adopt.paneNotFound', { pane: escapeHtml(a) });
       if (p.cli !== family) return tr('integrations.adopt.wrongCli', { pane: escapeHtml(a), cli: escapeHtml(p.cli ?? '?'), agent: escapeHtml(family ?? agent) });
+      if (Object.values(this.d.adopted.all()).some((x) => x.pane === p.target)) return tr('integrations.adopt.otherChat');
       return this.adoptPane(t, p, agent);
     }
     if (/^[0-9a-zA-Z_-]{8,}$/.test(a)) {
@@ -105,6 +111,7 @@ export class IntegrationCommands {
       }
       const kind = family === 'codex' ? 'codex' : 'claude';
       const item = (this.d.history ?? ((k) => listHistory(k, 200)))(kind).find((h) => h.id === a || h.id.startsWith(a));
+      if (this.taken(t).some((id) => id === (item?.id ?? a) || id.startsWith(a))) return tr('integrations.adopt.otherChat');
       return this.resumeHistory(t, item ?? { kind, id: a, mtime: Date.now() }, agent);
     }
     return tr('integrations.adopt.usage');
@@ -132,6 +139,12 @@ export class IntegrationCommands {
     return tr('integrations.adopt.resumed', { kind: escapeHtml(h.kind), id: escapeHtml(h.id.slice(0, 8)), cwd: h.cwd ? tr('integrations.adopt.resumedCwd', { cwd: escapeHtml(h.cwd) }) : '' });
   }
 
+  /** Bot and chat of an `adp:` menu. */
+  buttonOwner(data: string): { bot: string; chatId: number } | undefined {
+    const pick = data.startsWith('adp:') ? this.picks.get(data.split(':')[1]) : undefined;
+    return pick && { bot: botOf(pick.target), chatId: pick.target.chatId };
+  }
+
   /** Inline button `adp:<tok>:<i>` (only the user who asked may pick). */
   async onButton(data: string, userId: number): Promise<string> {
     const m = /^adp:([0-9a-f]{8}):(\d+)$/.exec(data);
@@ -141,7 +154,8 @@ export class IntegrationCommands {
     const c = pick.items[Number(m[2])];
     if (!c) return tr('integrations.adopt.noOption');
     this.picks.delete(m[1]);
-    const { agent } = this.family(pick.target);
+    const { agent, spec } = this.family(pick.target);
+    if (spec?.sandbox || this.d.sandboxed?.(pick.target, agent)) return tr('integrations.adopt.sandboxToast'); // changed since the menu was sent
     const html = c.kind === 'pane' ? await this.adoptPane(pick.target, c.pane, agent) : await this.resumeHistory(pick.target, c.item, agent);
     await this.d.tx.send(pick.target, html).catch(() => {});
     return tr(c.kind === 'pane' ? 'integrations.adopt.toastAdopted' : 'integrations.adopt.toastResumed');

@@ -176,7 +176,10 @@ export interface RemoteBot {
 
 export interface HandoffDeps {
   /** Deliver a message into a bot's session for the target (creates it if needed). */
-  deliver: (target: Target, text: string) => Promise<void>;
+  deliver: (target: Target, text: string, fromId?: number) => Promise<void>;
+  /** Person behind the session's turn, and whether they may talk to a bot in a chat. */
+  callerOf?: (sessionId: string) => number | undefined;
+  mayTalk?: (bot: string, chatId: number, userId: number) => boolean;
   tx: Transport;
   now?: () => number;
   /** Bots of other daemons from the hub roster (cached by the caller). */
@@ -307,6 +310,8 @@ export class BotHub {
     if ((await this.inChat(to, rec.target.chatId)) === false) {
       throw new Error(t('core.bots.handoff.notInChat', { name: to.spec.name }));
     }
+    const user = this.deps.callerOf?.(rec.id);
+    if (user && this.deps.mayTalk?.(to.spec.name, rec.target.chatId, user) === false) throw new Error(t('core.bots.handoff.notAllowed', { name: to.spec.name }));
     this.rateLimit(rec.target);
     const from = this.bots.get(fromName);
     const fromLabel = from?.username ? `@${from.username}` : fromName;
@@ -314,7 +319,7 @@ export class BotHub {
     // Visible message from the current bot, addressed to the other one.
     await this.deps.tx.send(rec.target, t('core.bots.handoff.notice', { to: escapeHtml(toLabel), text: mdToHtml(text) }), { plain: t('core.bots.handoff.notice', { to: toLabel, text }) });
     const target: Target = { ...rec.target, bot: to.spec.name };
-    await this.deps.deliver(target, t('core.bots.handoff.prompt', { from: fromLabel, text }));
+    await this.deps.deliver(target, t('core.bots.handoff.prompt', { from: fromLabel, text }), user);
     audit('bot.handoff', { from: fromName, to: to.spec.name, chatId: rec.target.chatId, threadId: rec.target.threadId ?? 0, session: rec.id });
     return { bot: to.spec.name, username: to.username };
   }

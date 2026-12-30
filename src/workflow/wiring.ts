@@ -2,12 +2,12 @@ import path from 'node:path';
 import type { Config } from '../config.js';
 import type { RouteRegistry } from '../dashboard/routes.js';
 import { t } from '../i18n/index.js';
-import { keyOf, type SessionRec, type Target } from '../store.js';
+import { botOf, keyOf, type SessionRec, type Target } from '../store.js';
 import type { Button } from '../transport.js';
 import { registerWorkflowRoutes } from './api.js';
 import { handleWorkflowIpc, READ_ONLY_ACTIONS, telegramWorkflow, type WorkflowCtx, type WorkflowIpcReq } from './commands.js';
 import { DraftService } from './draft.js';
-import { adminsFor } from '../admin.js';
+import { allowedFor } from '../admin.js';
 import { WorkflowEngine, type TurnResult } from './engine.js';
 
 /**
@@ -51,16 +51,14 @@ export function makeWorkflowWiring(o: WorkflowWiringDeps) {
     busy: (t) => manager.listSessions().some((v) => v.status === 'busy' && keyOf(v.target) === keyOf(t)),
     stop: async (t) => void (await manager.command(t, 'stop', '')),
     hasBot: (b) => o.bots.some((x) => x.name === b),
+    mayUse: (uid, b) => allowedFor(cfg, b).includes(uid),
     checkAgent: (a) => (cfg.agents[a] ? undefined : t('workflow.wiring.noAgent', { name: a })),
     maxConcurrent: wcfg.maxConcurrent,
     ...(wcfg.pollMs ? { pollMs: wcfg.pollMs } : {}),
     ...(wcfg.boardMs !== undefined ? { boardMs: wcfg.boardMs } : {}),
   });
-  // Library writes from Telegram: the bot's admins (everyone allowed, when no admin is configured).
-  const canWriteLibrary = (userId: number, bot?: string) => {
-    const admins = adminsFor(cfg, bot);
-    return !admins.length || admins.includes(userId);
-  };
+  // Library writes from Telegram: every bot runs these definitions, so global admins only (everyone allowed, when none is configured).
+  const canWriteLibrary = (userId: number) => !cfg.admins.length || cfg.admins.includes(userId);
   const drafts = new DraftService({
     canWriteLibrary,
     file: path.join(o.home, 'workflow-drafts.json'),
@@ -86,6 +84,17 @@ export function makeWorkflowWiring(o: WorkflowWiringDeps) {
       const op = data.split(':')[1] ?? '';
       if (op.startsWith('d')) return drafts.onCallback(op, data.split(':')[2] ?? '', userId);
       return engine.onCallback(data, userId);
+    },
+    /** Bot and chat a `wf:` button belongs to. */
+    buttonOwner: (data: string): { bot: string; chatId: number } | undefined => {
+      const [kind, op = '', id = ''] = data.split(':');
+      if (kind !== 'wf') return undefined;
+      try {
+        const tgt = (op.startsWith('d') ? drafts.get(id) : engine.get(id)).target;
+        return { bot: botOf(tgt), chatId: tgt.chatId };
+      } catch {
+        return undefined; // gone: the handler says so
+      }
     },
     /** tg.ts route hook: a pending ✏️ edit takes the next text of that person in that chat. */
     route: (m: { target: Target; text: string; fromId: number }) => enabled && engine.route(m),

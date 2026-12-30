@@ -167,6 +167,8 @@ export interface WorkflowDeps {
   /** Interrupt the turn of this target (cancel / timeout). */
   stop: (target: Target) => Promise<void>;
   hasBot: (bot: string) => boolean;
+  /** Is this person a user of the bot? (nodes that run on another bot than the workflow's) */
+  mayUse?: (userId: number, bot: string) => boolean;
   checkAgent?: (name: string) => string | undefined;
   now?: () => number;
   /** Poll interval while waiting for a busy session (tests shorten it). */
@@ -192,6 +194,13 @@ interface Ctl {
 }
 
 const runFileRe = /^[0-9a-f]{8}\.json$/;
+
+/** Who decides on a gate or a blocked node; `session`: a request with an agent's credential. */
+export interface GateBy {
+  userId?: number;
+  by?: string;
+  session?: boolean;
+}
 
 export class WorkflowEngine {
   private runs: WorkflowRun[] = [];
@@ -376,6 +385,7 @@ export class WorkflowEngine {
     const params = resolveParams(def, o.params ?? {});
     for (const n of allNodes(def)) {
       if (n.bot && !this.d.hasBot(n.bot)) throw new WorkflowError(t('workflow.engine.botNotHere', { id: n.id, bot: n.bot }));
+      if (n.bot && n.bot !== botOf(o.target) && o.startedBy.userId && this.d.mayUse?.(o.startedBy.userId, n.bot) === false) throw new WorkflowError(t('workflow.engine.botNotAllowed', { id: n.id, bot: n.bot }));
       if (n.agent) {
         const err = this.d.checkAgent?.(n.agent);
         if (err) throw new WorkflowError(t('workflow.engine.nodeError', { id: n.id, error: err }));
@@ -918,12 +928,12 @@ export class WorkflowEngine {
     return label ?? (userId ? t('workflow.by.user', { id: userId }, loc) : t('workflow.by.host', undefined, loc));
   }
 
-  async approve(runRef: string, nodeId: string, o: { userId?: number; option?: number; by?: string } = {}): Promise<string> {
+  async approve(runRef: string, nodeId: string, o: GateBy & { option?: number } = {}): Promise<string> {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
     const nd = this.defNode(run, nodeId);
     if (run.status !== 'running' || nr.status !== 'gate') throw new WorkflowError(t('workflow.engine.notAwaiting', { id: nodeId, status: nodeLabel(nr.status) }));
-    this.checkApprover(nd, o.userId);
+    this.checkApprover(nd, o);
     const g = gateOf(nd)!;
     const choice = g.options ? g.options[o.option ?? 0] : undefined;
     if (g.options && choice === undefined) throw new WorkflowError(t('workflow.engine.noOption'));
@@ -942,12 +952,12 @@ export class WorkflowEngine {
     return t('workflow.engine.approved', { id: nodeId, choice: choice ? t('workflow.colon', { text: choice }) : '' });
   }
 
-  async reject(runRef: string, nodeId: string, o: { userId?: number; by?: string } = {}): Promise<string> {
+  async reject(runRef: string, nodeId: string, o: GateBy = {}): Promise<string> {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
     const nd = this.defNode(run, nodeId);
     if (run.status !== 'running' || nr.status !== 'gate') throw new WorkflowError(t('workflow.engine.notAwaiting', { id: nodeId, status: nodeLabel(nr.status) }));
-    this.checkApprover(nd, o.userId);
+    this.checkApprover(nd, o);
     nr.gate = { ...(nr.gate ?? {}), decision: 'rejected', by: o.userId, at: this.now() };
     const who = this.by(o.userId, o.by, this.loc(run));
     this.settle(run, nr, 'rejected', this.tr(run, 'workflow.engine.rejectedBy', { who }));
@@ -958,12 +968,12 @@ export class WorkflowEngine {
   }
 
   /** Change what a gated node will do (agent: extra instructions; send: the message). */
-  async editGate(runRef: string, nodeId: string, text: string, o: { userId?: number; by?: string } = {}): Promise<string> {
+  async editGate(runRef: string, nodeId: string, text: string, o: GateBy = {}): Promise<string> {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
     const nd = this.defNode(run, nodeId);
     if (run.status !== 'running' || nr.status !== 'gate') throw new WorkflowError(t('workflow.engine.notAwaitingShort', { id: nodeId }));
-    this.checkApprover(nd, o.userId);
+    this.checkApprover(nd, o);
     if (nr.kind === 'gate' || gateOf(nd)?.edit === false) throw new WorkflowError(t('workflow.engine.gateNoEdit'));
     const txt = text.trim().slice(0, 4000);
     if (!txt) throw new WorkflowError(t('workflow.engine.editEmpty'));
@@ -974,13 +984,15 @@ export class WorkflowEngine {
     return t('workflow.engine.edited', { id: nodeId });
   }
 
-  private checkApprover(nd: NodeDef, userId?: number): void {
+  /** A session never decides: the agent would wave its own work through. */
+  private checkApprover(nd: NodeDef, { userId, session }: GateBy): void {
+    if (session) throw new WorkflowError(t('workflow.engine.sessionMayNot'));
     const a = gateOf(nd)?.approvers;
     if (a?.length && userId !== undefined && !a.includes(userId)) throw new WorkflowError(t('workflow.engine.notApprover'));
   }
 
   /** Blocked / failed node: run it again (a finished run that failed or was interrupted is revived). */
-  async retry(runRef: string, nodeId?: string, o: { userId?: number; by?: string } = {}): Promise<string> {
+  async retry(runRef: string, nodeId?: string, o: GateBy = {}): Promise<string> {
     const run = this.get(runRef);
     const revive = run.status === 'failed' || run.status === 'interrupted' || run.status === 'cancelled';
     if (run.status !== 'running' && !revive) throw new WorkflowError(t('workflow.engine.cannotRetry', { id: run.id, status: runLabel(run.status) }));
@@ -1021,10 +1033,11 @@ export class WorkflowEngine {
   }
 
   /** Blocked node: give up on it (downstream treats it as skipped). */
-  async skip(runRef: string, nodeId: string, o: { userId?: number; by?: string } = {}): Promise<string> {
+  async skip(runRef: string, nodeId: string, o: GateBy = {}): Promise<string> {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
     if (run.status !== 'running' || (nr.status !== 'blocked' && nr.status !== 'gate')) throw new WorkflowError(t('workflow.engine.notBlocked', { id: nodeId, status: nodeLabel(nr.status) }));
+    this.checkApprover(this.defNode(run, nodeId), o);
     const who = this.by(o.userId, o.by, this.loc(run));
     void this.retireCard(run, nr, this.tr(run, 'workflow.engine.skippedCard', { who }));
     nr.block = undefined;
@@ -1038,10 +1051,11 @@ export class WorkflowEngine {
   }
 
   /** Blocked node: accept what it has (loop: last round's output; revisit: do not send back). */
-  async accept(runRef: string, nodeId: string, o: { userId?: number; by?: string } = {}): Promise<string> {
+  async accept(runRef: string, nodeId: string, o: GateBy = {}): Promise<string> {
     const run = this.get(runRef);
     const nr = this.node(run, nodeId);
     if (run.status !== 'running' || nr.status !== 'blocked' || (nr.block?.kind !== 'loop' && nr.block?.kind !== 'revisit')) throw new WorkflowError(t('workflow.engine.nothingToAccept', { id: nodeId }));
+    this.checkApprover(this.defNode(run, nodeId), o);
     const who = this.by(o.userId, o.by, this.loc(run));
     void this.retireCard(run, nr, this.tr(run, 'workflow.engine.acceptedCard', { who }));
     nr.block = undefined;
@@ -1051,11 +1065,12 @@ export class WorkflowEngine {
   }
 
   /** Loop at its limit: one more round. Revisit budget used up: +1 and send back. */
-  async grant(runRef: string, nodeId?: string, o: { userId?: number; by?: string } = {}): Promise<string> {
+  async grant(runRef: string, nodeId?: string, o: GateBy = {}): Promise<string> {
     const run = this.get(runRef);
     if (run.status !== 'running') throw new WorkflowError(t('workflow.engine.runFinished', { id: run.id }));
     const nr = nodeId ? this.node(run, nodeId) : run.nodes.find((n) => n.status === 'blocked' && (n.block?.kind === 'loop' || n.block?.kind === 'revisit'));
     if (!nr || nr.status !== 'blocked' || (nr.block?.kind !== 'loop' && nr.block?.kind !== 'revisit')) throw new WorkflowError(t('workflow.engine.nothingToGrant'));
+    this.checkApprover(this.defNode(run, nr.id), o);
     const who = this.by(o.userId, o.by, this.loc(run));
     const nd = this.defNode(run, nr.id);
     void this.retireCard(run, nr, this.tr(run, 'workflow.engine.grantedCard', { who }));
@@ -1201,7 +1216,7 @@ export class WorkflowEngine {
           const run = this.get(runId);
           const nr = this.node(run, node);
           if (nr.status !== 'gate') return t('workflow.engine.gateHandled');
-          this.checkApprover(this.defNode(run, node), userId);
+          this.checkApprover(this.defNode(run, node), o);
           this.edits.set(userId, { kind: 'gate', run: run.id, node, chatId: run.target.chatId, threadId: run.target.threadId, exp: this.now() + EDIT_TTL });
           await this.d.send(run.target, this.tr(run, 'workflow.engine.editPrompt', { node: escapeHtml(node), what: this.tr(run, nr.kind === 'send' ? 'workflow.engine.editWhatSend' : 'workflow.engine.editWhatAgent'), run: run.id })).catch(() => {});
           return t('workflow.engine.replyEdit');

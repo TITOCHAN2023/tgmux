@@ -74,13 +74,14 @@ test('telegram: guests, request cards, mention modes, blocked users, menu, welco
   const { runTelegram } = await import('../src/tg.ts');
   const inbound: any[] = [];
   const commands: string[] = [];
+  const pressed: string[] = [];
   const fakeManager: any = {
     hasSession: () => false,
     sessionOf: () => undefined,
     isBusy: () => false,
     onMessage: async (m: any) => void inbound.push(m),
     command: async (_t: any, c: string) => (commands.push(c), c === 'cd' ? 'cd done' : undefined),
-    onButton: async () => '',
+    onButton: async (d: string) => (pressed.push(d), 'done'),
     listSessions: () => [],
     closeById: async () => false,
     agentFor: () => 'x',
@@ -101,6 +102,7 @@ test('telegram: guests, request cards, mention modes, blocked users, menu, welco
       bot: { name: 'main', allowedUsers: [7] },
       commands: { dash: async () => 'dash' },
       chat: f.tgHooks('main'),
+      buttonOwner: (d) => (d === 'stop:other' ? { bot: 'b2', chatId: -100 } : d === 'stop:mine' ? { bot: 'main', chatId: -5 } : f.buttonOwner(d)),
       onReady: (info) => info.api && f.registerBot('main', info.api as any, { id: info.id, username: info.username, canReadAll: info.canReadAll }),
     },
   );
@@ -122,11 +124,22 @@ test('telegram: guests, request cards, mention modes, blocked users, menu, welco
     // a guest cannot press it
     pushUpdate({ callback_query: { id: 'c1', from: u(9), chat_instance: 'x', data: ok.callback_data, message: { message_id: 1001, date: now(), chat: group } } });
     await until(() => calls.some((c) => c.method === 'answerCallbackQuery' && c.body.callback_query_id === 'c1'));
-    assert.match(calls.find((c) => c.body.callback_query_id === 'c1')!.body.text, /allowedUsers/);
+    assert.match(calls.find((c) => c.body.callback_query_id === 'c1')!.body.text, /管理者能處理授權/);
     pushUpdate({ callback_query: { id: 'c2', from: u(7), chat_instance: 'x', data: ok.callback_data, message: { message_id: 1001, date: now(), chat: group } } });
     await until(() => inbound.length === 1);
     assert.equal(inbound[0].text, '幫我看看');
     assert.equal(inbound[0].fromId, 9);
+    // 1b. clients can send any button data: a session of another bot stays out of reach, one of this bot is not
+    const press = async (id: string, from: any, data: string) => {
+      pushUpdate({ callback_query: { id, from, chat_instance: 'x', data, message: { message_id: 1001, date: now(), chat: group } } });
+      await until(() => calls.some((c) => c.method === 'answerCallbackQuery' && c.body.callback_query_id === id));
+      return calls.find((c) => c.body.callback_query_id === id)!.body.text;
+    };
+    assert.equal(await press('c3', u(7), 'stop:other'), '未授權');
+    assert.equal(await press('c4', u(7), 'stop:mine'), 'done');
+    assert.equal(await press('c5', u(9), 'aq:x:o0'), 'done');
+    assert.equal(await press('c6', u(9), 'stop:mine'), '未授權');
+    assert.deepEqual(pressed, ['stop:mine', 'aq:x:o0']);
     // 2. now the guest talks directly (quota counted), but may not operate
     push({ message_id: 2, chat: group, from: u(9), text: '@bot555 再一個', entities: [{ type: 'mention', offset: 0, length: 7 }] });
     await until(() => inbound.length === 2);
