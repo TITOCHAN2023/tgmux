@@ -1,6 +1,6 @@
 /** Dashboard API for roles (docs/dashboard-api.md "Roles"): /api/roles. Role ids are `<bot>:<chatId|default>`. */
 import { audit } from '../audit.js';
-import { ApiError, registerRoutes, type RouteContext } from '../dashboard/routes.js';
+import { ApiError, registerRoutes, sees, type RouteContext } from '../dashboard/routes.js';
 import { t } from '../i18n/index.js';
 import type { RoleMode, RoleStore } from './store.js';
 
@@ -51,7 +51,7 @@ export function registerRoleRoutes(roles: RoleStore, bots: () => string[]): void
     {
       method: 'GET',
       path: '',
-      handler: () => ({ roles: roles.scopes().filter((s) => bots().includes(s.bot)).map((s) => roleView(roles, s.bot, s.chatId)).filter((r) => r.text || r.version) }),
+      handler: (c) => ({ roles: roles.scopes().filter((s) => sees(c, s.bot) && bots().includes(s.bot)).map((s) => roleView(roles, s.bot, s.chatId)).filter((r) => r.text || r.version) }),
     },
     {
       method: 'POST',

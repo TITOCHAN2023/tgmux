@@ -349,7 +349,7 @@ async function saveRun() {
 function renderDetail() {
   const run = sel.run;
   if (!run) return;
-  const admin = can.admin();
+  const admin = can.global();
   const prevDag = ui.detail.querySelector('.wf-dag-wrap');
   const scrollLeft = prevDag ? prevDag.scrollLeft : 0;
   const prevEv = ui.detail.querySelector('.wf-events');
@@ -407,7 +407,7 @@ function renderDetail() {
 // ---------------------------------------------------------------- node log
 
 function nodeActions(run, n, def) {
-  if (!can.admin() || !n) return null;
+  if (!can.global() || !n) return null;
   const node = n.id;
   const b = [];
   const running = run.status === 'running';
@@ -501,7 +501,7 @@ function renderDrafts() {
   tb.tbody.append(...ds.map((d) => {
     const ops = el('td', { class: 'actions' });
     if (d.runId) ops.append(button(`run ${d.runId}`, () => openRun(d.runId)));
-    if (!can.admin()) return draftRow(d, ops);
+    if (!can.global()) return draftRow(d, ops);
     if (d.status === 'ready') {
       ops.append(
         button(t('workflows.start.go'), () => draftOp(d.id, 'start')),
@@ -540,7 +540,7 @@ async function draftOp(id, op, confirmText) {
 // ---------------------------------------------------------------- library
 
 function renderLibrary() {
-  const admin = can.admin();
+  const admin = can.global();
   const tb = table([t('common.name'), t('workflows.lib.description'), t('workflows.lib.nodes'), '', t('workflows.lib.mtime'), '']);
   tb.tbody.append(...data.workflows.map((w) => {
     const ops = el('td', { class: 'actions' });
@@ -776,14 +776,14 @@ export default {
     ui.drafts = el('div', { hidden: true });
     ui.panel = el('div', { class: 'box', hidden: true });
     ui.libList = el('div');
-    ui.editorBox = can.admin() ? buildEditor() : null;
+    ui.editorBox = can.global() ? buildEditor() : null;
     ui.body = el('div', {},
       el('h2', { text: t('workflows.runs.heading') }),
       ui.runsEmpty,
       ui.runsT.wrap,
       ui.detail,
       ui.drafts,
-      el('div', { class: 'head wf-lib-head' }, el('h2', { text: t('workflows.lib.heading') }), can.admin() ? button(t('workflows.editor.title'), () => openEditor()) : null),
+      el('div', { class: 'head wf-lib-head' }, el('h2', { text: t('workflows.lib.heading') }), can.global() ? button(t('workflows.editor.title'), () => openEditor()) : null),
       ui.panel,
       ui.editorBox,
       ui.libList,

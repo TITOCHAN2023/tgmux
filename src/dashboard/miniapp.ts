@@ -6,7 +6,9 @@
  *   secret_key        = HMAC_SHA256(key = "WebAppData", message = bot_token)
  *   valid             = hex(HMAC_SHA256(key = secret_key, message = data_check_string)) == hash
  *
- * plus an `auth_date` freshness check. The bot token never leaves the daemon: the
+ * plus an `auth_date` freshness check. That proves only that somebody with the bot's token made it;
+ * `signature` (Ed25519, Telegram's own key) proves that Telegram did.
+ * The bot token never leaves the daemon: the
  * browser sends initData, the server answers with a session.
  */
 import crypto from 'node:crypto';
@@ -77,6 +79,24 @@ export function verifyInitData(initData: string, botToken: string, opts: { maxAg
   }
   if (!user || !Number.isSafeInteger(user.id) || user.id <= 0) return { ok: false, reason: 'no_user' };
   return { ok: true, user, authDate, fields };
+}
+
+/** Telegram's production key for `signature` (core.telegram.org/bots/webapps, "for third-party use"). */
+export const TELEGRAM_KEY = 'e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d';
+/** DER header of a raw Ed25519 public key (SPKI). */
+const ED25519_SPKI = '302a300506032b6570032100';
+
+/** Did Telegram itself sign these fields for this bot? */
+export function verifySignature(fields: Record<string, string>, botId: string, publicKey = TELEGRAM_KEY): boolean {
+  const sig = fields.signature;
+  if (!sig || !/^[A-Za-z0-9_-]{86}$/.test(sig) || !/^\d+$/.test(botId)) return false;
+  const { signature: _s, ...rest } = fields;
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(ED25519_SPKI + publicKey, 'hex'), format: 'der', type: 'spki' });
+    return crypto.verify(null, Buffer.from(`${botId}:WebAppData\n${dataCheckString(rest)}`), key, Buffer.from(sig, 'base64url'));
+  } catch {
+    return false;
+  }
 }
 
 /** Try each bot's token (multi-bot daemons); the first that validates wins. */

@@ -475,6 +475,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     },
     // data: the run identity (claimer / --run-as / creator) must still be allowed.
     creatorAllowed: (s) => !!scheduler.validIdentity(s).userId,
+    present: (bot, chatId) => botHub.runtime(bot)?.canPost?.(chatId),
     notice: async (s, text) => void (await router.send(s.target, escapeHtml(text))),
   });
 

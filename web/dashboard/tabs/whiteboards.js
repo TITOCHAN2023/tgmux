@@ -13,7 +13,7 @@ async function show(b, reload) {
   ui.detail.replaceChildren(el('div', { class: 'box' },
     el('div', { class: 'head' }, el('h2', { text: name(b) }),
       el('button', { class: 'link', text: t('common.copy'), onclick: () => copyText(r.content) }),
-      can.admin() ? el('button', { class: 'link danger', text: t('common.delete'), onclick: async () => {
+      can.global() ? el('button', { class: 'link danger', text: t('common.delete'), onclick: async () => {
         if (!confirm(t('whiteboards.deleteConfirm', { name: name(b) }))) return;
         await act(() => api(`/api/whiteboards/${b.id}/delete`, { method: 'POST' }));
         open = '';
@@ -38,7 +38,7 @@ export default {
   async load() {
     const reload = () => this.load();
     const r = await api('/api/whiteboards');
-    if (!ui.sw.firstChild) ui.sw.append(await boardSwitch(reload));
+    if (can.global() && !ui.sw.firstChild) ui.sw.append(await boardSwitch(reload));
     ui.h.meta.textContent = t('whiteboards.count', { n: r.boards.length });
     ui.list.replaceChildren(r.boards.length
       ? el('ul', { class: 'plain' }, ...r.boards.map((b) => el('li', {}, el('button', { class: 'link', text: name(b), onclick: () => show(b, reload) }), el('span', { class: 'muted small', text: ` ${fmtAgo(Date.parse(b.updatedAt))}` }))))

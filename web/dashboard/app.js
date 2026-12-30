@@ -56,7 +56,7 @@ let current = null;
 const mounted = new Map();
 
 /** Pages about the whole host: every change (or the page itself) is refused to admins of single bots. */
-const GLOBAL_ONLY = new Set(['logs', 'settings', 'system', 'customization', 'skills', 'plugins', 'hooks', 'connectors']);
+const GLOBAL_ONLY = new Set(['logs', 'settings', 'system', 'customization', 'skills', 'plugins', 'hooks', 'connectors', 'model-proxy', 'hub']);
 
 function allowed(t) {
   if (state.bots && GLOBAL_ONLY.has(t.id)) return false;

@@ -247,7 +247,7 @@ export default {
       el('button', { class: 'link', text: t('sessions.batch.clear'), onclick: () => (selected.clear(), render()) }),
     );
     const start = can.admin() ? startForm() : null;
-    ui.h = head(t('sessions.heading'), views, start ? el('button', { class: 'primary', text: t('sessions.start.title'), onclick: () => (start.hidden = !start.hidden) }) : null, can.admin() ? cleanSel : null);
+    ui.h = head(t('sessions.heading'), views, start ? el('button', { class: 'primary', text: t('sessions.start.title'), onclick: () => (start.hidden = !start.hidden) }) : null, can.global() ? cleanSel : null);
     root.append(ui.h, start ?? '', el('div', { class: 'filters' }, ui.q, ui.bot, ui.agent, ui.status, ui.chat), ui.batch, ui.body);
   },
   load,

@@ -44,7 +44,7 @@ A guest can still ask the agent to do something, so for guests use a sandboxed a
 - `/admin revoke` by the admin of one bot only changes that bot's lists.
 - Changing somebody else's scheduled task needs its creator or an admin ([`schedule.permissions`](schedules.md)).
 - A workflow gate with `approvers` waits for one of them.
-- `/term` links are credentials. They stop working after `dashboard.termLinkMinutes`, or when the listed user they were made for loses access.
+- `/term` links are credentials. They stop working after `dashboard.termLinkMinutes`, or when the listed user they were made for loses access. A guest's link works until it expires.
 
 ## Dashboard
 
@@ -52,10 +52,14 @@ A guest can still ask the agent to do something, so for guests use a sandboxed a
 |---|---|---|
 | owner | token link | everything |
 | admin | opened from Telegram, global admin | management, not the list below |
-| admin of single bots | opened from Telegram, only in `bots[].admins` | changes for those bots only; overview lists also show entries of other bots |
-| viewer | opened from Telegram, a user, `miniApp.viewers: true` | read-only pages |
+| admin of single bots | opened from Telegram, only in `bots[].admins` | see and change those bots only; schedules only to chats the bot has seen |
+| viewer | opened from Telegram, a user, `miniApp.viewers: true` | read-only pages about the bots they may use |
 
-**Token login only:** user and admin lists, `permissionMode`, `extraArgs`, `schedule.permissions`, address and login of the dashboard, open private chats, default on-call, assistant mode, schedule preconditions, creating or rotating API tokens and webhooks, hooks, plugins, installing or updating skills, adding bots, editing agents.
+**Token login only:** user and admin lists, `permissionMode`, `extraArgs`, `schedule.permissions`, address and login of the dashboard, open private chats, default on-call, assistant mode, the decision board (`steward`), schedule preconditions, creating or rotating API tokens and webhooks, hooks, plugins, installing or updating skills, adding bots, editing agents.
+
+Admins of single bots do not get the pages about the whole host (config, logs, hooks, connectors, skills, plugins, customization, model proxy, hub, system). Context sharing in a group counts for every bot there: global admins only.
+
+Whoever manages more than one bot opens the dashboard from the primary bot, or from any bot whose login Telegram has signed.
 
 **Host terminal:** token login, plus a global admin registered on the host, plus a confirmation in Telegram for every use ([details](dashboard.md#host-terminal)).
 

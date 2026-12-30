@@ -155,10 +155,10 @@ test('session prompt, /decisions, dashboard routes', async () => {
 
   svc.registerApi();
   try {
-    const call = async (method: 'GET' | 'POST', p: string, body?: any, who: any = { role: 'owner' }) => {
+    const call = async (method: 'GET' | 'POST', p: string, body?: any, who: any = { role: 'owner' }, extra: any = {}) => {
       const hit = routes.match(method, p.split('?')[0]) as any;
       assert.ok(hit && hit !== 'method');
-      return hit.def.handler({ params: hit.params, body, url: new URL(`http://x${p}`), who, req: {} as any, remote: '' });
+      return hit.def.handler({ params: hit.params, body, url: new URL(`http://x${p}`), who, req: {} as any, remote: '', ...extra });
     };
     assert.equal(routes.match('GET', '/api/decisions') && (routes.match('GET', '/api/decisions') as any).def.role, 'viewer');
     const r = await call('GET', '/api/decisions?state=pending');
@@ -171,6 +171,19 @@ test('session prompt, /decisions, dashboard routes', async () => {
     assert.equal(ok.state, 'answered');
     assert.equal(ok.answer.via, 'dashboard');
     assert.match(delivered.at(-1)!.text, /決定：B — 不換\n說明：成本太高/);
+    // Withdrawing and sending again follow the same rule as answering.
+    for (const op of ['redeliver', 'cancel']) {
+      await assert.rejects(call('POST', `/api/decisions/${a.id}/${op}`, {}, { role: 'admin', userId: 9 }), /負責人/);
+      await assert.rejects(call('POST', `/api/decisions/${a.id}/${op}`, {}, { role: 'admin' }), /負責人/);
+      await assert.rejects(call('POST', `/api/decisions/nope/${op}`), (e: any) => e.status === 404);
+    }
+    assert.equal((await call('POST', `/api/decisions/${a.id}/redeliver`, {}, { role: 'admin', userId: 7 })).id, a.id);
+    // Viewers: no background, no reasons, no free text; nothing of bots they may not use.
+    const all = (sees: boolean) => call('GET', '/api/decisions?state=all', undefined, { role: 'viewer', userId: 3 }, { canSee: () => sees });
+    const [d] = (await all(true)).decisions;
+    assert.deepEqual([d.answer.choice, d.answer.text, d.context, d.reason], ['B', undefined, undefined, undefined]);
+    assert.doesNotMatch(JSON.stringify(d), /成本太高/);
+    assert.deepEqual(await all(false), { decisions: [], steward: null });
   } finally {
     routes.unregister('/api/decisions');
   }
