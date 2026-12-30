@@ -13,7 +13,7 @@ bot 會在你的機器上執行指令，所以等同於遠端 shell。完整的�
 - 管理後台 token（`~/.tgmux/dashboard-token`，權限 600）和可輸入的終端連結都是管理者憑證。不要貼在群組裡；用 `tgmux dashboard rotate` 輪換。
 - 管理後台的[主機終端](dashboard.md#主機終端)預設關閉，只限 token 登入，每次使用都要在 Telegram 確認。
 - **只有主機能決定的事。** 會給人權限的設定（`allowedUsers`、`admins`、`permissionMode`、`extraArgs`、`schedule.permissions`、管理後台的網址與登入方式、開放私聊、預設 on-call 群組、助理模式、決策看板、執行指令的 hook、排程的前置條件、API token 與 webhook、安裝 skill 和 plugin），只能用 token 登入或直接改 `config.json`，從 Telegram 開的管理後台不能改。全域管理員仍可用 `/admin` 加人；只管單一 bot 的管理員只能改那個 bot 自己的名單；在管理後台也只能動那個 bot 的會話、聊天、排程和設定。token 連結、`tgmux dashboard shell on`、`tgmux pair`、`tgmux api token add`、`tgmux webhook add` 和[其他主機指令](permissions.md#主機上的指令)在 bot 會話裡會被拒絕。如果聊天的 agent 沒開沙箱，仍可用 `/schedule` 設定前置條件，因為對方本來就能叫 agent 執行指令。
-- 這個限制擋的是「叫 agent 幫忙做」。沒開沙箱的 agent 用的是同一個系統帳號，仍然讀得到這些檔案。要讓別人管理某個 bot，請用獨立的系統帳號執行它。只把預設 agent 設成開沙箱並不夠，因為 `/agent` 可以換成別的；`assistantMode` 則會讓所有 agent 都進沙箱。
+- 這個限制擋的是「叫 agent 幫忙做」。沒開沙箱的 agent 用的是同一個系統帳號，仍然讀得到這些檔案。要讓別人管理某個 bot，請用獨立的系統帳號執行它。只把預設 agent 設成開沙箱並不夠，因為該 bot 的管理員可以用 `/agent` 換成別的；`assistantMode` 則會讓所有 agent 都進沙箱。
 - 如果需要額外的檔案系統邊界，請在[檔案沙箱](agents.md#檔案沙箱選用)裡執行 agent。
 
 ## 機敏資料

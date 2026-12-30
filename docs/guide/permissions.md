@@ -48,6 +48,7 @@ A guest can still ask the agent to do something, so for guests use a sandboxed a
 - A workflow gate with `approvers` waits for one of them; skipping it needs one of them too. Gates and blocked steps are decided by people, never by the agent in a session.
 - A button only works through the bot it belongs to.
 - An agent acts for the person who started the turn. When several people write into one turn, the one with the fewest rights counts, and only the person who started it (or a user of the bot) answers its questions. Handing work to another bot (`tgmux handoff`) needs everybody in the turn to be allowed there.
+- Where the agent runs in a sandbox, only an admin of the bot can switch to one without (`/agent`, `/schedule --agent`, a workflow with such a node). A sandboxed session cannot hand work to one.
 - `/term` links are credentials. They stop working after `dashboard.termLinkMinutes`, or when the listed user they were made for loses access. A guest's link works until it expires.
 
 ## Dashboard
@@ -100,7 +101,7 @@ Commands that hand out power or change the host are refused inside a bot session
 ## What this does not protect against
 
 - **An agent without a sandbox.** It runs as the same system account and can read the config and the tokens. The refusals above stop requests, not a hostile program.
-- **The file sandbox is not a wall.** It limits what an agent reads and writes, but it shares `/tmp` and the state folder of its CLI with the host. For people you do not trust, use a separate system account or machine.
+- **The file sandbox is not a wall.** It limits what an agent reads and writes, but it uses the same system account, network and CLI login as the host, can read the transcripts in the state folder of its CLI, and all sandboxed sessions share one private home. For people you do not trust, use a separate system account or machine.
 - **A leaked token link.** It is the host's key: rotate it with `tgmux dashboard rotate`.
 - **A leaked bot token.** Whoever has it controls the bot; replace it with @BotFather. Let nobody else create the bots you add.
 

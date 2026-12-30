@@ -48,6 +48,7 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 - workflow 的關卡設了 `approvers` 時，會等名單上的人核准；要跳過也得是名單上的人。關卡和卡住的步驟只能由人決定，會話裡的 agent 不能。
 - 按鈕只能透過它所屬的 bot 使用。
 - agent 代表發起這一輪的人做事。同一輪裡有好幾個人說話時，以權限最小的那位為準；能回答它問題的，只有發起的人和該 bot 的使用者。把工作交給另一個 bot（`tgmux handoff`），這一輪裡的每個人都必須能使用那個 bot。
+- agent 在沙箱裡執行的聊天，只有該 bot 的管理員能換成沒有沙箱的 agent（`/agent`、`/schedule --agent`、含有這種節點的 workflow）。沙箱裡的會話不能把工作交給沒有沙箱的 agent。
 - `/term` 連結就是憑證。超過 `dashboard.termLinkMinutes`，或名單上的那位使用者失去權限後，連結就失效。訪客的連結到期才失效。
 
 ## 管理後台
@@ -94,13 +95,13 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 
 ## API token 與 webhook
 
-- **API token**：只能用範圍內的 bot 和聊天室。沒有 `--admin` 時不能設定 `workingDir` 和 `env`，`options.agent` 也不能從有沙盒的 agent 換成沒有沙盒的。
+- **API token**：只能用範圍內的 bot 和聊天室。沒有 `--admin` 時不能設定 `workingDir` 和 `env`，`options.agent` 也不能從有沙箱的 agent 換成沒有沙箱的。
 - **Webhook 連接器**：只能用自己的 bot 和自己的聊天室（有設話題時，也只限那個話題）。`?sessionId=` 和輪詢結果也受同樣的限制。`--allow-chats` 可以替 `--new-topic` 增加聊天室，也可以限制 `--request`；`--request` 沒有設它時，可以接觸這個 bot 的所有聊天室。詳見[整合](integrations.md#webhook)。
 
 ## 擋不住的情況
 
 - **沒開沙箱的 agent。** 它用的是同一個系統帳號，讀得到設定檔和 token。上面的拒絕擋的是「請它幫忙做」，擋不了惡意程式。
-- **檔案沙箱不是一道牆。** 它限制 agent 能讀寫的檔案，但和主機共用 `/tmp` 與 CLI 的狀態資料夾。對不信任的人，請用獨立的系統帳號或另一台機器。
+- **檔案沙箱不是一道牆。** 它限制 agent 能讀寫的檔案，但和主機共用系統帳號、網路和 CLI 的登入，讀得到 CLI 狀態資料夾裡的對話紀錄；所有沙箱會話也共用同一個私有家目錄。對不信任的人，請用獨立的系統帳號或另一台機器。
 - **token 連結外洩。** 它等於主機的鑰匙，請用 `tgmux dashboard rotate` 更換。
 - **bot token 外洩。** 拿到的人就能控制那個 bot，請到 @BotFather 更換。你要加入的 bot，不要讓別人代為建立。
 

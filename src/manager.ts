@@ -8,7 +8,10 @@ import path from 'node:path';
 import { audit } from './audit.js';
 // ---- events (src/events.ts)
 import { events, promptSubmit, toolFinished, toolStarted, turnEnded, whereOf } from './events.js';
-import { allowedFor, isAdmin } from './admin.js';
+import { allowedFor, isAdmin, mayAdminister } from './admin.js';
+import { runsSandboxed } from './access/opts.js';
+import { sandboxTmp } from './runners/sandbox.js';
+import { stageFiles } from './runners/stage.js';
 import { botEntry, opt } from './access/opts.js';
 import { contextPct, gitBranch, runtimeText, type Runtime } from './runtime-info.js';
 import { contextWindowFor } from './runtime-info.js';
@@ -187,7 +190,7 @@ const NULL_TX: Transport = {
 
 export { scrubEnv } from './env.js';
 import { scrubEnv } from './env.js';
-import { withSandboxRo, type SessionExtender } from './extension.js'; // ---- extensions
+import { sessionSandbox, type SessionExtender } from './extension.js'; // ---- extensions
 
 export class Manager {
   private live = new Map<string, Live>();
@@ -547,6 +550,7 @@ export class Manager {
             .join('\n');
           return `${want ? `${t('core.manager.agent.unknown', { agent: escapeHtml(want) })}\n\n` : ''}${t('core.manager.agent.current', { agent: escapeHtml(cur), list })}`;
         }
+        if (from && this.escapes(target, target, want) && !mayAdminister(this.cfg, from.id, botOf(target))) return t('core.sandbox.leave', { agent: escapeHtml(want) });
         this.store.setPrefs(key, { agent: want });
         if (rec) await this.closeSession(rec);
         const r = this.createSession(target);
@@ -944,14 +948,17 @@ export class Manager {
     }
   }
 
-  /** ---- chatcore: may a reply attach this local file (Markdown image)? Same rule as `tgmux send --files`. */
-  private mayPostFile(rec: SessionRec, file: string): boolean {
+  /** ---- chatcore: the file a reply may attach for this path (Markdown image). Same rule as `tgmux send --files`. */
+  private mayPostFile(rec: SessionRec, file: string): string | undefined {
     try {
-      if (!fs.statSync(file).isFile() || fs.statSync(file).size > MAX_UPLOAD) return false;
-      this.checkSendFiles(rec, [file]);
-      return true;
+      const staged = this.stageSendFiles(rec, [file]);
+      if (staged) {
+        setTimeout(() => staged.done(), 10 * 60_000).unref();
+        return staged.files[0];
+      }
+      return fs.statSync(file).isFile() && fs.statSync(file).size <= MAX_UPLOAD ? file : undefined;
     } catch {
-      return false;
+      return undefined;
     }
   }
 
@@ -1957,7 +1964,21 @@ export class Manager {
     }
     if (req.op === 'send') {
       if (rec.status !== 'active') throw new Error('session is closed');
-      this.checkSendFiles(rec, req.files);
+      const staged = this.stageSendFiles(rec, req.files);
+      if (staged) {
+        try {
+          return await this.ipcSend(rec, { ...req, files: staged.files });
+        } finally {
+          staged.done();
+        }
+      }
+      return this.ipcSend(rec, req);
+    }
+    throw new Error('unknown op');
+  }
+
+  private async ipcSend(rec: SessionRec, req: Extract<IpcRequest, { op: 'send' }>): Promise<unknown> {
+    {
       // ---- sendmode: new-style sends (response kinds, mentions, buttons); the old shape below stays for old clients
       if (req.v === 2) {
         try {
@@ -1997,7 +2018,6 @@ export class Manager {
       events.emit('agent.send', { ...whereOf(rec, botOf(rec.target)), text: req.text, files: req.files, responseKind: req.kind, dm: req.dm !== undefined || undefined, turnId });
       return { sent: true, ...(req.dm !== undefined ? { dm: target.chatId } : {}) };
     }
-    throw new Error('unknown op');
   }
 
   /**
@@ -2292,6 +2312,7 @@ export class Manager {
       await tmux(['kill-session', '-t', `=${tmuxName(rec)}`]).catch(() => {});
     }
     this.store.close(rec);
+    if (this.sandboxOf(rec)) fs.rmSync(sandboxTmp(rec.id), { recursive: true, force: true });
   }
 
   private newReply(live: Live, replyTo?: number, resume?: ReplySnapshot, o: { quiet?: boolean; starting?: boolean } = {}): ReplyStream {
@@ -2473,38 +2494,51 @@ export class Manager {
       transcriptPath: rec.transcriptPath,
       resumeOffset: this.live.get(rec.id)?.resumeOffset,
       resumeTurnAt: this.live.get(rec.id)?.resumeTurnAt, // ---- runners
-      sandbox: withSandboxRo(this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined), ext.sandboxRo),
+      sandbox: sessionSandbox(this.sandboxOf(rec), { ro: [...ext.sandboxRo, ...(pluginDir ? [pluginDir] : [])], attachments: this.attachmentsOf(rec) }),
       // Claude tmux: PermissionRequest hook -> Telegram buttons (agent option "permissionHook": false turns it off).
       permissionHook: (this.cfg.agents[rec.agent]?.options as any)?.permissionHook !== false,
     };
   }
 
+  private sandboxOf(rec: SessionRec) {
+    return this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined);
+  }
+
+  /** Attachments of the session's chat (src/tg.ts saves them there). */
+  private attachmentsOf(rec: SessionRec): string {
+    const dir = path.join(paths.attachments, String(rec.target.chatId));
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
+  /** Would work that goes from this session or chat to `to` (or to `agent` there) leave a sandbox? */
+  escapes(from: SessionRec | Target, to: Target, agent = this.agentFor(to)): boolean {
+    const [t, a] = 'target' in from ? [from.target, from.agent] : [from, this.agentFor(from)];
+    return runsSandboxed(this.cfg, a, botOf(t)) && !runsSandboxed(this.cfg, agent, botOf(to));
+  }
+
   /**
    * A sandboxed CLI only sees its cwd and a few configured paths, but the daemon reads `--files`
    * with the user's full rights: refuse anything outside what the sandbox exposes (raw IPC skips
-   * the client-side checks of `tgmux send`).
+   * the client-side checks of `tgmux send`). The files are copied first, so that nobody inside
+   * can swap one for a link after the check.
    */
-  private checkSendFiles(rec: SessionRec, files: unknown): void {
-    if (!Array.isArray(files) || !files.length) return;
-    const sb = this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined);
-    if (!sb) return;
+  private stageSendFiles(rec: SessionRec, files: unknown): { files: string[]; done(): void } | undefined {
+    if (!Array.isArray(files) || !files.length) return undefined;
+    const sb = this.sandboxOf(rec);
+    if (!sb) return undefined;
     const extra = typeof sb === 'object' ? [...(sb.rw ?? []), ...(sb.ro ?? [])] : [];
-    const roots = [rec.cwd, paths.attachments, ...extra.map((p) => expandHome(p))].map((p) => {
+    const tmp = sandboxTmp(rec.id);
+    const roots = [rec.cwd, this.attachmentsOf(rec), tmp, ...extra.map((p) => expandHome(p))].map((p) => {
       try {
         return fs.realpathSync(p);
       } catch {
         return path.resolve(p);
       }
     });
-    for (const f of files) {
-      let realFile: string;
-      try {
-        realFile = fs.realpathSync(String(f));
-      } catch {
-        throw new Error(t('core.manager.send.fileMissing', { file: String(f) }));
-      }
-      if (!roots.some((r) => realFile === r || realFile.startsWith(r + path.sep))) throw new Error(t('core.manager.send.sandboxOnly', { file: String(f) }));
-    }
+    // Its /tmp is a directory of ours.
+    const onHost = (f: string) => (f.startsWith('/tmp/') && !roots.some((r) => f.startsWith(r + path.sep)) ? path.join(tmp, f.slice(5)) : f);
+    return stageFiles(files.map((f) => ({ name: String(f), path: onHost(path.normalize(String(f))) })), roots, path.join(paths.home, 'sandbox', 'outbox'), MAX_UPLOAD);
   }
 
   private ensureRunner(live: Live): Promise<Runner> {

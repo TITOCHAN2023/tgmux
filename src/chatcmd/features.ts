@@ -1035,6 +1035,7 @@ export class ChatFeatures {
       if (!this.apis.has(to) && !(this.cfg.bots ?? []).some((b) => b.name === to)) throw new Error(tr('chat.f.dispatch.noBot', { bot: to }));
       const user = this.d.manager.callerOf(rec.id);
       if (this.d.manager.peopleOf(rec.id).some((u) => !this.mayTalk(to, chatId, u))) throw new Error(tr('core.bots.handoff.notAllowed', { name: to }));
+      if (this.d.manager.escapes(rec, { chatId, bot: to })) throw new Error(tr('core.bots.handoff.sandbox', { name: to }));
       const title = String(req.title ?? '').trim().slice(0, 24);
       const task = String(req.task ?? '').trim();
       if (!title || !task) throw new Error(tr('chat.f.dispatch.usage'));
@@ -1072,7 +1073,8 @@ export class ChatFeatures {
         await this.renderCard(p);
       }
       const ctl: Target | undefined = p ? { chatId, ...(p.controller.threadId ? { threadId: p.controller.threadId } : {}), bot: p.controller.bot } : undefined;
-      if (ctl && keyOf(ctl) !== keyOf(rec.target)) {
+      // Out of a sandbox only as the answer to a task it was given.
+      if (ctl && keyOf(ctl) !== keyOf(rec.target) && (task || !this.d.manager.escapes(rec, ctl))) {
         const msg = withTargetLocale(ctl, () => ({
           text: tr('chat.f.report.msg', { bot, task: task ? tr('chat.f.report.msgTask', { title: task.title }) : '', status: TASK_STATUS[status], text }),
           notice: tr('chat.f.report.notice', { bot: escapeHtml(bot), task: task ? tr('chat.f.report.noticeTask', { title: escapeHtml(task.title) }) : '', status: TASK_STATUS[status] }),

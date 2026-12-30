@@ -516,6 +516,8 @@ export function takeFlags(text: string): { req: Req; rest: string } {
 export interface TelegramScheduleEnv {
   /** The agent of this chat runs sandboxed: refuse host-side preconditions. */
   sandboxed?: (t: Target) => boolean;
+  /** Would this agent take the chat's work out of its sandbox, without an admin asking for it? */
+  escapes?: (t: Target, agent: string) => boolean;
   /** Permission tiers (src/schedule/commands.ts SchedulePolicy). */
   policy?: SchedulePolicy;
 }
@@ -536,6 +538,7 @@ export async function telegramSchedule(target: Target, arg: string, sch: Schedul
     if (r.creatorId !== undefined || r.chatId !== undefined || r.threadId !== undefined || r.bot !== undefined || r.runAs !== undefined || r.chats !== undefined)
       throw new ScheduleError(t('automation.schedule.tg.hostOnlyFlags'));
     if (typeof r.precondition === 'string' && env.sandboxed?.(target)) throw new ScheduleError(t('automation.schedule.tg.sandboxChat'));
+    if (r.agent && env.escapes?.(target, r.agent)) throw new ScheduleError(t('core.sandbox.leave', { agent: r.agent }));
   };
   try {
     if (action === 'list') {

@@ -4,6 +4,7 @@
  */
 import { InputFile } from 'grammy';
 import { isAdmin } from '../admin.js';
+import { runsSandboxed } from '../access/opts.js';
 import { audit } from '../audit.js';
 import type { BotSpec } from '../bots.js';
 import type { Config } from '../config.js';
@@ -1036,7 +1037,8 @@ export class GroupService {
     this.titleBusy.add(rec.key);
     try {
       const target: Target = { chatId: rec.chatId, threadId: rec.threadId, bot: rec.bot };
-      const plan = planTitler(this.d.cfg.group, this.d.cfg.agents[this.d.agentFor(target)]);
+      const agent = this.d.agentFor(target);
+      const plan = planTitler(this.d.cfg.group, this.d.cfg.agents[agent], runsSandboxed(this.d.cfg, agent, rec.bot));
       let title: string | null = null;
       try {
         title = await (this.d.titler ?? ((t, p) => generateTitle(t, p)))(text, plan);

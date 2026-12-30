@@ -78,7 +78,7 @@ import { skillByName, skillMarkdown, SKILLS } from './sendmode/skills.js';
 // ---- /g group creation (src/group/)
 import { groupCmd, groupExtras, makeGroupService } from './group/index.js';
 import type { CommandMeta } from './group/types.js';
-import { adminsFor, allowedFor as liveAllowedFor } from './admin.js';
+import { adminsFor, mayAdminister, allowedFor as liveAllowedFor } from './admin.js';
 // ---- extensions: plugins, model proxy, decision board (src/plugins/, src/proxy/, src/decide/)
 import { makeExtensionsWiring } from './ext-wiring.js';
 import { pluginCmd } from './plugins/cli.js';
@@ -385,7 +385,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   manager.setBotDefaults((name) => specs.find((sp) => sp.name === name) ?? {});
   // data: the hub roster (other machines' bots) is filled in below once the history/hub client exists.
   let remoteBots: (() => Promise<import('./bots.js').RemoteBot[]>) | undefined;
-  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text, fromId) => void (await manager.onMessage({ target, text, ...(fromId ? { fromId } : {}), auto: {} })), callerOf: (id) => manager.callerOf(id), peopleOf: (id) => manager.peopleOf(id), isUser: (bot, uid) => liveAllowedFor(cfg, bot).includes(uid) || adminsFor(cfg, bot).includes(uid), mayTalk: (bot, chatId, userId) => chat.mayTalk(bot, chatId, userId), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])), sendRemote: (h) => (history?.hub ? history.hub.sendHandoff(h) : Promise.reject(new Error('no hub'))) });
+  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text, fromId) => void (await manager.onMessage({ target, text, ...(fromId ? { fromId } : {}), auto: {} })), callerOf: (id) => manager.callerOf(id), peopleOf: (id) => manager.peopleOf(id), escapes: (rec, to) => (to ? manager.escapes(rec, to) : runsSandboxed(cfg, rec.agent, rec.target.bot ?? specs[0].name)), isUser: (bot, uid) => liveAllowedFor(cfg, bot).includes(uid) || adminsFor(cfg, bot).includes(uid), mayTalk: (bot, chatId, userId) => chat.mayTalk(bot, chatId, userId), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])), sendRemote: (h) => (history?.hub ? history.hub.sendHandoff(h) : Promise.reject(new Error('no hub'))) });
   const historyBot = (name = specs[0].name) => tokens.get(name)?.split(':')[0] ?? (name === specs[0].name ? 'console' : `console-${name}`);
 
   // Message history: local JSONL, optionally pushed to a central hub. One recorder per bot.
@@ -545,7 +545,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     // runners: daily budgets (src/usage/budget.ts)
     budget: async (target: Target, arg: string, userId: number) => manager.budgetCommand(target, arg, userId),
     ...groupSvc.commands(),
-    schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed, policy }),
+    schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed, policy, escapes: (t, agent) => manager.escapes(t, t, agent) && !mayAdminister(cfg, userId, t.bot ?? specs[0].name) }),
     peers: async (target: Target, arg: string) => peers.command(target, arg),
     bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.listAll(target)))}</pre>`,
     ...wf.commands, // ---- workflow

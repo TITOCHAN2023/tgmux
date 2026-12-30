@@ -86,13 +86,13 @@ export interface TitlerPlan {
 }
 
 /** Decide how (and whether) to auto-title for an agent. */
-export function planTitler(cfg: GroupConfig | undefined, spec: AgentSpec | undefined): TitlerPlan {
+export function planTitler(cfg: GroupConfig | undefined, spec: AgentSpec | undefined, sandboxed = !!spec?.sandbox): TitlerPlan {
   const at = cfg?.autoTitle ?? {};
   const maxLen = Number.isInteger(at.maxLen) && at.maxLen! > 0 ? at.maxLen! : DEFAULT_TITLE_LEN;
   const timeoutMs = Number.isFinite(at.timeoutMs) && at.timeoutMs! > 0 ? at.timeoutMs! : DEFAULT_TIMEOUT_MS;
   if (at.enabled === false) return { reason: 'disabled', timeoutMs, maxLen };
   // A host-side call would escape the agent's file sandbox.
-  if (spec?.sandbox) return { reason: 'sandboxed', timeoutMs, maxLen };
+  if (sandboxed) return { reason: 'sandboxed', timeoutMs, maxLen };
   const argv = at.command?.length ? [...at.command] : oneShotCommand(spec);
   if (!argv) return { reason: 'unsupported', timeoutMs, maxLen };
   return { argv, timeoutMs, maxLen };

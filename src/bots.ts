@@ -180,6 +180,8 @@ export interface HandoffDeps {
   /** Person the session's turn acts for, everybody who wrote into it, and what they may do with a bot. */
   callerOf?: (sessionId: string) => number | undefined;
   peopleOf?: (sessionId: string) => number[];
+  /** Would work handed to `to` leave the sandbox of this session? Without `to` (another machine): is there one to leave? */
+  escapes?: (rec: SessionRec, to?: Target) => boolean;
   mayTalk?: (bot: string, chatId: number, userId: number) => boolean;
   isUser?: (bot: string, userId: number) => boolean;
   tx: Transport;
@@ -307,6 +309,8 @@ export class BotHub {
       const far = await this.findRemote(ref);
       // The other machine cannot tell who asked, so a guest's word does not go there.
       if (far && this.deps.peopleOf?.(rec.id).some((u) => this.deps.isUser?.(fromName, u) === false)) throw new Error(t('core.bots.handoff.notAllowed', { name: far.name }));
+      // Nor whether the agent there has a sandbox.
+      if (far && this.deps.escapes?.(rec)) throw new Error(t('core.bots.handoff.sandbox', { name: far.name }));
       if (far) return this.handoffRemote(rec, far, text);
     }
     if (!to) throw new Error(t('core.bots.handoff.notFound', { ref }));
@@ -316,6 +320,7 @@ export class BotHub {
     }
     const user = this.deps.callerOf?.(rec.id);
     if (this.deps.peopleOf?.(rec.id).some((u) => this.deps.mayTalk?.(to.spec.name, rec.target.chatId, u) === false)) throw new Error(t('core.bots.handoff.notAllowed', { name: to.spec.name }));
+    if (this.deps.escapes?.(rec, { ...rec.target, bot: to.spec.name })) throw new Error(t('core.bots.handoff.sandbox', { name: to.spec.name }));
     this.rateLimit(rec.target);
     const from = this.bots.get(fromName);
     const fromLabel = from?.username ? `@${from.username}` : fromName;

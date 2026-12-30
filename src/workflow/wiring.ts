@@ -7,7 +7,7 @@ import type { Button } from '../transport.js';
 import { registerWorkflowRoutes } from './api.js';
 import { handleWorkflowIpc, READ_ONLY_ACTIONS, telegramWorkflow, type WorkflowCtx, type WorkflowIpcReq } from './commands.js';
 import { DraftService } from './draft.js';
-import { allowedFor } from '../admin.js';
+import { allowedFor, mayAdminister } from '../admin.js';
 import { WorkflowEngine, type TurnResult } from './engine.js';
 
 /**
@@ -23,6 +23,7 @@ export interface WorkflowWiringDeps {
   manager: {
     onMessage(m: { target: Target; text: string; fromId?: number; auto?: { notice?: string; agent?: string; model?: string; effort?: string; cwd?: string } }): Promise<TurnResult | void>;
     listSessions(): { status: string; target: Target }[];
+    escapes(from: Target, to: Target, agent?: string): boolean;
     command(t: Target, name: string, arg: string): Promise<unknown>;
   };
   router: {
@@ -52,6 +53,10 @@ export function makeWorkflowWiring(o: WorkflowWiringDeps) {
     stop: async (t) => void (await manager.command(t, 'stop', '')),
     hasBot: (b) => o.bots.some((x) => x.name === b),
     mayUse: (uid, b) => allowedFor(cfg, b).includes(uid),
+    escapes: (by, from, n) => {
+      if (!manager.escapes(from, { ...from, bot: n.bot ?? from.bot }, n.agent)) return false;
+      return by.via === 'session' || (by.via !== 'host' && by.userId !== undefined && !mayAdminister(cfg, by.userId, botOf(from)));
+    },
     checkAgent: (a) => (cfg.agents[a] ? undefined : t('workflow.wiring.noAgent', { name: a })),
     maxConcurrent: wcfg.maxConcurrent,
     ...(wcfg.pollMs ? { pollMs: wcfg.pollMs } : {}),

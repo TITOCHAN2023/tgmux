@@ -276,3 +276,23 @@ test('/adopt leaves conversations of other bots alone', async () => {
   assert.match(await c.adopt(T, 'aaaaaaaa-1111', USER), /其他聊天/);
   assert.ok(cfg);
 });
+
+test('out of a sandbox only an admin leads: /agent, hand-offs, workflows', async () => {
+  const cfg = mkCfg();
+  cfg.defaultAgent = 'box';
+  const { m, store } = setup(cfg);
+  const T = { chatId: G, bot: 'main' };
+  assert.match((await m.command(T, 'agent', 'a', { id: USER }))!, /沙箱/);
+  assert.equal(m.agentFor(T), 'box');
+  const boxed = store.create(T, tmp, 'box');
+  const open = store.create({ chatId: -101, bot: 'b2' }, tmp, 'a');
+  assert.deepEqual([m.escapes(boxed, open.target), m.escapes(boxed, { chatId: G, bot: 'b2' }), m.escapes(open, T), m.escapes(T, T, 'a')], [true, false, false, true]);
+  await m.command(T, 'agent', 'a', { id: ADMIN });
+  assert.equal(m.agentFor(T), 'a');
+  const hub = new BotHub([{ name: 'main', token: 'x' }, { name: 'b2', token: 'y' }] as any, { tx, deliver: async () => assert.fail('not delivered'), escapes: (rec: any, to: any) => !to || m.escapes(rec, to) } as any);
+  for (const name of ['main', 'b2']) hub.register({ spec: { name }, id: 1, inChat: async () => true } as any);
+  store.create({ chatId: G, bot: 'b2' }, tmp, 'a');
+  const boxed2 = store.create({ chatId: G, threadId: 3, bot: 'main' }, tmp, 'box');
+  store.create({ chatId: G, threadId: 3, bot: 'b2' }, tmp, 'a');
+  await assert.rejects(hub.handoff(boxed2, 'b2', 'do it'), /沙箱/);
+});

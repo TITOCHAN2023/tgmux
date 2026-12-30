@@ -115,9 +115,13 @@ daemon 連不上時，hook 不輸出任何東西，CLI 照常在終端裡提問�
 
 在 agent 設定加上 `"sandbox": true`（或用 `{"rw": ["~/data"], "ro": ["~/refs"]}` 加入路徑），CLI 就會用 bubblewrap 啟動：
 
-- 根目錄是空的 tmpfs；`/usr`、`/etc` 等系統目錄為唯讀；`/tmp` 是共用的（所以 `tgmux send --file /tmp/...` 可用）
-- 家目錄換成 `~/.tgmux/sandbox/home`（持久的私有目錄）；真正的家目錄只掛載這些：工作目錄（可寫）、這個 CLI 自己的狀態目錄（可寫，例如 `~/.claude`、`~/.codex`、`~/.gemini`），以及 PATH 上的工具和 node（唯讀）
-- `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.tgmux` 等絕不掛載；工作目錄不能就是家目錄本身
+- 根目錄是空的 tmpfs；`/usr`、`/etc` 等系統目錄唯讀。每個會話有自己的 `/tmp`（放在 `~/.tgmux/sandbox/tmp`，會話關閉時刪除）
+- 家目錄換成 `~/.tgmux/sandbox/home`（會保留的私有目錄）；真正的家目錄只掛載這些：工作目錄（可寫）、這個 CLI 自己的狀態目錄（可寫，例如 `~/.claude`、`~/.codex`、`~/.gemini`），以及 PATH 上的工具和 node（唯讀）
+- 狀態目錄裡的登入資料和對話紀錄與主機共用。沙箱外的 CLI 會執行或遵照的內容則是唯讀：設定、hook、skill、插件、自訂指令、`CLAUDE.md`／`AGENTS.md`、腳本。缺少的檔案第一次會建立空的，這樣沙箱裡的程式就不能自己加。如果其中有符號連結，就無法保護，日誌會提示。shell 快照這類檔案只留在沙箱裡。OpenCode 會用自己的伺服器
+- `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.tgmux` 這類目錄絕不掛載，寫進 `rw`／`ro` 也不會；工作目錄不能是家目錄，也不能包含 `~/.tgmux`
+- daemon 的環境變數裡，名稱像金鑰的（`*_TOKEN`、`*_SECRET`、`*_API_KEY` 等）不會帶進去，各 CLI 的登入變數除外。要多帶就設 `"sandbox": {"env": ["OPENROUTER_API_KEY"]}`
+- 附件只看得到這個會話所在聊天的
+- 工作不能離開沙箱：會話不能把工作交給沒有沙箱的 agent（`handoff`、`dispatch`、`workflow`、`schedule --agent`、`assign`）；用 `/agent` 換成沒有沙箱的 agent，也只有該 bot 的管理員可以
 - Claude 的 `~/.claude.json` 第一次會複製一份到私有家目錄，之後兩份各自獨立
 - 只支援 Linux；需要 `bwrap` 和非特權 user namespace；缺少時，開啟會話會直接回報錯誤，`tgmux doctor` 也會檢查
 - 網路預設不限制。`"sandbox": {"net": false}` 會加上 `--unshare-net`（只剩 loopback，連 DNS 都無法解析）；tgmux 的 IPC 是 unix socket，不受影響。**多數 agent 需要網路才能呼叫模型 API，沒有網路就跑不起來**，所以這只適合本地模型或不需要網路的工具；因此預設不開，啟動時也會記一則警告

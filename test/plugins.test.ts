@@ -23,7 +23,7 @@ const { ServiceSupervisor } = await import('../src/plugins/supervisor.ts');
 const { makePluginWiring } = await import('../src/plugins/wiring.ts');
 const { routes } = await import('../src/dashboard/routes.ts');
 const { tmuxEnvFlags } = await import('../src/env.ts');
-const { withSandboxRo } = await import('../src/extension.ts');
+const { sessionSandbox } = await import('../src/extension.ts');
 
 async function freePort(): Promise<number> {
   const s = net.createServer();
@@ -208,15 +208,15 @@ test('session extension: Claude flags + MCP file, prompt for other CLIs, sandbox
   const rec = store.activeFor('main/5:0')!;
   const o = m.runnerOptsPublic(rec);
   assert.ok(o.extraArgs.includes('--plugin-dir') && o.extraArgs.includes('--mcp-config'));
-  assert.deepEqual((o.sandbox as any).ro.includes(reg.manifest('sess')!.root), true);
+  assert.deepEqual((o.sandbox as any).own.ro.includes(reg.manifest('sess')!.root), true);
   assert.equal(o.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:9/x');
   assert.match(o.env.TGMUX_PANE_ENV!, /ANTHROPIC_BASE_URL/);
   const flags = tmuxEnvFlags(o.env);
   assert.ok(flags.includes('ANTHROPIC_BASE_URL=http://127.0.0.1:9/x'));
   assert.ok(!flags.some((f) => f.startsWith('TGMUX_PANE_ENV')));
   await m.shutdown();
-  assert.deepEqual(withSandboxRo(undefined, ['/x']), undefined);
-  assert.deepEqual(withSandboxRo({ rw: ['/a'] }, ['/x']), { rw: ['/a'], ro: ['/x'] });
+  assert.deepEqual(sessionSandbox(undefined, { ro: ['/x'] }), undefined);
+  assert.deepEqual(sessionSandbox({ rw: ['/a'] }, { ro: ['/x'] }), { rw: ['/a'], own: { ro: ['/x'] } });
   reg.remove('sess');
 });
 

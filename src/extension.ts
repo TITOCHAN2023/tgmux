@@ -18,9 +18,15 @@ export interface SessionExtension {
 
 export type SessionExtender = (ctx: { rec: SessionRec; bot: string; agent: string; spec: AgentSpec | undefined; claude: boolean }) => SessionExtension | undefined;
 
-/** Add read-only paths to a sandbox setting (no sandbox stays no sandbox). */
-export function withSandboxRo<T extends boolean | SandboxSpec | undefined>(sb: T, ro: string[]): T | SandboxSpec {
-  if (!sb || !ro.length) return sb;
-  const spec: SandboxSpec = sb === true ? {} : { ...(sb as SandboxSpec) };
-  return { ...spec, ro: [...(spec.ro ?? []), ...ro] };
+/** What tgmux itself shows a sandboxed session: files of its own home, which `ro` / `rw` of the config cannot open. */
+export interface SandboxOwn {
+  ro?: string[];
+  /** Attachments of the session's chat. */
+  attachments?: string;
+}
+
+/** Add tgmux's own read-only paths to a sandbox setting (no sandbox stays no sandbox). */
+export function sessionSandbox(sb: boolean | SandboxSpec | undefined, own: SandboxOwn): undefined | (SandboxSpec & { own: SandboxOwn }) {
+  if (!sb) return undefined;
+  return { ...(sb === true ? {} : sb), own };
 }

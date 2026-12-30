@@ -228,7 +228,7 @@ test('reply: local images of the answer (![](/path)) go out after it when allowe
   const ok = path.join(dir, 'plot.png');
   fs.writeFileSync(ok, 'x');
   const tx = new MemTx();
-  const r = new ReplyStream(tx, T, { intervalMs: 0, tickMs: 0, agent: 'a', allowFile: (p) => p.startsWith(dir) });
+  const r = new ReplyStream(tx, T, { intervalMs: 0, tickMs: 0, agent: 'a', allowFile: (p) => (p.startsWith(dir) ? p : undefined) });
   r.text(`Here: ![plot](${ok}) and ![secret](/etc/secret.png)`);
   await r.finish('done');
   await settle();
