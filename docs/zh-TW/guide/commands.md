@@ -68,9 +68,9 @@
 | `/topics [名稱]` | 管理者：點一個按鈕建立話題群；在 forum 群組裡等同 `/workspace` |
 | `/workspace` | 管理者：把這個 forum 群組設為 `/g --topic` 的工作區 |
 | `/invite all`、`/dismiss` | 在 `/g` 空間內：邀請原聊天室的人；關閉空間 |
-| `/grant [count]`、`/revoke` | 讓群組裡的其他人可以跟 bot 說話（整個群組，或回覆／@ 某人）；收回 |
+| `/grant [count]`、`/revoke` | 讓群組裡的其他人可以跟 bot 說話（整個群組，或回覆／@ 某人；限管理員）；收回 |
 | `/mention_mode always\|topic\|never\|ambient` | 群組是否需要 @ bot |
-| `/oncall bind <dir>\|unbind\|status` | 值班群組：任何人都能問，目錄固定 |
+| `/oncall bind <dir>\|unbind\|status` | 值班群組：任何人都能問，目錄固定（限管理員設定） |
 | `/serial on\|off` | 群組訊息一次處理一則 |
 | `/context-sharing on\|off\|default` | 這個群組的群上下文共享（選單項目為 `/context_sharing`）；見[群組](groups.md#群上下文共享) |
 | `/schedule …` | 定時任務；見[定時任務](schedules.md) |

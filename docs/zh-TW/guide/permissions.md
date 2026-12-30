@@ -27,8 +27,8 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 
 訪客的來源有：`/grant`（給一個人，有期限和則數；或給整個群組）、核准申請卡、`/oncall`、`p2pOpen`。他們和所在的聊天共用同一個會話和 agent。
 
-- 可以：說話、傳檔案、回答 agent 的問題，使用 `/help`、`/start`，查看 `/role`、`/mention_mode`、`/assistant`，以及 `/close` 自己開的話題。
-- 不行：其他指令、權限確認、停止和終端按鈕。
+- 可以：說話、傳檔案，在自己發起的回合裡回答 agent 的問題，使用 `/help`、`/start`，查看 `/role`、`/mention_mode`、`/assistant`，以及 `/close` 自己開的話題。
+- 不行：其他指令、權限確認、停止和終端按鈕，替別人回答，或留下定時任務。
 - `restrictGrantCommands` 會禁止個人授權的人用任何指令；`canTalkDaemonCommands` 可以多放行一些。`blockedUsers` 用來擋人，但擋不了該 bot 的使用者和管理員。
 
 訪客還是可以叫 agent 做事，所以要給訪客用的 bot，請用開沙箱的 agent，或用獨立的系統帳號執行。
@@ -37,13 +37,15 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 
 | 指令 | 誰可以用 |
 |---|---|
-| 會話、agent、資料夾、`/term`、`/schedule`、`/workflow`、`/g`、`/grant`、`/oncall` | 該 bot 的使用者 |
-| `/admin`、`/cot`、`/models <值>`、`/budget override`、儲存 workflow 定義 | 該 bot 的管理員 |
-| `/admin pair`、`/dash local\|public\|url`、`/dash shell lock\|off`、`/workspace` | 全域管理員 |
+| 會話、agent、資料夾、`/term`、`/schedule`、`/workflow`、`/g`、`/revoke` | 該 bot 的使用者 |
+| `/admin`、`/grant` 與核准申請、`/oncall bind\|unbind`、`/assistant owner`、`/role team\|cap`、儲存角色 profile、`/cot`、`/models <值>`、`/budget override` | 該 bot 的管理員 |
+| `/admin pair`、`/dash local\|public\|url`、`/dash shell lock\|off`、`/workspace`、修改 workflow 庫 | 全域管理員 |
 
-- 只管單一 bot 的管理員使用 `/admin revoke`，只會改到那個 bot 的名單。
+- 只管單一 bot 的管理員使用 `/admin revoke`，只會改到那個 bot 的名單。對方的授權會一併收回。如果對方是某個 bot 專屬名單上的最後一人，會拒絕移除，因為名單一空，那個 bot 就會開放給全域使用者。
 - 要改別人的定時任務，必須是建立者或管理員（[`schedule.permissions`](schedules.md)）。
-- workflow 的關卡設了 `approvers` 時，會等名單上的人核准。
+- workflow 的關卡設了 `approvers` 時，會等名單上的人核准；要跳過也得是名單上的人。關卡和卡住的步驟只能由人決定，會話裡的 agent 不能。
+- 按鈕只能透過它所屬的 bot 使用。
+- agent 代表發起這一輪的人做事。同一輪裡有好幾個人說話時，以權限最小的那位為準。把工作交給另一個 bot（`tgmux handoff`），發起的人必須有那個 bot 的使用權。
 - `/term` 連結就是憑證。超過 `dashboard.termLinkMinutes`，或名單上的那位使用者失去權限後，連結就失效。
 
 ## 管理後台
@@ -81,4 +83,4 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 | 讓同事只用某個 bot | 用 token 登入，把他和你自己的 ID 加進那個 bot 的 `allowedUsers` |
 | 讓某人替團隊管一個 bot | 把他和你自己的 ID 加進 `bots[].admins` 和 `bots[].allowedUsers`，並用獨立的系統帳號執行 |
 | 讓外人問個問題 | `/grant`，期限短、則數少 |
-| 讓某人離開 | `/admin revoke`；如果他還有授權，再加 `/revoke` |
+| 讓某人離開 | `/admin revoke`；訪客用 `/revoke`。如果他在對所有人開放的群組裡，還要用 `/revoke` 或 `/oncall unbind` 關閉，或封鎖他 |

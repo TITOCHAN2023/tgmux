@@ -27,8 +27,8 @@ A bot with its own non-empty list uses **only** that list; with an empty or miss
 
 Guests get in through `/grant` (one person with a time and message limit, or the whole group), an approved request card, `/oncall`, or `p2pOpen`. They share the session and the agent of the chat they are in.
 
-- They can talk, send files, answer the agent's questions, and use `/help`, `/start`, the read-only forms of `/role`, `/mention_mode` and `/assistant`, and `/close` for a topic they started.
-- They cannot use other commands, permission prompts, stop or terminal buttons.
+- They can talk, send files, answer the questions of a turn they started, and use `/help`, `/start`, the read-only forms of `/role`, `/mention_mode` and `/assistant`, and `/close` for a topic they started.
+- They cannot use other commands, permission prompts, stop or terminal buttons, answer for somebody else, or leave a scheduled task behind.
 - `restrictGrantCommands` takes all commands away from people with a personal grant; `canTalkDaemonCommands` allows more. `blockedUsers` keeps somebody out, except users and admins of the bot.
 
 A guest can still ask the agent to do something, so for guests use a sandboxed agent or a separate system account.
@@ -37,13 +37,15 @@ A guest can still ask the agent to do something, so for guests use a sandboxed a
 
 | Commands | Who |
 |---|---|
-| Sessions, agents, folders, `/term`, `/schedule`, `/workflow`, `/g`, `/grant`, `/oncall` | users of the bot |
-| `/admin`, `/cot`, `/models <value>`, `/budget override`, saving workflow definitions | admins of the bot |
-| `/admin pair`, `/dash local\|public\|url`, `/dash shell lock\|off`, `/workspace` | global admins |
+| Sessions, agents, folders, `/term`, `/schedule`, `/workflow`, `/g`, `/revoke` | users of the bot |
+| `/admin`, `/grant` and approving requests, `/oncall bind\|unbind`, `/assistant owner`, `/role team\|cap`, saving role profiles, `/cot`, `/models <value>`, `/budget override` | admins of the bot |
+| `/admin pair`, `/dash local\|public\|url`, `/dash shell lock\|off`, `/workspace`, changing the workflow library | global admins |
 
-- `/admin revoke` by the admin of one bot only changes that bot's lists.
+- `/admin revoke` by the admin of one bot only changes that bot's lists. It also ends the person's grants. It refuses to take the last person off a bot's own list, because an empty list would open the bot to the global users.
 - Changing somebody else's scheduled task needs its creator or an admin ([`schedule.permissions`](schedules.md)).
-- A workflow gate with `approvers` waits for one of them.
+- A workflow gate with `approvers` waits for one of them; skipping it needs one of them too. Gates and blocked steps are decided by people, never by the agent in a session.
+- A button only works through the bot it belongs to.
+- An agent acts for the person who started the turn. When several people write into one turn, the one with the fewest rights counts. Handing work to another bot (`tgmux handoff`) needs a person who may use that bot.
 - `/term` links are credentials. They stop working after `dashboard.termLinkMinutes`, or when the listed user they were made for loses access.
 
 ## Dashboard
@@ -81,4 +83,4 @@ Refused inside a bot session, so an agent cannot be asked to run them: `tgmux da
 | A colleague for one bot | their id and yours in that bot's `allowedUsers`, set with the token login |
 | Somebody who runs one bot for a team | their id and yours in `bots[].admins` and `bots[].allowedUsers`, and a separate system account |
 | A question from outside | `/grant` with a short time and few messages |
-| Somebody out | `/admin revoke`, and `/revoke` if they also had a grant |
+| Somebody out | `/admin revoke`; `/revoke` for a guest. In a group that is open to everybody, also `/revoke` or `/oncall unbind`, or block them |

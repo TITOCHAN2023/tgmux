@@ -469,7 +469,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
   bot.on('callback_query:data', async (ctx) => {
     const data = ctx.callbackQuery.data;
     const owner = hooks.buttonOwner?.(data);
-    if (owner && (owner.bot !== botOf({ chatId: 0, bot: hooks.bot?.name }) || (!allowed.has(ctx.from.id) && owner.chatId !== ctx.callbackQuery.message?.chat.id))) {
+    if (owner && (owner.bot !== botOf({ chatId: 0, bot: hooks.bot?.name }) || (!allowed.has(ctx.from.id) && !/^g[cr]:/.test(data) && owner.chatId !== ctx.callbackQuery.message?.chat.id))) {
       audit('button.refused', { bot: hooks.bot?.name, owner: owner.bot, userId: ctx.from.id, kind: data.split(':')[0] });
       return ctx.answerCallbackQuery({ text: t('chat.tg.unauthorized') });
     }

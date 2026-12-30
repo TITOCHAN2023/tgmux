@@ -68,9 +68,9 @@ Send these in a private chat with the bot, or in a group / topic where the bot i
 | `/topics [name]` | Admins: create a topics group with one button; in a forum group, same as `/workspace` |
 | `/workspace` | Admins: make this forum group the `/g --topic` workspace |
 | `/invite all`, `/dismiss` | Inside a `/g` space: invite the people from the original chat; close the space |
-| `/grant [count]`, `/revoke` | Let others in a group talk to the bot (whole group, or reply to / @ someone); take it back |
+| `/grant [count]`, `/revoke` | Let others in a group talk to the bot, admins only (whole group, or reply to / @ someone); take it back |
 | `/mention_mode always\|topic\|never\|ambient` | Whether groups need to @ the bot |
-| `/oncall bind <dir>\|unbind\|status` | On-call group: anyone can ask, fixed directory |
+| `/oncall bind <dir>\|unbind\|status` | On-call group: anyone can ask, fixed directory (changing it: admins only) |
 | `/serial on\|off` | Process group messages one at a time |
 | `/context-sharing on\|off\|default` | Group context sharing for this group (menu entry `/context_sharing`); see [Groups](groups.md#group-context-sharing) |
 | `/schedule …` | Scheduled tasks; see [Schedules](schedules.md) |
