@@ -6,6 +6,7 @@
  */
 import path from 'node:path';
 import { registerGrantRoutes } from '../access/api.js';
+import { isHostCaller } from '../api/tokens.js';
 import { MENTION_MODES } from '../access/gate.js';
 import type { BotSpec } from '../bots.js';
 import { paths, type Config } from '../config.js';
@@ -99,6 +100,8 @@ export function makeChatWiring(d: ChatWiringDeps): ChatWiring {
       if (!CHAT_IPC_OPS.has(req?.op)) return undefined;
       return (async () => {
         if (req.op === 'whiteboard') {
+          // No session = every chat's boards: the host credential, never just the socket (`tgmux whiteboard` on the host opens the files itself).
+          if (req.session === undefined && !isHostCaller(paths.run, req.host)) throw new Error('tgmux whiteboard: needs a tgmux session (TGMUX_SESSION) or the host credential');
           const rec = req.session !== undefined ? d.manager.authIpc(req, ['read', 'status', 'list', 'current', 'path'].includes(req.action) && !req.create ? 'read' : 'chat') : undefined;
           return runWhiteboard(f.whiteboards, req, rec);
         }

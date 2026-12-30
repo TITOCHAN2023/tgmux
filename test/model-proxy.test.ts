@@ -12,7 +12,7 @@ import { after, before, test } from 'node:test';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-mp-'));
 process.env.TGMUX_HOME = home;
-const { ModelProxy } = await import('../src/proxy/server.ts');
+const { ModelProxy, endpointFor } = await import('../src/proxy/server.ts');
 const { routeFor, globMatch, agentProtocols } = await import('../src/proxy/config.ts');
 const { UsageTap } = await import('../src/proxy/usage.ts');
 
@@ -53,6 +53,7 @@ async function upstream(name: string, mode: () => 'ok' | 'fail' | 'ratelimit'): 
         res.write(`event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { model: body.model } })}\n\n`);
         return res.end(`event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { model: body.model, usage: { input_tokens: 50, output_tokens: 6, input_tokens_details: { cached_tokens: 20 } } } })}\n\n`);
       }
+      if (req.url === '/v1/responses/compact') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ model: body.model, usage: { input_tokens: 9, output_tokens: 2 } }));
       if (req.url === '/v1/models') return res.writeHead(200, { 'content-type': 'application/json' }).end('{"data":[]}');
       res.writeHead(404).end();
     });
@@ -219,6 +220,60 @@ test('proxy: auth, key swap, routing + fallback, streaming usage, budget', async
     assert.deepEqual(st.upstreams.find((u: any) => u.name === 'a1'), { name: 'a1', protocol: 'anthropic', baseUrl: A1, key: true });
     assert.ok(!JSON.stringify(st).includes('sk-ant-test'), 'status never shows keys');
   } finally {
+    await p.close();
+  }
+});
+
+test('proxy: only the listed calls go upstream; every generating one is budgeted', async () => {
+  const p = mkProxy();
+  await p.start();
+  const port = p.listening;
+  /** Raw request: fetch would resolve `..` before sending. */
+  const raw = (method: string, protocol: 'anthropic' | 'openai', sub: string, body = '', headers: Record<string, string> = {}) =>
+    new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const r = http.request({ host: '127.0.0.1', port, method, path: `/s/${p.token('sess-1')}/${protocol}${sub}`, headers }, (res) => {
+        let text = '';
+        res.on('data', (c) => (text += c));
+        res.on('end', () => resolve({ status: res.statusCode!, text }));
+      });
+      r.on('error', reject);
+      r.end(body);
+    });
+  const js = { 'content-type': 'application/json' };
+  try {
+    seen.length = 0;
+    for (const [m, proto, sub] of [
+      ['GET', 'anthropic', '/v1/files'], ['POST', 'anthropic', '/v1/files'], ['POST', 'anthropic', '/v1/messages/batches'], ['POST', 'anthropic', '/v1/complete'], ['GET', 'anthropic', '/v1/organizations/users'],
+      ['GET', 'anthropic', '/v1/messages'], ['DELETE', 'openai', '/v1/models/ft-1'], ['POST', 'openai', '/v1/completions'], ['POST', 'openai', '/v1/images/generations'], ['POST', 'openai', '/v1/embeddings'],
+      ['GET', 'openai', '/v1/responses/r1'], ['POST', 'openai', '/v1/messages'], ['POST', 'anthropic', '/v1/chat/completions'], ['GET', 'openai', '/v1/models/../files'], ['GET', 'openai', '/v1/models/%2e%2e/files'], ['GET', 'openai', '/v1/models/%2e%2e'], ['GET', 'openai', ''], ['POST', 'openai', '/v1/responses/'],
+    ] as const) {
+      const r = await raw(m, proto, sub, m === 'POST' ? '{"model":"claude-x"}' : '', js);
+      assert.equal(r.status, 404, `${m} ${proto}${sub}`);
+      assert.match(r.text, /not_found/);
+    }
+    assert.equal(seen.length, 0, 'nothing reached an upstream');
+
+    const generating: ['anthropic' | 'openai', string][] = [['anthropic', '/v1/messages'], ['anthropic', '/v1/messages?beta=true'], ['openai', '/v1/chat/completions'], ['openai', '/v1/responses'], ['openai', '/v1/responses/compact']];
+    blocked = 'used up';
+    for (const [proto, sub] of generating) for (const h of [js, {}]) assert.equal((await raw('POST', proto, sub, '{"model":"claude-x"}', h)).status, 403, sub);
+    assert.equal(seen.length, 0);
+    await raw('POST', 'anthropic', '/v1/messages/count_tokens', '{"model":"claude-x"}', js);
+    assert.equal(seen.length, 1, 'counting tokens is free');
+    blocked = undefined;
+
+    let n = usage.length;
+    assert.equal((await raw('POST', 'openai', '/v1/responses/compact', '{"model":"gpt-x"}', js)).status, 200);
+    assert.deepEqual(usage[n].u, { inputTokens: 9, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, model: 'gpt-x' });
+    // A stream counts even when the client asks for no usage, or hides that the body is JSON.
+    for (const [body, h] of [['{"model":"gpt-x","stream":true,"stream_options":{"include_usage":false}}', js], ['{"model":"gpt-x","stream":true}', {}]] as const) {
+      n = usage.length;
+      await raw('POST', 'openai', '/v1/chat/completions', body, h);
+      assert.equal(usage.length, n + 1, body);
+    }
+    assert.ok(endpointFor('openai', 'GET', '/v1/models/org%2Fmodel:free'));
+    assert.ok(endpointFor('anthropic', 'POST', '/messages')?.generates);
+  } finally {
+    blocked = undefined;
     await p.close();
   }
 });

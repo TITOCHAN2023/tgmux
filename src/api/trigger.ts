@@ -42,7 +42,8 @@ export type Actor =
   | { kind: 'host' }
   | { kind: 'cookie' }
   | { kind: 'token'; rec: ApiTokenRec }
-  | { kind: 'webhook'; connectorId: string; allowChats?: number[]; trustedPayload?: boolean };
+  /** What the connector may reach: its bot, and `chatId` (+ `threadId`) or `allowChats`; with neither, any chat of the bot. */
+  | { kind: 'webhook'; connectorId: string; bot: string; chatId?: number; threadId?: number; allowChats?: number[]; trustedPayload?: boolean };
 
 const actorId = (a: Actor) => (a.kind === 'token' ? `token:${a.rec.id}` : a.kind === 'webhook' ? `webhook:${a.connectorId}` : a.kind);
 const isAdmin = (a: Actor) => a.kind === 'host' || a.kind === 'cookie' || (a.kind === 'token' && !!a.rec.scope.admin);
@@ -106,6 +107,8 @@ export interface TriggerDeps {
   interrupt: (sessionId: string) => Promise<boolean>;
   close: (sessionId: string) => Promise<boolean>;
   defaults: (bot: string) => { agent: string; cwd: string };
+  /** Does this agent run in a sandbox for this bot (runsSandboxed)? */
+  sandboxed?: (agent: string, bot: string) => boolean;
   createTopic?: (chatId: number, name: string, bot: string) => Promise<number>;
   send?: (t: Target, html: string) => Promise<number>;
   canPost?: (bot: string, chatId: number) => Promise<boolean | undefined>;
@@ -437,11 +440,19 @@ export class TriggerService {
   private checkBot(a: Actor, bot: string): void {
     if (!this.d.bots.includes(bot)) throw new HttpError(400, 'bot_not_found', `no bot named "${bot}" in this daemon`);
     if (a.kind === 'token' && !scopeAllowsBot(a.rec.scope, bot)) throw new HttpError(403, 'bot_not_allowed', `this token may not use bot "${bot}"`);
+    if (a.kind === 'webhook' && a.bot !== bot) throw new HttpError(403, 'bot_not_allowed', 'this connector belongs to another bot');
   }
 
   private checkChat(a: Actor, chatId: number): void {
     if (a.kind === 'token' && !scopeAllowsChat(a.rec.scope, chatId)) throw new HttpError(403, 'chat_not_allowed', 'this token may not target that chat');
-    if (a.kind === 'webhook' && a.allowChats?.length && !a.allowChats.includes(chatId)) throw new HttpError(403, 'chat_not_allowed', 'chat is not in this connector\'s allowed chats');
+    if (a.kind !== 'webhook' || (a.chatId === undefined && !a.allowChats?.length)) return;
+    if (chatId !== a.chatId && !a.allowChats?.includes(chatId)) throw new HttpError(403, 'chat_not_allowed', 'chat is not in this connector\'s allowed chats');
+  }
+
+  /** A token may not leave the sandbox by naming another agent. `current`: the agent of the session it continues. */
+  private checkAgent(a: Actor, agent: string | undefined, bot: string, current?: string): void {
+    if (!agent || a.kind !== 'token' || isAdmin(a) || !this.d.agents[agent] || !this.d.sandboxed || this.d.sandboxed(agent, bot)) return;
+    if ([this.d.defaults(bot).agent, current].some((x) => x && this.d.sandboxed!(x, bot))) throw new HttpError(403, 'agent_not_allowed', `agent "${agent}" runs without a sandbox; this needs an admin token`);
   }
 
   /** May `a` read / continue this session? */
@@ -450,10 +461,12 @@ export class TriggerService {
     if (isVirtual(rec.target)) {
       if (!this.owners.has(rec.id)) this.load(rec.id);
       if (this.owners.get(rec.id) !== actorId(a)) throw new HttpError(404, 'session_not_found', 'no such session');
+      if (a.kind === 'webhook') this.checkBot(a, botOf(rec.target));
       return;
     }
     this.checkBot(a, botOf(rec.target));
     this.checkChat(a, rec.target.chatId);
+    if (a.kind === 'webhook' && a.threadId && rec.target.threadId !== a.threadId) throw new HttpError(403, 'thread_not_allowed', 'the session is not in this connector\'s topic');
   }
 
   // ---------------------------------------------------------------- trigger
@@ -491,6 +504,7 @@ export class TriggerService {
       this.checkSession(actor, rec);
       if (req.target.botId && req.target.botId !== botOf(rec.target)) throw new HttpError(400, 'bad_request', 'target.botId does not match the session');
       bot = botOf(rec.target);
+      this.checkAgent(actor, o.agent, bot, rec.agent);
       target = rec.target;
       if (o.allowChatMessages && isVirtual(target)) throw new HttpError(400, 'bad_request', 'allowChatMessages needs a real chat session');
     } else if (req.target.chatId !== undefined) {
@@ -498,6 +512,7 @@ export class TriggerService {
       if (isVirtual({ chatId: req.target.chatId })) throw new HttpError(400, 'bad_request', 'bad chatId');
       this.checkBot(actor, bot);
       this.checkChat(actor, req.target.chatId);
+      this.checkAgent(actor, o.agent, bot); // before a topic is made
       if ((await this.d.canPost?.(bot, req.target.chatId)) === false) throw new HttpError(403, 'bot_not_in_chat', `bot "${bot}" cannot post in that chat`);
       target = { chatId: req.target.chatId, threadId: req.target.threadId, bot };
       const wantTopic = !req.target.threadId && (req.target.newTopic || (typeof req.presentation?.topicMessage === 'string' && !!req.presentation.topicMessage));
@@ -512,8 +527,10 @@ export class TriggerService {
         }
       }
       rec = this.d.store.activeFor(keyOf(target));
+      this.checkAgent(actor, o.agent, bot, rec?.agent);
     } else {
       this.checkBot(actor, bot);
+      this.checkAgent(actor, o.agent, bot);
       target = virtualTarget(bot);
       fresh = true;
     }

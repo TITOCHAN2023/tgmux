@@ -211,10 +211,12 @@ export function makePluginWiring(d: PluginWiringDeps) {
     reload,
     stop: () => supervisor.stopAll(),
 
-    /** IPC `op: plugin`. Service control needs the host credential (run/api-host.token): not from a session. */
+    /** IPC `op: plugin`. `sessionBot` authenticates the session (level read) and names its bot. Service control needs the host credential (run/api-host.token): not from a session. */
     async ipc(req: PluginIpcReq, sessionBot?: (sessionId: string) => string | undefined): Promise<unknown> {
       if (req.action === 'skill') {
+        // The caller's session decides which plugins it can read: those enabled for its bot.
         const bot = req.session ? sessionBot?.(req.session) : undefined;
+        if (!bot) throw new Error('tgmux plugin skill: needs the credential of a tgmux session');
         const text = pluginSkillText(registry, String(req.ref ?? ''), bot);
         if (!text) throw new Error(tr('integrations.plugin.skillNotFound', { ref: req.ref }));
         return { text };

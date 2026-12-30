@@ -21,7 +21,7 @@ import { handleHistoryIpc } from './history/cli.js';
 import { historyCmd, hubCmd, secretCmd } from './security-cli.js';
 import { events } from './events.js';
 import { botOf, keyOf, setPrimaryBot, Store, type SessionRec, type Target } from './store.js';
-import { refuseBot } from './host-only.js';
+import { hostOnlyCommand, refuseBot } from './host-only.js';
 import { runsSandboxed } from './access/opts.js';
 import type { Transport } from './transport.js';
 import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots } from './bots.js';
@@ -158,6 +158,8 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
 async function main(argv: string[]): Promise<number> {
   initLocaleFromConfig();
   const [cmd, ...rest] = argv;
+  const hostOnly = hostOnlyCommand(argv);
+  if (hostOnly && refuseBot(hostOnly)) return 1;
   switch (cmd) {
     case '--version':
     case '-v':
@@ -180,7 +182,7 @@ async function main(argv: string[]): Promise<number> {
     case 'setup':
       return runSetup(rest);
     case 'pair':
-      return refuseBot('tgmux pair') ? 1 : pairCmd(rest);
+      return pairCmd(rest);
     case 'doctor':
       return runDoctor({ offline: rest.includes('--offline') });
     case 'service':
@@ -266,10 +268,10 @@ async function main(argv: string[]): Promise<number> {
     case 'sessions':
       return sessionCmd(rest);
     case 'api':
-      return /^(add|create)$/.test(rest[1] ?? '') && refuseBot('tgmux api token add') ? 1 : apiCmd(rest);
+      return apiCmd(rest);
     case 'webhook':
     case 'webhooks':
-      return /^(add|rotate)$/.test(rest[0] ?? '') && refuseBot(`tgmux webhook ${rest[0]}`) ? 1 : webhookCmd(rest);
+      return webhookCmd(rest);
     case 'hooks':
       return hooksCmd(rest);
     case 'voice':

@@ -63,9 +63,32 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 
 ## 主機上的指令
 
-這些指令在 bot 的會話裡會被拒絕，所以不能叫 agent 代為執行：`tgmux dashboard …`、`tgmux pair`、`tgmux api token add`、`tgmux webhook add|rotate`。`tgmux dashboard shell on` 還必須由人在互動式終端機執行。
+會給出權限或更改主機設定的指令，在 bot 的會話裡會被拒絕，所以不能叫 agent 代為執行：
 
-`send`、`history`、`schedule`、`handoff`、`peers`、`ask`、`assign`、`workflow` 在會話裡執行，使用那個會話的憑證，作用範圍是它自己的聊天（[說明](security.md#每回合-ipc-憑證)）。其中 `peers`、`ask`、`assign` 可以接觸發問者的其他會話。
+| 會話裡會拒絕 | 會話裡仍可使用 |
+|---|---|
+| `setup`、`init`、`pair`、`service …`、`dashboard …`、`serve`、`attach` | `setup --help` |
+| `secret set\|rm\|rekey`、`secret backend <位置>` | `secret list`、`secret backend` |
+| `hub serve`、`hub token create\|revoke`、會更改憑證的 `hub cert …` | `hub status`、`hub token list`、`hub cert list` |
+| `group login\|logout`、`model-proxy key …`、`agy-hook install\|uninstall` | 各自的 `status` |
+| `plugin install\|enable\|disable\|remove`、`plugin service start\|stop\|restart` | `plugin list\|info\|skill`、`plugin service status\|logs` |
+| `api token add\|revoke`、`webhook add\|rotate\|enable\|disable\|rm` | `api token list`、`webhook list\|logs` |
+| `voice tts\|asr\|disable`、`hooks test` | `voice status\|test-tts\|test-asr`、`hooks list` |
+| `skills add\|update\|rm`、`prompt set\|reset\|rollback\|import` | `skills list\|show`、`prompt show\|history\|export` |
+| `decide answer` | `decide ask\|list\|cancel` |
+| `session start\|send\|close\|bind\|publish`（以主機身分執行） | `session list\|result\|wait` |
+
+- 沒有列為無害的指令也一律拒絕；清單是 `src/host-only.ts` 的 `BOT_COMMANDS`。
+- `update`、`restart`、`stop`、`start` 刻意保留，讓你可以請 agent 更新 tgmux。
+- `status`、`list`、`logs`、`doctor`、`usage` 只會讀取，可以使用。
+- `tgmux dashboard shell on` 還必須由人在互動式終端機執行。
+
+`send`、`history`、`schedule`、`handoff`、`peers`、`ask`、`assign`、`whiteboard`、`workflow` 在會話裡執行，使用那個會話的憑證，作用範圍是它自己的聊天（[說明](security.md#每回合-ipc-憑證)）。其中 `peers`、`ask`、`assign` 可以接觸發問者的其他會話。會話關閉後，它的憑證就失效，連讀取也不行。
+
+## API token 與 webhook
+
+- **API token**：只能用範圍內的 bot 和聊天室。沒有 `--admin` 時不能設定 `workingDir` 和 `env`，`options.agent` 也不能從有沙盒的 agent 換成沒有沙盒的。
+- **Webhook 連接器**：只能用自己的 bot 和自己的聊天室（有設話題時，也只限那個話題）。`?sessionId=` 和輪詢結果也受同樣的限制。`--allow-chats` 可以替 `--new-topic` 增加聊天室，也可以限制 `--request`；`--request` 沒有設它時，可以接觸這個 bot 的所有聊天室。詳見[整合](integrations.md#webhook)。
 
 ## 擋不住的情況
 

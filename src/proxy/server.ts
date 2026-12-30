@@ -8,11 +8,12 @@
  * `<mac>` = HMAC-SHA256(proxy key, session id): a per-session token that survives daemon restarts
  * (an adopted tmux CLI keeps its env) and dies with the session. Per request the proxy
  *   1. authenticates the session token and refuses browsers (Origin header) and closed sessions,
- *   2. checks the daily budget (src/usage/budget.ts) and refuses with 403 when it is used up,
- *   3. routes by model to an upstream, falling back on network errors / 429 / 5xx,
- *   4. swaps the credentials for the upstream's API key from the encrypted secret store (or passes
+ *   2. lets only the calls below (ENDPOINTS) through; anything else is 404,
+ *   3. checks the daily budget (src/usage/budget.ts) and refuses with 403 when it is used up,
+ *   4. routes by model to an upstream, falling back on network errors / 429 / 5xx,
+ *   5. swaps the credentials for the upstream's API key from the encrypted secret store (or passes
  *      the CLI's own credentials through when the upstream has none),
- *   5. streams the response back unchanged while reading its usage into the ledger.
+ *   6. streams the response back unchanged while reading its usage into the ledger.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -52,6 +53,26 @@ export interface ProxyCall {
 
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'trailers', 'transfer-encoding', 'upgrade', 'host', 'content-length', 'accept-encoding', 'origin', 'referer', 'cookie']);
 const RETRY = new Set([408, 429, 500, 502, 503, 504, 529]);
+
+/**
+ * What the CLIs need of each API. The stored key could do much more (files, batches, admin calls), and
+ * a generating call missing here would escape the budget: `generates` marks the ones it covers.
+ * Some Anthropic clients leave out /v1 (their upstream's baseUrl then has it).
+ */
+const ENDPOINTS: { protocol: ProxyProtocol; method: 'GET' | 'POST'; path: RegExp; generates?: true }[] = [
+  { protocol: 'anthropic', method: 'POST', path: /^(\/v1)?\/messages$/, generates: true },
+  { protocol: 'anthropic', method: 'POST', path: /^(\/v1)?\/messages\/count_tokens$/ },
+  { protocol: 'openai', method: 'POST', path: /^\/v1\/chat\/completions$/, generates: true },
+  { protocol: 'openai', method: 'POST', path: /^\/v1\/responses$/, generates: true },
+  { protocol: 'openai', method: 'POST', path: /^\/v1\/responses\/compact$/, generates: true }, // Codex /compact
+  ...(['anthropic', 'openai'] as const).map((protocol) => ({ protocol, method: 'GET' as const, path: /^\/v1\/models(\/[\w.:@%-]+)?$/ })),
+];
+
+export function endpointFor(protocol: ProxyProtocol, method: string | undefined, path: string): { generates?: true } | undefined {
+  // `..` (also as %2e%2e) would be resolved on the way upstream, after this check.
+  if (new URL(`http://x${path}`).pathname !== path) return undefined;
+  return ENDPOINTS.find((e) => e.protocol === protocol && e.method === method && e.path.test(path));
+}
 
 function errorBody(protocol: ProxyProtocol, status: number, code: string, message: string): string {
   if (protocol === 'anthropic') {
@@ -167,6 +188,13 @@ export class ModelProxy {
     if (!this.hooks.sessionOk(sid)) return this.fail(res, protocol, 403, 'session_closed', 'the tgmux session is not active');
     this.counts.requests++;
     const subPath = (m[3] || '/') + (m[4] ?? '');
+    const apiPath = subPath.split('?')[0];
+    const endpoint = endpointFor(protocol, req.method, apiPath);
+    if (!endpoint) {
+      this.note({ at: t0, session: sid.slice(0, 8), protocol, path: apiPath.slice(0, 200), tried: [], status: 404, ms: 0, error: 'endpoint not allowed' });
+      return this.fail(res, protocol, 404, 'not_found', `${req.method} ${apiPath.slice(0, 200)} is not available through the tgmux model proxy`);
+    }
+    const generative = !!endpoint.generates;
     const cfg = this.cfg();
 
     // Body (needed for routing by model and for replay on fallback).
@@ -180,13 +208,12 @@ export class ModelProxy {
     }
     let body = Buffer.concat(chunks);
     let json: any;
-    if (body.length && /json/i.test(String(req.headers['content-type'] ?? ''))) {
+    if (body.length && (generative || /json/i.test(String(req.headers['content-type'] ?? '')))) {
       try {
         json = JSON.parse(body.toString('utf8'));
       } catch {}
     }
     const model: string | undefined = typeof json?.model === 'string' ? json.model : undefined;
-    const generative = req.method === 'POST' && /\/(messages|chat\/completions|responses|completions)$/.test(subPath.split('?')[0]) && !/count_tokens/.test(subPath);
 
     if (generative && cfg?.enforceBudget !== false) {
       const block = this.hooks.budgetBlock(sid);
@@ -199,8 +226,8 @@ export class ModelProxy {
     const route = routeFor(cfg, protocol, model);
     if (!route.chain.length) return this.fail(res, protocol, 502, 'no_upstream', `no ${protocol} upstream configured`);
     if (json && route.model && route.model !== model) json.model = route.model;
-    // OpenAI chat streams report usage only when asked.
-    if (json && protocol === 'openai' && json.stream === true && /chat\/completions$/.test(subPath.split('?')[0]) && json.stream_options?.include_usage === undefined) {
+    // OpenAI chat streams report usage only when asked; without it the call would not count.
+    if (json && protocol === 'openai' && json.stream === true && apiPath === '/v1/chat/completions' && json.stream_options?.include_usage !== true) {
       json.stream_options = { ...(json.stream_options ?? {}), include_usage: true };
     }
     if (json && (route.model || json.stream_options)) body = Buffer.from(JSON.stringify(json));

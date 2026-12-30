@@ -8,6 +8,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Run from inside a tgmux session: the CLI under test must not take itself for that session.
+for (const k of ['TGMUX_SESSION', 'TGMUX_SECRET', 'TGMUX_TURN_FILE', 'TGMUX_TURN_TOKEN']) delete process.env[k];
+
 if (!process.env.TGMUX_TMUX_SOCKET) {
   const sock = `tgmux-test-${process.pid}`;
   process.env.TGMUX_TMUX_SOCKET = sock;

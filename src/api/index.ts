@@ -126,6 +126,7 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
     interrupt: (id) => m.interruptById(id),
     close: (id) => m.closeById(id, 'API'),
     defaults,
+    sandboxed: (agent, bot) => runsSandboxed(d.cfg, agent, bot),
     createTopic: d.tx.createTopic ? (chatId, name, bot) => d.tx.createTopic!(chatId, name, bot) : undefined,
     send: (t, html) => d.tx.send(t, html),
     canPost: d.canPost,

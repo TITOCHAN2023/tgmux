@@ -373,3 +373,24 @@ test('plugin IPC: reload is a host op (host credential required, like status / s
   assert.ok(reloads > 0);
   await w.stop();
 });
+
+test('plugin IPC: a skill needs an authenticated session, and the plugin enabled for its bot', async () => {
+  const w = makePluginWiring({ home, runDir: paths.run, bots: ['main', 'side'], isAdmin: () => false, canTalk: () => true });
+  const root = path.join(home, 'skill-ipc');
+  fs.mkdirSync(path.join(root, 'skills', 'hello'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'skills', 'hello', 'SKILL.md'), '---\nname: hello\ndescription: x\n---\nskill body\n');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'tgmux-plugin-skipc', version: '1.0.0', keywords: ['tgmux-plugin'], tgmux: { id: 'skipc' } }));
+  const id = w.registry.install(root, { running: () => false }).id;
+  w.registry.setEnabled(id, true, 'main', ['main', 'side']);
+  const bots: Record<string, string> = { s1: 'main', s2: 'side' };
+  const auth = (sid: string) => bots[sid] ?? (() => { throw new Error('unknown session or bad secret'); })();
+  const req = (session?: string) => ({ op: 'plugin', action: 'skill', ref: `${id}/hello`, ...(session ? { session } : {}) }) as any;
+  assert.match(((await w.ipc(req('s1'), auth)) as any).text, /skill body/);
+  await assert.rejects(w.ipc(req(), auth), /credential/, 'no session');
+  await assert.rejects(w.ipc(req('s1')), /credential/, 'nobody checked the session');
+  await assert.rejects(w.ipc(req('zz'), auth), /bad secret/);
+  await assert.rejects(w.ipc(req('s2'), auth), /hello/, 'not enabled for that bot');
+  w.registry.setEnabled(id, false, 'main', ['main', 'side']);
+  await assert.rejects(w.ipc(req('s1'), auth), /hello/, 'disabled');
+  await w.stop();
+});

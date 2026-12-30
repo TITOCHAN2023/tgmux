@@ -311,7 +311,7 @@ export const zhTW = {
   'cli.service.removedCron': '已從 crontab 移除',
   'cli.service.nothingInstalled': '沒有安裝保活服務',
   // ---- src/dashboard/cli.ts
-  'cli.hostOnly.bot': '{cmd} 會給出這台主機的權限，不能在 bot 的會話裡執行。請自己用 SSH 或本機終端機登入後執行。',
+  'cli.hostOnly.bot': '{cmd} 會給出這台主機的權限或更改它的設定，不能在 bot 的會話裡執行。請自己用 SSH 或本機終端機登入後執行。',
   'cli.hostOnly.tty': '{cmd} 只能由人在互動式終端機執行。',
   'cli.dashboard.unsafeToken': '拒絕使用 token 檔：{error}',
   'cli.dashboard.rotated': '已輪換 token：舊的登入連結、已登入的瀏覽器和所有終端連結都已失效。',
@@ -633,7 +633,7 @@ The code is valid for {minutes} min (until {until}) and works once. The first pe
   'cli.service.removedCron': 'Removed from the crontab',
   'cli.service.nothingInstalled': 'No keep-alive service is installed',
   // ---- src/dashboard/cli.ts
-  'cli.hostOnly.bot': '{cmd} gives power over this host, so it cannot run inside a bot session. Run it yourself over SSH or in a local terminal.',
+  'cli.hostOnly.bot': '{cmd} gives power over this host or changes its setup, so it cannot run inside a bot session. Run it yourself over SSH or in a local terminal.',
   'cli.hostOnly.tty': '{cmd} needs a person at an interactive terminal.',
   'cli.dashboard.unsafeToken': 'Refusing to use the token file: {error}',
   'cli.dashboard.rotated': 'Token rotated: old login links, logged-in browsers and all terminal links are now invalid.',

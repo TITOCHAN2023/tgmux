@@ -63,9 +63,32 @@ A guest can still ask the agent to do something, so for guests use a sandboxed a
 
 ## Commands on the host
 
-Refused inside a bot session, so an agent cannot be asked to run them: `tgmux dashboard …`, `tgmux pair`, `tgmux api token add`, `tgmux webhook add|rotate`. `tgmux dashboard shell on` also needs a person at an interactive terminal.
+Commands that hand out power or change the host are refused inside a bot session, so an agent cannot be asked to run them:
 
-`send`, `history`, `schedule`, `handoff`, `peers`, `ask`, `assign` and `workflow` run inside a session with a credential of that session, and act on its own chat ([details](security.md#per-turn-ipc-credentials)). `peers`, `ask` and `assign` can reach other sessions of the person who asked.
+| Refused in a session | Still allowed there |
+|---|---|
+| `setup`, `init`, `pair`, `service …`, `dashboard …`, `serve`, `attach` | `setup --help` |
+| `secret set\|rm\|rekey`, `secret backend <where>` | `secret list`, `secret backend` |
+| `hub serve`, `hub token create\|revoke`, changing `hub cert …` | `hub status`, `hub token list`, `hub cert list` |
+| `group login\|logout`, `model-proxy key …`, `agy-hook install\|uninstall` | their `status` |
+| `plugin install\|enable\|disable\|remove`, `plugin service start\|stop\|restart` | `plugin list\|info\|skill`, `plugin service status\|logs` |
+| `api token add\|revoke`, `webhook add\|rotate\|enable\|disable\|rm` | `api token list`, `webhook list\|logs` |
+| `voice tts\|asr\|disable`, `hooks test` | `voice status\|test-tts\|test-asr`, `hooks list` |
+| `skills add\|update\|rm`, `prompt set\|reset\|rollback\|import` | `skills list\|show`, `prompt show\|history\|export` |
+| `decide answer` | `decide ask\|list\|cancel` |
+| `session start\|send\|close\|bind\|publish` (they act as the host) | `session list\|result\|wait` |
+
+- Anything not known to be harmless is refused too; the list is `BOT_COMMANDS` in `src/host-only.ts`.
+- `update`, `restart`, `stop` and `start` stay allowed on purpose, so you can ask an agent to update tgmux.
+- `status`, `list`, `logs`, `doctor` and `usage` only read, and are allowed.
+- `tgmux dashboard shell on` also needs a person at an interactive terminal.
+
+`send`, `history`, `schedule`, `handoff`, `peers`, `ask`, `assign`, `whiteboard` and `workflow` run inside a session with a credential of that session, and act on its own chat ([details](security.md#per-turn-ipc-credentials)). `peers`, `ask` and `assign` can reach other sessions of the person who asked. When a session is closed, its credentials stop working, for reading too.
+
+## API tokens and webhooks
+
+- **API token**: the bots and chats in its scope. Without `--admin` it cannot set `workingDir` or `env`, and `options.agent` cannot go from a sandboxed agent to one without a sandbox.
+- **Webhook connector**: its own bot, and its own chat (and topic, if one is set). This also holds for `?sessionId=` and for polling results. `--allow-chats` adds chats to `--new-topic`, and limits `--request`; a `--request` connector without it reaches every chat of the bot. Details: [Integrations](integrations.md#webhooks).
 
 ## What this does not protect against
 

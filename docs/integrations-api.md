@@ -110,6 +110,8 @@ Request (botmux shape):
   the agent delivers the result with `tgmux send --response-kind final`; the program gets that text.
   Answering only `TGMUX_NOTHING_TO_SEND` gives an empty result.
 - Idempotency: `idempotencyKey` (same body → same trigger, different body → 409), kept on disk.
+- `options.agent`: a non-admin token cannot name an agent without a sandbox where the bot's default agent (or the
+  session's) has one → 403 `agent_not_allowed`.
 - `options.env`: `[A-Z_][A-Z0-9_]*`, not `TGMUX_*`, `BOTMUX_*`, `LD_*`, `DYLD_*`, `PATH`, `HOME`, `NODE_OPTIONS`.
 - Turns into one session run one after another. Results survive restarts; runs that were in flight
   when the daemon stopped come back as `failed` / `no_output`.
@@ -126,8 +128,13 @@ tgmux webhook list | rm <id> | rotate <id> | enable|disable <id> | logs [<id>] [
 
 - URL: `<dashboard>/webhook/<id>/<token>`; the token may also come as `?token=`, `Authorization: Bearer`
   or `x-tgmux-token` / `x-botmux-token`. Only its hash is stored.
-- HMAC: `x-tgmux-timestamp`, `x-tgmux-nonce`, `x-tgmux-signature: sha256=hex(HMAC_SHA256(key, "<ts>.<raw body>"))`;
-  ±300 s; a reused nonce → 409. The key lives in the encrypted secret store.
+- HMAC: `x-tgmux-timestamp`, `x-tgmux-nonce`, `x-tgmux-signature: v2=hex(HMAC_SHA256(key,
+  "v2\n<ts>\n<nonce>\n<METHOD>\n<raw query>\n<raw body>"))`; ±300 s; a reused signature or nonce → 409.
+  v1, `sha256=hex(HMAC_SHA256(key, "<ts>.<raw body>"))`, is still accepted, but a session or chat named in the
+  query → 400 `unsigned_target` (guide/integrations.md). The key lives in the encrypted secret store.
+- Reach: the connector's bot and chat (+ topic for `fixed`), also for `sessionId=` and polling; `allowChats`
+  adds chats to `new_topic` and limits `request` (without it: any chat of the bot).
+- More than 20 failed requests a minute from one address → 429, no longer logged; valid requests still pass.
 - Delivery: `fixed` chat / topic, `request` (`?chatId=` within `allowChats`, or `wait=1` / `async=1`
   for a virtual session), `new_topic` (one topic per event; `dedupKeyPath` reuses it).
 - Query: `wait=1` (sync), `async=1`, `dryRun=1`, `sessionId=`; `GET ?sessionId=&triggerId=` polls.
