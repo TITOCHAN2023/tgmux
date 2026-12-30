@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { audit } from '../audit.js';
 import { warn } from '../log.js';
 import { appendPrivate, readPrivateFile, writePrivateFileAtomic } from '../secure-fs.js';
 import { HttpError, bearerOf, header, readRaw, sendError, sendJson } from './http.js';
-import type { TriggerRequest, TriggerService } from './trigger.js';
+import type { Actor, TriggerRequest, TriggerService } from './trigger.js';
 
 /**
  * Webhook connectors (botmux: webhook.md). An external system POSTs JSON to
@@ -78,6 +79,12 @@ const MAX_LOG_BODY = 128 * 1024;
 const LOG_DAYS = 14;
 const IDEM_MS = 10 * 60_000;
 const IDEM_MAX = 10_000;
+/** Signatures and nonces remembered per connector while they could still be replayed. */
+const SEEN_MAX = 50_000;
+/** Failed authentications per address and window that are answered normally and logged. */
+const FAIL_MS = 60_000;
+const FAIL_MAX = 20;
+const FAIL_ADDRS = 10_000;
 const SENSITIVE = /(pass(word)?|secret|token|api[-_]?key|authorization|cookie|signature|credential|private[-_]?key)/i;
 
 const sha = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
@@ -223,6 +230,50 @@ export function validateConnector(c: Connector): void {
   if (c.rateLimit && !(c.rateLimit.windowSeconds > 0 && c.rateLimit.maxRequests > 0)) throw new HttpError(400, 'bad_request', 'rateLimit needs windowSeconds and maxRequests');
 }
 
+/** What a call through this connector may reach (new turns, `?sessionId=` and polling alike). */
+export function connectorActor(c: Connector, primaryBot: string): Extract<Actor, { kind: 'webhook' }> {
+  const d = c.delivery;
+  return {
+    kind: 'webhook',
+    connectorId: c.id,
+    bot: c.bot ?? primaryBot,
+    ...(d.mode !== 'request' ? { chatId: d.chatId } : {}),
+    ...(d.mode === 'fixed' ? { threadId: d.threadId } : { allowChats: d.allowChats }),
+    trustedPayload: c.trustPayload,
+  };
+}
+
+/** `request` delivery without allowChats: whoever has the secret picks any chat of the bot. */
+export const reachesAnyChat = (c: Pick<Connector, 'delivery'>) => c.delivery.mode === 'request' && !c.delivery.allowChats?.length;
+
+/** Query string exactly as sent (URL would re-encode it, and the signature covers these bytes). */
+function rawQuery(req: http.IncomingMessage): string {
+  const u = req.url ?? '';
+  const i = u.indexOf('?');
+  return i < 0 ? '' : u.slice(i + 1);
+}
+
+/** What an HMAC v2 signature covers. No field but the last can hold a newline, so it reads only one way. */
+export function signedV2(p: { ts: string; nonce: string; method: string; query: string; body: Buffer | string }): Buffer {
+  return Buffer.concat([Buffer.from(`v2\n${p.ts}\n${p.nonce}\n${p.method}\n${p.query}\n`), Buffer.from(p.body)]);
+}
+
+/** Address failures are counted by: behind a local proxy or tunnel the one it added; IPv6 by its /64. */
+export function failureKey(remote: string | undefined, forwarded: string | undefined): string {
+  let ip = remote ?? '?';
+  if (/^(127\.|::1$|::ffff:127\.)/.test(ip)) {
+    const last = (forwarded ?? '').split(',').at(-1)!.trim();
+    if (net.isIP(last)) ip = last;
+  }
+  ip = ip.toLowerCase().replace(/^::ffff:(?=\d+\.)/, '');
+  if (!net.isIPv6(ip)) return ip;
+  const [head, tail] = ip.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail ? tail.split(':') : [];
+  const all = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return all.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
 /** Public view: no hashes. */
 export function connectorView(c: Connector, baseUrl?: string): Record<string, unknown> {
   const { verify, ...rest } = c;
@@ -241,7 +292,9 @@ export interface WebhookDeps {
 }
 
 export class WebhookService {
-  private nonces = new Map<string, number>();
+  /** Connector id -> signature / nonce hash -> until when it is refused. In memory: a restart forgets it. */
+  private seen = new Map<string, Map<string, number>>();
+  private fails = new Map<string, { until: number; n: number }>();
   private rate = new Map<string, number[]>();
   private idem = new Map<string, { at: number; hash: string; triggerId?: string; pending?: Promise<void>; failed?: boolean }>();
   private now: () => number;
@@ -258,7 +311,18 @@ export class WebhookService {
     if (!m) return url.pathname.startsWith('/webhook/') ? sendJson(res, 404, { ok: false, errorCode: 'not_found', error: 'unknown or disabled connector' }) : false;
     const t0 = this.now();
     const log: CallLog = { at: new Date(t0).toISOString(), connectorId: m[1], ok: false, status: 0, ms: 0, ...(req.socket.remoteAddress ? { remote: req.socket.remoteAddress } : {}) };
+    let authed = false;
     const finish = (status: number, body: Record<string, unknown>) => {
+      if (!authed) {
+        // Requests with a good credential still pass: behind a tunnel many senders can share one address.
+        const n = this.noteFailure(failureKey(req.socket.remoteAddress, header(req, 'x-forwarded-for')));
+        if (n > FAIL_MAX) {
+          status = 429;
+          body = { ok: false, errorCode: 'rate_limited', error: 'too many failed requests from this address' };
+          res.setHeader('Retry-After', String(FAIL_MS / 1000));
+          if (n > FAIL_MAX + 1) return sendJson(res, status, body); // the first refusal is the last one logged
+        }
+      }
       log.status = status;
       log.ok = status < 400;
       log.ms = this.now() - t0;
@@ -277,8 +341,10 @@ export class WebhookService {
       const raw = await readRaw(req, c.maxBodyBytes ?? DEFAULT_MAX_BODY);
       log.query = Object.fromEntries([...url.searchParams].filter(([k]) => k !== 'token'));
       log.headers = redactDeep(Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : String(v)]))) as Record<string, string>;
-      this.verify(c, req, url, m[2], raw);
+      const scheme = this.verify(c, req, url, m[2], raw);
+      authed = true;
       this.rateCheck(c);
+      this.refuseUnsignedTarget(c, req, url, scheme);
       if (method === 'GET') return this.poll(c, url, finish);
 
       let body: unknown;
@@ -321,7 +387,6 @@ export class WebhookService {
 
       // Target.
       const target: TriggerRequest['target'] = { kind: 'turn', botId: c.bot ?? this.d.primaryBot };
-      let allowChats: number[] | undefined;
       let topicVars: Record<string, string> = {};
       let topicName: string | undefined;
       let rememberTopic: string | undefined;
@@ -329,14 +394,12 @@ export class WebhookService {
         throw new HttpError(400, 'bad_request', 'durable=1 needs a token connector with delivery "request", async=1, an idempotency key, and no chatId / sessionId / threadId / wait / dryRun');
       }
       if (reqSession) {
-        target.sessionId = reqSession;
-        if (c.delivery.mode !== 'request' && !c.trustPayload) allowChats = c.delivery.chatId !== undefined ? [c.delivery.chatId] : undefined;
+        target.sessionId = reqSession; // held to the connector's reach by TriggerService.checkSession
       }
       if (c.delivery.mode === 'fixed') {
         if (!reqSession) Object.assign(target, { chatId: c.delivery.chatId, threadId: c.delivery.threadId });
-        allowChats = [c.delivery.chatId!];
       } else if (c.delivery.mode === 'request') {
-        allowChats = c.delivery.allowChats;
+        const allowChats = c.delivery.allowChats;
         if (reqChat !== undefined && !reqSession) {
           const chatId = Number(reqChat);
           if (!Number.isSafeInteger(chatId)) throw new HttpError(400, 'bad_request', 'bad chatId');
@@ -346,7 +409,6 @@ export class WebhookService {
         } else if (!reqSession && !wait && !async && !dryRun) throw new HttpError(400, 'target_required', 'target chatId is required (or use wait=1 / async=1)');
       } else if (!reqSession) {
         if (dryRun) throw new HttpError(400, 'bad_request', 'dryRun is not available for new_topic connectors');
-        allowChats = [c.delivery.chatId!];
         target.chatId = c.delivery.chatId;
         let dedup: string | undefined;
         if (c.delivery.dedupKeyPath) {
@@ -403,7 +465,7 @@ export class WebhookService {
           this.d.store.setState(c.id, { ...st, topics: { ...(st.topics ?? {}), [rememberTopic]: th } });
         }
       };
-      const actor = { kind: 'webhook' as const, connectorId: c.id, allowChats, trustedPayload: c.trustPayload };
+      const actor = connectorActor(c, this.d.primaryBot);
 
       // In-memory dedup (10 min): retries of the same event are merged.
       const hash = sha(raw.toString('base64'));
@@ -456,19 +518,20 @@ export class WebhookService {
     }
     const sid = q.get('sessionId');
     if (!sid) throw new HttpError(400, 'bad_request', 'sessionId is required');
-    const r = this.d.triggers.result(sid, q.get('triggerId') ?? undefined, { kind: 'webhook', connectorId: c.id });
+    const r = this.d.triggers.result(sid, q.get('triggerId') ?? undefined, connectorActor(c, this.d.primaryBot));
     const st = r.body.state;
     if (st === 'failed' || st === 'not_found') return finish(404, { ...r.body, ok: false });
     return finish(r.status, r.body);
   }
 
-  private verify(c: Connector, req: http.IncomingMessage, url: URL, pathToken: string | undefined, raw: Buffer): void {
+  /** Throws unless authenticated. Returns the scheme: only `token` and `v2` vouch for the query string. */
+  private verify(c: Connector, req: http.IncomingMessage, url: URL, pathToken: string | undefined, raw: Buffer): 'token' | 'v1' | 'v2' {
     if (c.verify.mode === 'token') {
       const presented = pathToken ?? url.searchParams.get('token') ?? bearerOf(req) ?? header(req, 'x-tgmux-token') ?? header(req, 'x-botmux-token');
       const want = Buffer.from(c.verify.tokenHash ?? '0'.repeat(64), 'hex');
       const got = Buffer.from(sha(presented ?? '\0'), 'hex');
       if (!presented || want.length !== got.length || !crypto.timingSafeEqual(got, want)) throw new HttpError(401, 'invalid_signature', 'bad or missing token');
-      return;
+      return 'token';
     }
     const key = this.d.getSecret(secretName(c.id));
     const h = (name: string | undefined, ...defs: string[]) => [name, ...defs].filter(Boolean).map((n) => header(req, n!)).find((v) => v !== undefined);
@@ -480,16 +543,54 @@ export class WebhookService {
     const tsMs = tsNum > 1e12 ? tsNum : tsNum * 1000;
     const tol = (c.verify.toleranceSeconds ?? 300) * 1000;
     if (!Number.isFinite(tsMs) || Math.abs(this.now() - tsMs) > tol) throw new HttpError(401, 'replay', 'timestamp outside the allowed window');
-    const mac = crypto.createHmac('sha256', key).update(`${ts}.`).update(raw).digest();
-    const given = sig.replace(/^sha256=/, '');
+    const v2 = sig.startsWith('v2=');
+    if (v2 && !nonce) throw new HttpError(401, 'invalid_signature', 'a v2 signature needs a nonce');
+    const signed = v2 ? signedV2({ ts, nonce: nonce!, method: req.method || 'GET', query: rawQuery(req), body: raw }) : Buffer.concat([Buffer.from(`${ts}.`), raw]);
+    const mac = crypto.createHmac('sha256', key).update(signed).digest();
+    const given = sig.replace(/^(sha256|v2)=/, '');
     const candidates = [Buffer.from(given, 'hex'), Buffer.from(given, 'base64url')];
     if (!candidates.some((b) => b.length === mac.length && crypto.timingSafeEqual(b, mac))) throw new HttpError(401, 'invalid_signature', 'bad signature');
-    if (nonce) {
-      const nk = `${c.id}:${nonce}`;
-      for (const [k, t] of this.nonces) if (this.now() - t > tol * 2) this.nonces.delete(k);
-      if (this.nonces.has(nk)) throw new HttpError(409, 'replay', 'nonce already used');
-      this.nonces.set(nk, this.now());
+    // The signature itself is good once, whatever nonce comes with it (v1 does not sign the nonce).
+    this.once(c.id, [[`s:${mac.toString('hex')}`, tsMs + tol], ...(nonce ? [[`n:${sha(nonce)}`, this.now() + tol * 2] as [string, number]] : [])]);
+    return v2 ? 'v2' : 'v1';
+  }
+
+  /** Refuse keys used before, else remember them until they expire. */
+  private once(id: string, keys: [key: string, until: number][]): void {
+    const now = this.now();
+    let seen = this.seen.get(id);
+    if (!seen) this.seen.set(id, (seen = new Map()));
+    if (keys.some(([k]) => (seen.get(k) ?? -1) >= now)) throw new HttpError(409, 'replay', 'this signature or nonce was already used; sign every request anew');
+    if (seen.size + keys.length > SEEN_MAX) {
+      for (const [k, until] of seen) if (until < now) seen.delete(k);
+      // Forgetting one early would let it be replayed.
+      if (seen.size + keys.length > SEEN_MAX) throw new HttpError(429, 'rate_limited', 'too many signed requests in the time window');
     }
+    for (const [k, until] of keys) seen.set(k, until);
+  }
+
+  /** HMAC: what picks a session or chat must be signed. v1 signs only the body; no version signs these headers. */
+  private refuseUnsignedTarget(c: Connector, req: http.IncomingMessage, url: URL, scheme: 'token' | 'v1' | 'v2'): void {
+    if (scheme === 'token') return;
+    const request = c.delivery.mode === 'request';
+    const q = scheme === 'v1' ? ['sessionId', 'triggerId', ...(request ? ['chatId', 'threadId', 'rootMessageId'] : [])].find((k) => url.searchParams.has(k)) : undefined;
+    if (q) throw new HttpError(400, 'unsigned_target', `the query parameter "${q}" is not covered by this signature; use a v2 signature`);
+    const h = request ? ['x-tgmux-chat-id', 'x-botmux-chat-id', 'x-tgmux-thread-id', 'x-botmux-root-message-id'].find((k) => header(req, k) !== undefined) : undefined;
+    if (h) throw new HttpError(400, 'unsigned_target', `the header "${h}" is not covered by the signature; put it in the JSON body, or in the query with a v2 signature`);
+  }
+
+  /** Count an unauthenticated request; returns how many this address made in the window. */
+  private noteFailure(addr: string): number {
+    const now = this.now();
+    const cur = this.fails.get(addr);
+    if (cur && cur.until > now) return ++cur.n;
+    if (this.fails.size >= FAIL_ADDRS) {
+      for (const [k, v] of this.fails) if (v.until <= now) this.fails.delete(k);
+      if (this.fails.size >= FAIL_ADDRS) this.fails.delete(this.fails.keys().next().value as string);
+    }
+    this.fails.delete(addr);
+    this.fails.set(addr, { until: now + FAIL_MS, n: 1 });
+    return 1;
   }
 
   private rateCheck(c: Connector): void {

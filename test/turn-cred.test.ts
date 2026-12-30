@@ -90,8 +90,14 @@ test('authIpc: read ops take the secret any time; chat ops need a turn token or 
   assert.throws(() => authIpc(store, c, 'grace', req({ turn: t, secret: 's3cret' }), 'chat'), /expired/);
   // A stale token next to a valid secret does not block read ops (hooks after a daemon restart).
   assert.equal(authIpc(store, c, 'grace', req({ turn: 'stale', secret: 's3cret' }), 'read'), rec);
+  // Closed session: the long-lived secret opens nothing any more, under any policy.
+  rec.status = 'closed';
+  for (const level of ['read', 'chat'] as const) for (const p of ['grace', 'always', 'never'] as const) assert.throws(() => authIpc(store, c, p, req({ secret: 's3cret' }), level), /closed/);
+  assert.throws(() => authIpc(store, c, 'grace', req({ secret: 'nope' }), 'read'), /bad secret/, 'a wrong secret does not learn that it is closed');
+  rec.status = 'active';
+  assert.equal(authIpc(store, c, 'grace', req({ secret: 's3cret' }), 'read'), rec);
   const reasons = auditLines().filter((e) => e.event === 'ipc.auth_failed').map((e) => e.reason);
-  for (const r of ['outside_turn', 'turn_token_required', 'bad_secret', 'unknown_session', 'expired_token']) assert.ok(reasons.includes(r), r);
+  for (const r of ['outside_turn', 'turn_token_required', 'bad_secret', 'unknown_session', 'expired_token', 'session_closed']) assert.ok(reasons.includes(r), r);
 });
 
 test('sessionAuthFromEnv: env token, then the token file (default path for old sessions), else secret only', () => {

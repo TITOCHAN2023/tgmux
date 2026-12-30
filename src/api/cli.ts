@@ -9,7 +9,7 @@ import { SKILL_TARGETS, SkillManager, type SkillTarget } from '../skills/index.j
 import { probeEncoders, which } from '../voice/encode.js';
 import { asrReady, synthesize, transcribe, ttsReady, type VoiceConfig } from '../voice/engines.js';
 import { ApiTokenStore, readHostToken } from './tokens.js';
-import { ConnectorStore, connectorView, readCallLogs, type Connector } from './webhook.js';
+import { ConnectorStore, connectorView, reachesAnyChat, readCallLogs, type Connector } from './webhook.js';
 import { t } from '../i18n/index.js';
 
 /** `tgmux api|session|webhook|hooks|voice|skills|prompt` (package C command line). */
@@ -204,7 +204,7 @@ export async function sessionCmd(args: string[]): Promise<number> {
 
 const WEBHOOK_USAGE = `tgmux webhook — inbound webhook connectors (served by the dashboard at /webhook/<id>/<token>)
 
-  tgmux webhook add <name> (--chat-id <id> [--thread-id N] | --request [--allow-chats a,b] | --new-topic --chat-id <id> [--dedup-path alert.id] [--topic-name TPL])
+  tgmux webhook add <name> (--chat-id <id> [--thread-id N] | --request [--allow-chats a,b] | --new-topic --chat-id <id> [--allow-chats a,b] [--dedup-path alert.id] [--topic-name TPL])
                     [--bot B] [--hmac] [--instruction T | --instruction-file F] [--topic-message T | --no-topic-message]
                     [--trust-payload] [--rate 30/60] [--agent A]
   tgmux webhook list
@@ -225,13 +225,15 @@ export function webhookCmd(args: string[]): number {
         if (!name) return (console.error(WEBHOOK_USAGE), 2);
         const mode: Connector['delivery']['mode'] = f.request ? 'request' : f['new-topic'] ? 'new_topic' : 'fixed';
         const num = (v: string | true | undefined) => (s(v) !== undefined ? Number(s(v)) : undefined);
+        const allowChats = s(f['allow-chats'])?.split(',').filter((x) => x.trim()).map(Number);
+        if (f['allow-chats'] && (!allowChats?.length || !allowChats.every(Number.isSafeInteger))) return (console.error('--allow-chats: chat ids, separated by commas'), 2);
         const [rmax, rwin] = (s(f.rate) ?? '').split('/').map(Number);
         const { connector, secret } = store.create(
           {
             name,
             bot: s(f.bot),
             verify: { mode: f.hmac ? 'hmac' : 'token' },
-            delivery: { mode, chatId: num(f['chat-id']), threadId: num(f['thread-id']), allowChats: s(f['allow-chats'])?.split(',').map(Number), dedupKeyPath: s(f['dedup-path']), topicName: s(f['topic-name']) },
+            delivery: { mode, chatId: num(f['chat-id']), threadId: num(f['thread-id']), allowChats, dedupKeyPath: s(f['dedup-path']), topicName: s(f['topic-name']) },
             instruction: s(f['instruction-file']) ? fs.readFileSync(s(f['instruction-file'])!, 'utf8').trim() : s(f.instruction),
             ...(f['no-topic-message'] ? { topicMessage: null } : s(f['topic-message']) ? { topicMessage: s(f['topic-message']) } : {}),
             ...(f['trust-payload'] ? { trustPayload: true } : {}),
@@ -243,6 +245,7 @@ export function webhookCmd(args: string[]): number {
         console.log(t('integrations.api.webhook.created', { id: connector.id, name: connector.name }));
         if (connector.verify.mode === 'token') console.log(t('integrations.api.webhook.tokenUrl', { id: connector.id, secret }));
         else console.log(t('integrations.api.webhook.hmac', { id: connector.id, secret }));
+        if (reachesAnyChat(connector)) console.log(t('integrations.api.webhook.anyChat'));
         return 0;
       }
       case 'list':

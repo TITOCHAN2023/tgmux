@@ -15,7 +15,7 @@ export interface ApiScope {
   chats: (number | '*')[];
   /** May start turns (POST /api/trigger) and interrupt them. */
   trigger: boolean;
-  /** Admin: options.env, options.workingDir, and every session (not only the ones it started). */
+  /** Admin: options.env, options.workingDir, an agent without a sandbox where the bot's own has one, and every session (not only the ones it started). */
   admin?: boolean;
 }
 

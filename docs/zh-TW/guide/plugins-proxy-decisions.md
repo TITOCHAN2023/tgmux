@@ -42,6 +42,7 @@ tgmux plugin skill <id>/<name>          # 在會話裡：讀取插件的技能
 
 - agent 用 `agents.<id>.options.modelProxy: true` 選擇加入。之後會話會拿到指向 `127.0.0.1` 的 `ANTHROPIC_BASE_URL` 和／或 `OPENAI_BASE_URL`，路徑帶有每會話各自的 token。
 - 金鑰：`tgmux model-proxy key set <upstream>`（從 stdin 讀取，加密儲存）。沒有金鑰時，用戶端自己的登入會直接穿透。
+- 只轉送 CLI 需要的呼叫（`POST /v1/messages`、`/v1/messages/count_tokens`、`/v1/chat/completions`、`/v1/responses`、`/v1/responses/compact`、`GET /v1/models`）；其他的（例如 files、batches、embeddings）會得到 404。
 - 遇到網路錯誤、408、429、5xx 和 529 時，切換到下一個上游。
 - 用量從回應中讀取，寫進[用量帳本](usage-and-budgets.md)。啟用 `enforceBudget` 時，預算已用完的會話的呼叫會得到 `403 budget_exceeded`。
 - `tgmux model-proxy status`；管理後台頁面「模型代理」。
