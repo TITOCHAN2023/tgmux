@@ -70,6 +70,7 @@ export const zhTW = {
   // ---- src/admin.ts
   'chat.admin.help': '<b>/admin</b>（僅限管理者）\n/admin users 列出允許的使用者\n/admin pair 產生配對碼（私訊給你）\n/admin revoke &lt;userId&gt; 移除使用者\n/admin promote &lt;userId&gt; 設為管理者\n/admin demote &lt;userId&gt; 取消管理者\n/admin sessions 所有聊天的進行中會話\n/admin kill &lt;會話 id&gt; 關閉任一會話',
   'chat.admin.deniedBot': '只有這個 bot 的管理者（config.json 的 bots[].admins）可以使用 /admin。',
+  'chat.admin.globalOnly': '這會影響所有 bot，只有全域管理員可以使用 /admin {cmd}。',
   'chat.admin.denied': '只有管理者（config.json 的 admins）可以使用 /admin。',
   'chat.admin.users.title': '<b>允許的使用者</b>（{n}）{bot}',
   'chat.admin.users.admin': ' 管理者',
@@ -751,6 +752,7 @@ export const en: Record<keyof typeof zhTW, string> = {
   // ---- src/admin.ts
   'chat.admin.help': '<b>/admin</b> (admins only)\n/admin users list allowed users\n/admin pair make a pairing code (sent to you privately)\n/admin revoke &lt;userId&gt; remove a user\n/admin promote &lt;userId&gt; make admin\n/admin demote &lt;userId&gt; remove admin rights\n/admin sessions active sessions in all chats\n/admin kill &lt;session id&gt; close any session',
   'chat.admin.deniedBot': 'Only admins of this bot (bots[].admins in config.json) can use /admin.',
+  'chat.admin.globalOnly': 'This affects every bot: only global admins can use /admin {cmd}.',
   'chat.admin.denied': 'Only admins (admins in config.json) can use /admin.',
   'chat.admin.users.title': '<b>Allowed users</b> ({n}){bot}',
   'chat.admin.users.admin': ' admin',

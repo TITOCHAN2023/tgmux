@@ -279,6 +279,8 @@ export interface Config extends ChatOptions {
     publicUrl?: string;
     /** Lifetime of writable terminal links (/term). */
     termLinkMinutes?: number;
+    /** Admins who can confirm the host terminal, set with `tgmux dashboard shell on <id>` (src/dashboard/shell-gate.ts). None = off. */
+    hostTerminal?: { users?: number[] };
   };
   /** `auto`: check for a new version once a day and install it when every session is quiet (`tgmux update --auto on|off`). Default off. */
   update?: { auto?: boolean };

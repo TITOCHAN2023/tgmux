@@ -41,7 +41,7 @@ Other ways to install (npm, manual clone), updating and uninstalling: [Operation
 |---|---|
 | OS | Linux or macOS (the file sandbox is Linux only) |
 | Node.js | 20 or later |
-| tmux | needed by tmux agents (`claude`, `codex`, `agy`, ...); 3.0+ recommended |
+| tmux | needed by tmux agents (`claude`, `codex`, `agy`, ...); 3.2+ |
 | git | used by the installer and `tgmux update` |
 | An AI CLI | at least one installed and logged in: `claude`, `codex`, `agy`, `opencode`, `gemini`, ... |
 | A Telegram bot | created with @BotFather; the host must reach `api.telegram.org` (set `HTTPS_PROXY` if needed) |

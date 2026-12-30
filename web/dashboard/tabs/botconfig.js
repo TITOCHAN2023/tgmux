@@ -1,6 +1,6 @@
 // Bot 設定: per-bot config (schema fields bots.*.x), Telegram profile (setMyName / description /
 // short description / photo), add a bot (owner: paste a BotFather token).
-import { api, el, head, can, act, toast, field } from '../core.js';
+import { api, el, head, can, act, toast, field, state } from '../core.js';
 import { settingsForm } from '../forms.js';
 import { t } from '../i18n.js';
 
@@ -78,7 +78,8 @@ export default {
     root.append(ui.h, ui.add, ui.body);
   },
   async load(_s, { arg, params }) {
-    const [{ bots, canAdd }, s] = await Promise.all([api('/api/bots'), api('/api/settings')]);
+    const [{ bots: all, canAdd }, s] = await Promise.all([api('/api/bots'), api('/api/settings')]);
+    const bots = all.filter((b) => !state.bots || state.bots.includes(b.name));
     bot = bots.some((b) => b.name === arg) ? arg : bots[0]?.name;
     ui.pick.replaceChildren(...bots.map((b) => el('option', { value: b.name, text: `${b.name}${b.username ? ` @${b.username}` : ''}${b.online ? '' : t('botconfig.offlineSuffix')}`, selected: b.name === bot })));
     ui.addBtn.hidden = !canAdd;

@@ -28,6 +28,7 @@ import { TriggerService } from './trigger.js';
 import { TurnLedger } from './turns.js';
 import { isVirtual } from './virtual.js';
 import { ConnectorStore, WebhookService } from './webhook.js';
+import { runsSandboxed } from '../access/opts.js';
 import { t as tr } from '../i18n/index.js';
 import { localeForTarget } from '../i18n/resolve.js';
 
@@ -208,6 +209,7 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
   // Chat commands.
   const skills = new SkillManager(d.home);
   const cmds = new IntegrationCommands({
+    sandboxed: (t, agent) => runsSandboxed(d.cfg, agent, botOf(t)),
     store,
     tx: d.tx,
     agents: d.cfg.agents,

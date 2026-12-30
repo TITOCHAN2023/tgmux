@@ -30,6 +30,8 @@ export interface CommandDeps {
   skills: SkillManager;
   tmux?: TmuxExec;
   history?: (kind: 'claude' | 'codex') => HistoryItem[];
+  /** The agent runs in a sandbox for this bot, whatever its own setting says (assistant mode). */
+  sandboxed?: (t: Target, agent: string) => boolean;
 }
 
 type Candidate = { kind: 'pane'; pane: PaneInfo } | { kind: 'history'; item: HistoryItem };
@@ -73,7 +75,7 @@ export class IntegrationCommands {
 
   async adopt(t: Target, arg: string, userId: number): Promise<string> {
     const { agent, spec, family } = this.family(t);
-    if (spec?.sandbox) return tr('integrations.adopt.sandbox');
+    if (spec?.sandbox || this.d.sandboxed?.(t, agent)) return tr('integrations.adopt.sandbox');
     const cur = this.d.store.activeFor(keyOf(t));
     if (cur && this.d.adopted.get(cur.id)) return tr('integrations.adopt.already', { pane: escapeHtml(this.d.adopted.get(cur.id)!) });
     const a = arg.trim();

@@ -8,6 +8,10 @@ import { t } from '../i18n/index.js';
 
 const byOf = (c: RouteContext) => (c.who.userId ? `tg:${c.who.userId}` : 'dashboard');
 
+let store: GrantStore | undefined;
+/** Bot of a pending access request, by the token of its card. */
+export const requestBot = (tok: string): string | undefined => store?.request(tok)?.bot;
+
 export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () => string[], decide?: (tok: string, act: string, by: number) => Promise<string>): void {
   const bot = (v: unknown): string => {
     if (typeof v !== 'string' || !bots().includes(v)) throw new ApiError(400, t('chat.accessApi.noBot'), { field: 'bot' });
@@ -24,6 +28,7 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
     if (!Number.isSafeInteger(n) || n <= 0) throw new ApiError(400, t('chat.accessApi.userId'), { field: 'userId' });
     return n;
   };
+  store = grants;
   registerRoutes('/api/grants', [
     {
       method: 'GET',

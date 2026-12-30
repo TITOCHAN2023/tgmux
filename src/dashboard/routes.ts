@@ -18,7 +18,7 @@ import type http from 'node:http';
 
 /**
  * Who is calling.
- *  - owner: logged in with the dashboard token (host access). Everything, incl. the host terminal.
+ *  - owner: logged in with the dashboard token (host access). Everything; the host terminal also needs shell-gate.ts.
  *  - admin: Telegram Mini App login of a user in `admins` (global or a bot's). Everything except host-level pages.
  *  - viewer: Mini App login of an allowed (non-admin) user. Read-only routes marked `role: 'viewer'`.
  */
@@ -48,6 +48,8 @@ export interface RouteContext {
   who: Principal;
   /** Remote address, for logs and audit. */
   remote: string;
+  /** Hash of the caller's browser session (shell-gate.ts). */
+  sessionKey: string;
 }
 
 export interface RouteDef {

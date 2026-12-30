@@ -10,7 +10,7 @@ const who = (id, name) => name || names.get(id) || String(id);
 const person = (id, name) => el('td', {}, el('div', { text: who(id, name) }), who(id, name) !== String(id) ? el('div', { class: 'muted small mono', text: String(id) }) : null);
 const post = (path, body) => api(path, { method: 'POST', body });
 
-/** Write the two lists; a new user is let in after a restart, everything else is immediate. */
+/** Write the two lists; a restart only follows for a new user of a list the daemon does not hold yet. */
 async function setLists(g, users, admins, reload, ask) {
   if (ask && !confirm(ask)) return;
   const same = (a, b) => JSON.stringify(a ?? []) === JSON.stringify(b);
@@ -29,12 +29,13 @@ function members(g, reload) {
   tb.tbody.append(...[...new Set([...admins, ...users])].map((id) => {
     const isAdmin = admins.includes(id);
     const me = id === state.userId;
-    return el('tr', {}, person(id), el('td', { text: isAdmin ? t('access.role.admin') : t('access.role.user') }), el('td', { class: 'actions' },
+    return el('tr', {}, person(id), el('td', { text: isAdmin ? t('access.role.admin') : t('access.role.user') }), el('td', { class: 'actions' }, ...(!can.owner() ? [] : [
       isAdmin
         ? admins.length > 1 && !me ? button(t('access.unadmin'), () => setLists(g, users.includes(id) ? users : [...users, id], admins.filter((x) => x !== id), reload)) : null
         : button(t('access.makeAdmin'), () => setLists(g, users, [...admins, id], reload, t('access.adminConfirm', { who: who(id) }))),
-      me || (isAdmin && admins.length < 2) ? null : button(t('access.remove'), () => setLists(g, users.filter((x) => x !== id), admins.filter((x) => x !== id), reload, t('access.removeConfirm', { who: who(id) })), 'link danger')));
+      me || (isAdmin && admins.length < 2) ? null : button(t('access.remove'), () => setLists(g, users.filter((x) => x !== id), admins.filter((x) => x !== id), reload, t('access.removeConfirm', { who: who(id) })), 'link danger')])));
   }));
+  if (!can.owner()) return el('div', { class: 'box' }, el('h2', { text: t('access.members') }), el('p', { class: 'muted small', text: t('forms.ownerOnly') }), tb.wrap);
   const id = el('input', { inputmode: 'numeric', placeholder: '123456789' });
   return el('div', { class: 'box' }, el('h2', { text: t('access.members') }), el('p', { class: 'muted small', text: t('access.membersHelp') }), tb.wrap,
     field(t('access.addId'), id, t('access.addIdHelp')),
@@ -87,7 +88,7 @@ export default {
       r.text ? el('p', { class: 'small', text: r.text }) : null,
       el('p', { class: 'muted small', text: t('access.requestTerms', { quota: r.quota ? t('access.messages', { n: r.quota }) : t('access.unlimited'), time: r.minutes ? t('access.hours', { n: Math.round(r.minutes / 60) }) : t('access.forever') }) }),
       el('div', { class: 'buttons' }, ...[[true, 'access.approve', 'primary'], [false, 'access.deny', '']].map(([ok, key, cls]) => el('button', { class: cls, text: t(key), onclick: () => act(() => post(`/api/grants/requests/${r.tok}`, { approve: ok }), (x) => x.message || t('common.done')).then(reload) }))))))] : []));
-    ui.members.replaceChildren(can.admin() ? members(s.values.global, reload) : '');
+    ui.members.replaceChildren(members(s.values.global, reload));
     const own = Object.entries(s.values.bots).filter(([, v]) => v.allowedUsers?.length || v.admins?.length);
     if (own.length) ui.members.firstChild.append(el('p', { class: 'muted small' }, t('access.ownLists'), ' ', ...own.map(([b]) => el('a', { href: `#bot-config:${b}?f=allowedUsers`, text: `${b} ` }))));
     if (!ui.form.firstChild) ui.form.append(...guestForm(Object.keys(s.values.bots), reload));

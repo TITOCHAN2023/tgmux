@@ -1,3 +1,6 @@
+import { decisionBot } from '../decide/service.js';
+import { requestBot } from '../access/api.js';
+import { botsOf, inScope, isGlobalAdmin } from './scope.js';
 import { driverKind } from '../config.js';
 import { audit } from '../audit.js';
 import { currentLocale, getDefaultLocale, isLocale, localeInfo, parseLocaleSetting, t, withLocale, type Locale } from '../i18n/index.js';
@@ -45,6 +48,7 @@ import { registerCoreRoutes, type CoreBackend } from './core-api.js';
 import type { ScheduleBackend } from '../schedule/index.js';
 import { captureScreen, pasteText, sendKeys, sendText, MAX_PASTE, type Screen } from './terminal.js';
 import { FrameEncoder, TerminalHub } from './termhub.js';
+import { sessionKey } from './shell-gate.js';
 import { parseTime } from '../history/cli.js';
 import type { UsageGroupBy, UsageSummary } from '../usage/ledger.js';
 // ---- data
@@ -110,7 +114,7 @@ export function requestLocale(req: Pick<http.IncomingMessage, 'headers'>): Local
   const h = parseLocaleSetting(String(req.headers['x-tgmux-lang'] ?? ''));
   if (h && h !== 'auto') return h;
   const c = /(?:^|;\s*)tgmux_lang=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1];
-  const fromCookie = parseLocaleSetting(c ? decodeURIComponent(c) : '');
+  const fromCookie = parseLocaleSetting(c ?? '');
   if (fromCookie && fromCookie !== 'auto') return fromCookie;
   const al = String(req.headers['accept-language'] ?? '').split(',')[0]?.trim();
   const fromAl = parseLocaleSetting(al);
@@ -191,7 +195,7 @@ export class Dashboard {
       cfg: this.cfg,
       backend: this.backend,
       settings: this.settings,
-      termLink: (id, scope) => this.termLink(id, scope),
+      termLink: (id, scope, by) => this.termLink(id, scope, by),
       hostLink: (name) => `/host/${name}`,
       extRoutes: () => this.extRoutes.list(),
       io: this.io,
@@ -272,15 +276,26 @@ export class Dashboard {
   }
 
   /** Writable terminal link (used by /term). The grant rides in the URL fragment, which browsers never send to servers. */
-  termLink(sessionId: string, scope: TermScope = 'write'): { url: string; minutes: number; exp: number } {
+  termLink(sessionId: string, scope: TermScope = 'write', by?: number): { url: string; minutes: number; exp: number } {
     const token = this.tokens.current();
     if (!token) throw new Error('dashboard token unavailable');
     const minutes = this.settings.termLinkMinutes;
-    const { grant, exp } = mintTermGrant(token, sessionId, scope, minutes * 60_000);
+    const { grant, exp } = mintTermGrant(token, sessionId, scope, minutes * 60_000, undefined, by !== undefined && this.mayUse(by, sessionId) ? by : undefined);
     return { url: `${this.baseUrl()}/term/${sessionId}#k=${grant}`, minutes, exp };
   }
 
   // ---------------------------------------------------------------- http
+
+  private botOfSession(id: string): string | undefined {
+    const s = this.backend.listSessions().find((x) => x.id === id) ?? this.backend.listClosed?.().find((x) => x.id === id);
+    return s && (s.target.bot ?? this.cfg.bots?.[0]?.name ?? 'main');
+  }
+
+  /** Is this person still on a list that lets them use the bot of the session? */
+  private mayUse(uid: number, sessionId: string): boolean {
+    const bot = this.botOfSession(sessionId);
+    return !!bot && (this.cfg.admins.includes(uid) || adminsFor(this.cfg, bot).includes(uid) || allowedFor(this.cfg, bot).includes(uid));
+  }
 
   private origins(): string[] {
     return this.settings.publicUrl ? [this.settings.publicUrl] : [];
@@ -339,6 +354,23 @@ export class Dashboard {
     return undefined;
   }
 
+  /** Admins of single bots only act on those bots (scope.ts). */
+  private scoped(who: Caller, method: string, url: URL, body?: unknown): boolean {
+    if (who.role !== 'admin' || who.userId === undefined) return true;
+    const primary = this.cfg.bots?.[0]?.name ?? 'main';
+    const b = this.backend;
+    const bots = botsOf(method, url.pathname, url.searchParams, body, {
+      session: (id) => this.botOfSession(id),
+      schedule: (id) => {
+        const s = b.schedules?.list().find((x) => x.id === id);
+        return s && (s.target.bot ?? primary);
+      },
+      request: requestBot,
+      decision: decisionBot,
+    });
+    return inScope(this.cfg, who.userId, bots);
+  }
+
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
     if (!this.hostAllowed(req)) return this.text(res, 421, 'misdirected request');
@@ -386,7 +418,7 @@ export class Dashboard {
         authed: true,
         csrf: csrfFor(token, who.session),
         role: who.role,
-        ...(who.userId ? { userId: who.userId, bot: who.bot } : {}),
+        ...(who.userId ? { userId: who.userId, bot: who.bot, ...(who.role === 'admin' && !isGlobalAdmin(this.cfg, who.userId) ? { bots: (this.cfg.bots ?? []).map((x) => x.name).filter((n) => inScope(this.cfg, who.userId!, [n])) } : {}) } : {}),
         apis: [...this.coreRoutes.list(), ...this.extRoutes.list()],
         // i18n: the request's locale (header / cookie / process default) and the process default, for the UI's initial language.
         locale: currentLocale(),
@@ -397,6 +429,7 @@ export class Dashboard {
     const need = (r: Role) => roleAtLeast(who.role, r);
 
     if (method === 'GET') {
+      if (!this.scoped(who, method, url)) return this.json(res, 403, { error: t('dashboard.api.otherBot') });
       if (p === '/api/sessions') return this.json(res, 200, { sessions: this.backend.listSessions() });
       if (p === '/api/sessions/closed') {
         if (!this.backend.listClosed) return this.json(res, 404, { error: 'not available' });
@@ -413,7 +446,9 @@ export class Dashboard {
       if (runs) {
         const sb = this.backend.schedules;
         if (!sb?.runs || !sb.has(runs[1])) return this.json(res, 404, { error: t('dashboard.api.noSchedule') });
-        return this.json(res, 200, { runs: sb.runs(runs[1]), tz: sb.tz });
+        // The output of a precondition is host output: admins only, like the command itself.
+        const list = sb.runs(runs[1]);
+        return this.json(res, 200, { runs: need('admin') ? list : list.map((r) => ({ ...r, precondition: undefined })), tz: sb.tz });
       }
       if (p === '/api/usage') return this.usage(res, url);
       // Everything below shows configuration, message content or logs: admins only.
@@ -446,6 +481,7 @@ export class Dashboard {
     if (!verifyCsrf(this.tokens.current(), cookie, Array.isArray(csrf) ? csrf[0] : csrf)) return this.json(res, 403, { error: 'bad csrf token' });
     if (p === '/api/logout') {
       req.resume();
+      this.backend.shellGate?.lock(sessionKey(cookie));
       res.setHeader('Set-Cookie', buildClearCookie(this.secure()));
       return this.json(res, 200, { ok: true });
     }
@@ -458,8 +494,9 @@ export class Dashboard {
     // Schedule create / edit / preview carry a JSON body; every other POST has none.
     const withBody = p === '/api/schedules' || p === '/api/schedules/preview' || /^\/api\/schedules\/[0-9a-f]{8}\/update$/.test(p);
     if (Number(req.headers['content-length'] || 0) > (withBody ? MAX_FORM_BODY : 1024)) return this.json(res, 413, { error: 'body too large' });
-    if (withBody) return this.scheduleWrite(req, res, p);
+    if (withBody) return this.scheduleWrite(req, res, url, who);
     req.resume();
+    if (!this.scoped(who, method, url)) return this.json(res, 403, { error: t('dashboard.api.otherBot') });
     const sm = /^\/api\/schedules\/([0-9a-f]{8})\/(pause|resume|remove|run)$/.exec(p);
     if (sm) {
       const sb = this.backend.schedules;
@@ -495,14 +532,15 @@ export class Dashboard {
     }
     // term-link: writable link for the browser that is already logged in.
     if (!this.backend.terminalOf(id)) return this.json(res, 409, { error: t('dashboard.api.noTerminal') });
-    const link = this.termLink(id, 'write');
+    const link = this.termLink(id, 'write', who.userId);
     log(`dashboard: writable terminal link for ${id.slice(0, 8)} from ${this.remote(req)}`);
     audit('dashboard.term_link', { session: id, remote: this.remote(req) });
     return this.json(res, 200, { path: link.url.slice(this.baseUrl().length), exp: link.exp });
   }
 
   /** POST /api/schedules (create), /api/schedules/preview, /api/schedules/:id/update — JSON bodies, after the same auth/CSRF checks. */
-  private async scheduleWrite(req: http.IncomingMessage, res: http.ServerResponse, p: string): Promise<void> {
+  private async scheduleWrite(req: http.IncomingMessage, res: http.ServerResponse, url: URL, who: Caller): Promise<void> {
+    const p = url.pathname;
     const sb = this.backend.schedules;
     if (!sb?.create || !sb.update || !sb.preview) {
       req.resume();
@@ -519,6 +557,23 @@ export class Dashboard {
       return this.json(res, 400, { error: 'bad JSON body' });
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return this.json(res, 400, { error: 'bad JSON body' });
+    if (!this.scoped(who, 'POST', url, body)) return this.json(res, 403, { error: t('dashboard.api.otherBot') });
+    if (who.role !== 'owner' && p !== '/api/schedules/preview') {
+      // A precondition is a shell command on the host, outside every sandbox.
+      const had: any = p === '/api/schedules' ? undefined : sb.list().find((x) => x.id === p.split('/')[3]);
+      const same = (k: string, was: unknown) => body[k] === undefined || String(body[k] ?? '').trim() === String(was ?? '').trim();
+      if (!same('precondition', had?.precondition) || (!had?.precondition && !same('ifTimeout', ''))) return this.json(res, 403, { error: t('dashboard.api.ownerPrecondition') });
+      // Whose rights the task runs with: whatever a single bot's admin writes runs as themselves.
+      if (!isGlobalAdmin(this.cfg, who.userId)) {
+        const other = (v: unknown) => v !== undefined && v !== null && String(v).trim() !== '' && Number(v) !== who.userId;
+        // The form sends the maker of the task along; that stays as it is.
+        const maker = had?.createdBy?.userId;
+        if (other(body.runAs) || (other(body.creatorId) && Number(body.creatorId) !== maker) || (had?.runAsSource === 'claim' && other(had.runAs))) return this.json(res, 403, { error: t('dashboard.api.runAsSelf') });
+        body.runAs = who.userId;
+        if (maker) delete body.creatorId;
+        else body.creatorId = who.userId;
+      }
+    }
     try {
       if (p === '/api/schedules/preview') {
         return this.json(res, 200, { ...sb.preview(String(body.spec ?? ''), body.workdays ? (typeof body.calendar === 'string' && body.calendar.trim()) || true : undefined), tz: sb.tz });
@@ -574,8 +629,9 @@ export class Dashboard {
         if (!body || typeof body !== 'object' || Array.isArray(body)) return this.json(res, 400, { error: 'bad JSON body' });
       } else req.resume();
     }
+    if (!this.scoped(who, method, url, body)) return this.json(res, 403, { error: t('dashboard.api.otherBot') });
     try {
-      const out = await def.handler({ req, url, params, body, who: { role: who.role, userId: who.userId, bot: who.bot }, remote: this.remote(req) });
+      const out = await def.handler({ req, url, params, body, who: { role: who.role, userId: who.userId, bot: who.bot }, remote: this.remote(req), sessionKey: sessionKey(who.session) });
       return this.json(res, 200, out ?? { ok: true });
     } catch (e: any) {
       if (e instanceof ApiError) return this.json(res, e.status, { error: e.message, ...e.extra });
@@ -726,7 +782,8 @@ export class Dashboard {
     const reject = (code: number, msg: string) => {
       socket.end(`HTTP/1.1 ${code} ${msg}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     };
-    const pathname = new URL(req.url || '/', 'http://x').pathname;
+    // Not `new URL`: it throws on some request lines, and nothing here would catch that.
+    const pathname = (req.url || '/').split('?')[0];
     const m = /^\/ws\/term\/([0-9a-f-]{36})$/.exec(pathname);
     const h = /^\/ws\/host\/(tgmux-host-[0-9a-z]{1,12})$/.exec(pathname);
     if ((!m || !SESSION_ID_RE.test(m[1])) && (!h || !HOST_TERM_RE.test(h[1]))) return reject(404, 'Not Found');
@@ -766,20 +823,22 @@ export class Dashboard {
     const access = (): TermScope | null => {
       const token = this.tokens.current();
       if (!alive()) return null;
-      // Host shells: the token owner only, always writable.
-      if (host) return sessionRole() === 'owner' ? 'write' : null;
+      // Host shells: the token owner only, in a browser session unlocked from Telegram (shell-gate.ts).
+      if (host) return cookie && sessionRole() === 'owner' && this.backend.shellGate?.open(sessionKey(cookie)) ? 'write' : null;
       if (grant) {
         const g = verifyTermGrant(token, grant, sid);
-        if (g.ok) return g.grant.scope;
+        if (g.ok) return g.grant.uid && !this.mayUse(g.grant.uid, sid) ? null : g.grant.scope;
       }
       const r = sessionRole();
-      return r && roleAtLeast(r, 'admin') ? 'read' : null;
+      if (!r || !roleAtLeast(r, 'admin')) return null;
+      const v = readSessionCookie(token, cookie);
+      return r === 'owner' || inScope(this.cfg, v!.userId!, [this.botOfSession(sid)]) ? 'read' : null;
     };
 
     const recheck = () => {
       if (ws.readyState !== ws.OPEN) return;
       const a = access();
-      if (!a) return bye(4401, alive() ? 'expired' : 'session_closed');
+      if (!a) return bye(4401, !alive() ? 'session_closed' : host ? 'shell_locked' : 'expired');
       if (writable && a !== 'write') {
         writable = false;
         send({ type: 'mode', writable: false, reason: 'expired' });
@@ -819,7 +878,7 @@ export class Dashboard {
         // Header-mode Mini App (no cookies in Telegram Web's iframe) passes its session here.
         if (!cookie && typeof msg.s === 'string' && msg.s.length < 512) cookie = msg.s;
         const a = access();
-        if (!a) return bye(4401, grant ? 'invalid_link' : 'unauthorized');
+        if (!a) return bye(4401, host ? 'shell_locked' : grant ? 'invalid_link' : 'unauthorized');
         authed = true;
         writable = a === 'write';
         const g = grant ? verifyTermGrant(this.tokens.current(), grant, sid) : undefined;
@@ -839,12 +898,15 @@ export class Dashboard {
       }
       const name = host ?? this.backend.terminalOf(sid);
       if (!name) return bye(4404, 'no_terminal');
+      // An empty message is no sign of somebody at the keyboard.
+      if (host && (msg.keys?.length || msg.text)) this.backend.shellGate?.touch(sessionKey(cookie!));
       try {
         if (msg.type === 'keys' && Array.isArray(msg.keys)) await this.io.keys(name, msg.keys);
         else if (msg.type === 'text' && typeof msg.text === 'string') await this.io.text(name, msg.text);
         else if (msg.type === 'paste' && typeof msg.text === 'string') await this.io.paste(name, msg.text);
       } catch (e: any) {
-        warn('web terminal input', e?.message);
+        // The message quotes the tmux command, i.e. what was typed.
+        warn('web terminal input', e?.code ?? e?.name);
       }
       this.termHub.poke(sid);
     });

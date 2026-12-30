@@ -55,7 +55,11 @@ let timer = 0;
 let current = null;
 const mounted = new Map();
 
+/** Pages about the whole host: every change (or the page itself) is refused to admins of single bots. */
+const GLOBAL_ONLY = new Set(['logs', 'settings', 'system', 'customization', 'skills', 'plugins', 'hooks', 'connectors']);
+
 function allowed(t) {
+  if (state.bots && GLOBAL_ONLY.has(t.id)) return false;
   // `needs`: an API that only exists when its feature is set up in config.json.
   return RANK[state.role] >= RANK[t.role || 'admin'] && (!t.needs || has(t.needs));
 }
@@ -73,6 +77,7 @@ function buildNav() {
 
 function showLogin(msg) {
   clearInterval(timer);
+  current?.leave?.();
   document.body.classList.remove('authed');
   $('login').hidden = false;
   if (msg) $('login-msg').textContent = msg;
@@ -187,6 +192,7 @@ async function main() {
   state.role = me.role || 'owner';
   state.userId = me.userId || 0;
   state.bot = me.bot || '';
+  state.bots = me.bots || null;
   state.apis = new Set(me.apis || []);
   document.body.classList.add('authed', `role-${state.role}`);
   $('login').hidden = true;

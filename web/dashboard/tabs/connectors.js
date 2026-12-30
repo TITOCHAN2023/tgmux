@@ -33,8 +33,8 @@ async function load() {
         el('td', { class: 'mono', text: c.secretHint ? `…${c.secretHint}` : '' }),
         el('td', { class: 'actions' },
           el('button', { class: 'link', text: t('connectors.logs'), onclick: () => logs(c) }),
-          el('button', { class: 'link', text: c.enabled ? t('common.disable') : t('common.enable'), disabled: !can.admin(), onclick: async () => (await act(() => api(`/api/connectors/${c.id}/toggle`, { method: 'POST', body: { enabled: !c.enabled } })), load()) }),
-          el('button', { class: 'link', text: t('connectors.rotate'), disabled: !can.admin(), onclick: async () => {
+          el('button', { class: 'link', text: c.enabled ? t('common.disable') : t('common.enable'), disabled: !can.owner(), onclick: async () => (await act(() => api(`/api/connectors/${c.id}/toggle`, { method: 'POST', body: { enabled: !c.enabled } })), load()) }),
+          el('button', { class: 'link', text: t('connectors.rotate'), disabled: !can.owner(), onclick: async () => {
             if (!confirm(t('connectors.rotateConfirm'))) return;
             const x = await act(() => api(`/api/connectors/${c.id}/rotate`, { method: 'POST' }));
             if (x) showSecret(x.secret, c.path);
@@ -50,7 +50,7 @@ async function load() {
   const thread = el('input', { placeholder: t('connectors.form.optional'), inputmode: 'numeric' });
   const prompt = el('textarea', { rows: 2, placeholder: t('connectors.form.promptPlaceholder') });
   ui.body.replaceChildren(...[
-    can.admin() ? el('div', { class: 'box' }, el('h2', { text: t('connectors.form.title') }), el('div', { class: 'grid2' }, field(t('common.name'), name), field(t('common.type'), kind), field(t('connectors.col.target'), chat), field(t('connectors.form.threadId'), thread)), field(t('connectors.form.prompt'), prompt), el('div', { class: 'buttons' }, el('button', { class: 'primary', text: t('connectors.form.add'), onclick: async () => {
+    can.owner() ? el('div', { class: 'box' }, el('h2', { text: t('connectors.form.title') }), el('div', { class: 'grid2' }, field(t('common.name'), name), field(t('common.type'), kind), field(t('connectors.col.target'), chat), field(t('connectors.form.threadId'), thread)), field(t('connectors.form.prompt'), prompt), el('div', { class: 'buttons' }, el('button', { class: 'primary', text: t('connectors.form.add'), onclick: async () => {
       const to = chat.read();
       if (!to) return toast(t('common.pickChat'), 'error');
       const body = { name: name.value.trim(), kind: kind.value, target: { ...to, ...(thread.value ? { threadId: Number(thread.value) } : {}) }, ...(prompt.value.trim() ? { prompt: prompt.value.trim() } : {}) };

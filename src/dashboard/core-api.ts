@@ -5,18 +5,21 @@
  *
  * Shapes are documented in docs/dashboard-api.md.
  */
+import type http from 'node:http';
+import net from 'node:net';
 import { driverKind } from '../config.js';
 import { audit } from '../audit.js';
 import type { Config } from '../config.js';
-import { applyConfigPatch, configSchema, configValues, ConfigValidationError, readRawConfig } from '../config-writer.js';
+import { applyConfigPatch, configSchema, configValues, ConfigValidationError, ownerPaths, readRawConfig } from '../config-writer.js';
 import { log } from '../log.js';
 import { t, tDyn } from '../i18n/index.js';
 import type { SessionView } from '../manager.js';
 import { snapshot, type MonitorConfig, type MonitorHistory, type SessionCounts } from '../monitor.js';
 import type { TermScope } from './auth.js';
 import type { HostTerminals } from './host-terminal.js';
+import { ShellLockedError, type ShellGate } from './shell-gate.js';
 import { summarizeInsights, type InsightsLedger } from './insights.js';
-import { ApiError, type RouteDef, type RouteRegistry } from './routes.js';
+import { ApiError, type RouteContext, type RouteDef, type RouteRegistry } from './routes.js';
 import { cleanupIdle, kanbanColumn, parseIdleHours } from './session-cleanup.js';
 import type { SessionMeta } from './session-meta.js';
 import type { DashboardSettings } from './settings.js';
@@ -78,11 +81,11 @@ export function chatSettings(): ChatSettingProvider[] {
 export interface CoreBackend {
   restartById?(id: string): Promise<string>;
   /** Workbench: send text to the session's chat as if typed there; `by` is shown in the chat. */
-  sendToSession?(id: string, text: string, by: string): Promise<{ sessionId: string }>;
+  sendToSession?(id: string, text: string, by: string, userId?: number): Promise<{ sessionId: string }>;
   /** Set the session's name, as /rename in its chat. */
   renameById?(id: string, title: string): Promise<string>;
   /** First message of a new session in a chat that has none open. */
-  startSession?(target: { bot: string; chatId: number; threadId?: number }, text: string, by: string): Promise<{ sessionId?: string }>;
+  startSession?(target: { bot: string; chatId: number; threadId?: number }, text: string, by: string, userId?: number): Promise<{ sessionId?: string }>;
   /** Why the session waits for the user (open question / permission), else undefined. */
   attentionOf?(id: string): string | undefined;
   sessionMeta?: SessionMeta;
@@ -94,6 +97,8 @@ export interface CoreBackend {
   /** Outbound messages of a bot in a chat (for recall), newest first. */
   botMessages?(bot: string, chatId: number, limit: number): Promise<{ messageId: number; threadId?: number; text: string; ts: number }[]>;
   hostTerminals?: HostTerminals;
+  /** Lock in front of the host terminals; without it they are unavailable. */
+  shellGate?: ShellGate;
   insights?: InsightsLedger;
   /** Minute samples of the last day (監控 charts). */
   monitorHistory?: MonitorHistory;
@@ -103,7 +108,7 @@ export interface CoreDeps {
   cfg: Config;
   backend: DashboardBackend & CoreBackend;
   settings: DashboardSettings;
-  termLink(id: string, scope: TermScope): { url: string; exp: number };
+  termLink(id: string, scope: TermScope, by?: number): { url: string; exp: number };
   hostLink(name: string): string;
   extRoutes(): string[];
   io: TerminalIo;
@@ -305,7 +310,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         if (!(await need(b.chats, 'chats')()).some((x) => x.bot === bot && x.chatId === chatId)) throw new ApiError(404, t('dashboard.api.noChat'));
         const open = b.listSessions().find((s) => (s.target.bot ?? '') === bot && s.target.chatId === chatId && s.target.threadId === threadId);
         if (open) throw new ApiError(409, t('dashboard.api.chatHasSession', { id: open.title || open.id.slice(0, 8) }), { sessionId: open.id });
-        const r = await fn({ bot, chatId, threadId }, text, by(c));
+        const r = await fn({ bot, chatId, threadId }, text, by(c), c.who.userId);
         audit('dashboard.start_session', { session: r.sessionId, bot, chatId, by: by(c) });
         return r;
       },
@@ -328,7 +333,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         active(c.params.id);
         const text = typeof c.body.text === 'string' ? c.body.text.trim() : '';
         if (!text || text.length > 8000) throw new ApiError(400, t('dashboard.api.sendLength'));
-        const r = await fn(c.params.id, text, by(c));
+        const r = await fn(c.params.id, text, by(c), c.who.userId);
         log(`dashboard: message to ${c.params.id.slice(0, 8)} from ${c.remote}`);
         audit('dashboard.send', { session: c.params.id, by: by(c), chars: text.length });
         return r;
@@ -342,7 +347,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         active(c.params.id);
         if (!b.terminalOf(c.params.id)) throw new ApiError(409, t('dashboard.api.noTerminal'));
         const scope: TermScope = c.body.scope === 'write' ? 'write' : 'read';
-        const link = d.termLink(c.params.id, scope);
+        const link = d.termLink(c.params.id, scope, c.who.userId);
         if (scope === 'write') audit('dashboard.term_link', { session: c.params.id, remote: c.remote, by: by(c) });
         const u = new URL(link.url);
         return { path: u.pathname + u.hash, exp: link.exp, scope };
@@ -378,6 +383,8 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       path: '/patch',
       body: true,
       handler: (c) => {
+        const refused = c.who.role === 'owner' ? [] : ownerPaths(c.body.ops);
+        if (refused.length) throw new ApiError(403, t('dashboard.api.ownerSetting', { path: refused[0] }), { field: refused[0] });
         try {
           const r = applyConfigPatch({ ops: c.body.ops, rev: typeof c.body.rev === 'string' ? c.body.rev : undefined }, { live: d.cfg as any, by: by(c) });
           log(`dashboard: config patch ${r.changed.join(', ') || '(no change)'} from ${c.remote}`);
@@ -677,26 +684,57 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
     },
   ]);
 
-  // ---------------------------------------------------------------- host terminal (owner only)
+  // ---------------------------------------------------------------- host terminal (owner only, locked: shell-gate.ts)
+  const gate = () => {
+    const g = need(b.shellGate, 'hostTerminals');
+    if (!g.enabled()) throw new ApiError(403, t('dashboard.shell.off'));
+    return g;
+  };
+  const opened = (c: RouteContext) => {
+    if (!gate().open(c.sessionKey)) throw new ApiError(423, t('dashboard.shell.locked'));
+    return need(b.hostTerminals, 'hostTerminals');
+  };
   reg.register('/api/host-terminals', [
     {
       method: 'GET',
       path: '',
       role: 'owner',
-      handler: async () => ({ terminals: (await need(b.hostTerminals, 'hostTerminals').list()).map((t) => ({ ...t, path: d.hostLink(t.name) })) }),
+      // The shells are listed only when unlocked.
+      handler: async (c) => {
+        const g = need(b.shellGate, 'hostTerminals');
+        if (!g.enabled()) return { state: 'off', terminals: [] };
+        const st = g.status(c.sessionKey);
+        const list = st.state === 'open' ? await need(b.hostTerminals, 'hostTerminals').list() : [];
+        return { ...st, terminals: list.map((x) => ({ ...x, path: d.hostLink(x.name) })) };
+      },
     },
+    {
+      method: 'POST',
+      path: '/unlock',
+      role: 'owner',
+      handler: async (c) => {
+        const g = gate();
+        try {
+          return await g.request(c.sessionKey, { remote: clientAddress(c.req, c.remote), agent: String(c.req.headers['user-agent'] ?? '').slice(0, 120) });
+        } catch (e: any) {
+          throw new ApiError(e instanceof ShellLockedError ? e.status : 502, String(e?.message || e));
+        }
+      },
+    },
+    { method: 'POST', path: '/lock', role: 'owner', handler: (c) => ({ locked: need(b.shellGate, 'hostTerminals').lock(c.sessionKey) }) },
     {
       method: 'POST',
       path: '',
       role: 'owner',
+      body: true,
       handler: async (c) => {
+        const terms = opened(c);
         try {
-          const t = await need(b.hostTerminals, 'hostTerminals').create();
-          log(`dashboard: host terminal ${t.name} opened from ${c.remote}`);
-          audit('dashboard.host_terminal', { name: t.name, action: 'create', remote: c.remote });
-          return { ...t, path: d.hostLink(t.name) };
+          const x = await terms.create(typeof c.body.cols === 'number' ? Math.floor(c.body.cols) : undefined);
+          log(`dashboard: host terminal ${x.name} opened from ${c.remote}`);
+          audit('dashboard.host_terminal', { name: x.name, action: 'create', remote: clientAddress(c.req, c.remote) });
+          return { ...x, path: d.hostLink(x.name) };
         } catch (e: any) {
-          if (e instanceof ApiError) throw e;
           throw new ApiError(409, String(e?.message || e));
         }
       },
@@ -706,11 +744,18 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       path: '/:name/kill',
       role: 'owner',
       handler: async (c) => {
-        const ok = await need(b.hostTerminals, 'hostTerminals').kill(c.params.name);
+        const ok = await opened(c).kill(c.params.name);
         if (!ok) throw new ApiError(404, t('dashboard.api.noHostTerminal'));
-        audit('dashboard.host_terminal', { name: c.params.name, action: 'kill', remote: c.remote });
+        audit('dashboard.host_terminal', { name: c.params.name, action: 'kill', remote: clientAddress(c.req, c.remote) });
         return { ok };
       },
     },
   ]);
+}
+
+/** Address to show on the card: behind a local proxy or tunnel, the one it added (the last; the client can send its own). */
+export function clientAddress(req: http.IncomingMessage, remote: string): string {
+  if (!/^(127\.|::1$|::ffff:127\.)/.test(remote)) return remote;
+  const ip = String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim();
+  return net.isIP(ip) ? ip : remote;
 }

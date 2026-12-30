@@ -24,6 +24,7 @@ import { escapeHtml } from '../render.js';
 import { readPrivateFile, writePrivateFileAtomic } from '../secure-fs.js';
 import { SENTINEL } from '../sendmode/prompts.js';
 import { botOf, type SessionRec, type Store, type Target } from '../store.js';
+import { runsSandboxed } from '../access/opts.js';
 
 export type PeerKind = 'ask' | 'task';
 export type PeerState = 'queued' | 'running' | 'done' | 'failed';
@@ -152,7 +153,7 @@ export class PeerService {
   }
 
   private sandboxed(rec: SessionRec): boolean {
-    return !!this.d.cfg.agents[rec.agent]?.sandbox;
+    return runsSandboxed(this.d.cfg, rec.agent, botOf(rec.target));
   }
 
   private isOff(rec: SessionRec): boolean {

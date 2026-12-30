@@ -301,6 +301,10 @@ code.secret { display: block; padding: 8px; border: 1px solid var(--line); borde
 .room-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; }
 .room-head button { margin-left: auto; }
 .room .term-frame { height: 360px; }
+.shell-tabs { max-width: 100%; overflow-x: auto; }
+.shell-tabs .tabchip { margin-bottom: 0; white-space: nowrap; }
+.shell-gate { padding: 24px 0; }
+.shell-code { font-size: 44px; font-variant-numeric: tabular-nums; letter-spacing: .08em; margin: 6px 0; }
 .tabchip { display: inline-flex; align-items: center; gap: 4px; margin: 0 6px 10px 0; }
 .tabchip.on > button:first-child { color: var(--accent); border-color: var(--accent); }
 

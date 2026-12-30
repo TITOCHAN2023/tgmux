@@ -15,11 +15,11 @@ const SVC = () => ({
 
 function scopeCell(p, bots, reload) {
   const all = el('label', { class: 'small' },
-    el('input', { type: 'checkbox', checked: p.enabled, disabled: !can.admin(), onchange: async (e) => (await act(() => api(`/api/plugins/${encodeURIComponent(p.id)}/enable`, { method: 'POST', body: { enabled: e.target.checked } }), e.target.checked ? t('plugins.scope.enabledAll') : t('common.disabled')), reload()) }),
+    el('input', { type: 'checkbox', checked: p.enabled, disabled: !can.owner(), onchange: async (e) => (await act(() => api(`/api/plugins/${encodeURIComponent(p.id)}/enable`, { method: 'POST', body: { enabled: e.target.checked } }), e.target.checked ? t('plugins.scope.enabledAll') : t('common.disabled')), reload()) }),
     ` ${t('plugins.scope.allBots')}`);
   const per = bots.length > 1 && !p.enabled
     ? bots.map((b) => el('label', { class: 'small', style: 'margin-left:8px' },
-        el('input', { type: 'checkbox', checked: p.bots.includes(b), disabled: !can.admin(), onchange: async (e) => (await act(() => api(`/api/plugins/${encodeURIComponent(p.id)}/enable`, { method: 'POST', body: { enabled: e.target.checked, bot: b } })), reload()) }),
+        el('input', { type: 'checkbox', checked: p.bots.includes(b), disabled: !can.owner(), onchange: async (e) => (await act(() => api(`/api/plugins/${encodeURIComponent(p.id)}/enable`, { method: 'POST', body: { enabled: e.target.checked, bot: b } })), reload()) }),
         ` ${b}`))
     : [];
   return el('td', {}, all, ...per);
@@ -44,8 +44,8 @@ function serviceCell(p, reload) {
     el('div', { class: s.state === 'failed' ? 'error' : '', text: `${SVC()[s.state] || s.state}${s.port ? ` · :${s.port}` : ''}${s.startedAt ? ` · ${t('plugins.svc.startedAgo', { ago: fmtAgo(s.startedAt) })}` : ''}${s.restarts ? ` · ${t('plugins.svc.restarts', { n: s.restarts })}` : ''}` }),
     el('div', { class: 'muted small', text: s.mode === 'auto' ? t('plugins.svc.modeAuto') : t('plugins.svc.modeManual') }),
     el('div', { class: 'actions' },
-      up ? el('button', { class: 'link', text: t('plugins.svc.stop'), disabled: !can.admin(), onclick: svc('stop') }) : el('button', { class: 'link', text: t('plugins.svc.start'), disabled: !can.admin(), onclick: svc('start') }),
-      el('button', { class: 'link', text: t('plugins.svc.restart'), disabled: !can.admin() || !up, onclick: svc('restart') }),
+      up ? el('button', { class: 'link', text: t('plugins.svc.stop'), disabled: !can.owner(), onclick: svc('stop') }) : el('button', { class: 'link', text: t('plugins.svc.start'), disabled: !can.owner(), onclick: svc('start') }),
+      el('button', { class: 'link', text: t('plugins.svc.restart'), disabled: !can.owner() || !up, onclick: svc('restart') }),
       el('button', { class: 'link', text: t('plugins.svc.logs'), onclick: () => showLogs(p) }),
     ),
   );

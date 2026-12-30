@@ -70,7 +70,7 @@ export interface DispatchDeps {
   chats(): ChatRef[];
   sessions(): SessionView[];
   /** Into the open session, or a new one; the chat sees who sent it. */
-  deliver(target: Target, text: string, by: string): Promise<{ sessionId?: string }>;
+  deliver(target: Target, text: string, by: string, userId?: number): Promise<{ sessionId?: string }>;
 }
 
 export function registerDispatchRoutes(d: DispatchDeps): void {
@@ -124,7 +124,7 @@ export function registerDispatchRoutes(d: DispatchDeps): void {
         if (threadId !== undefined && (!Number.isSafeInteger(threadId) || threadId <= 0)) throw new ApiError(400, t('automation.schedule.dash.badThreadId'));
         const by = c.who.userId ? `tg:${c.who.userId}` : 'dashboard';
         const target: Target = { chatId, ...(threadId ? { threadId } : {}), bot: bot.name };
-        const r = await d.deliver(target, text, by);
+        const r = await d.deliver(target, text, by, c.who.userId);
         records = [...records, { id: crypto.randomBytes(4).toString('hex'), at: Date.now(), target, text: text.slice(0, 500), sessionId: r.sessionId, by }].slice(-KEEP);
         save();
         audit('dashboard.dispatch', { bot: bot.name, chatId, threadId: threadId ?? 0, by });

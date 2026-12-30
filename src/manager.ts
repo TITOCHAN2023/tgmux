@@ -522,7 +522,7 @@ export class Manager {
         return t('core.manager.attach.cmd', { cmd: escapeHtml(tmuxAttach(rec)) });
       }
       case 'term': {
-        const l = await this.termLink(target);
+        const l = await this.termLink(target, from?.id);
         return t('core.manager.term.link', { n: l.minutes, url: escapeHtml(l.url) }) + loopbackHint(l.url);
       }
       case 'close': {
@@ -1672,10 +1672,10 @@ export class Manager {
 
   // ---------------------------------------------------------------- dashboard / web terminal
 
-  private termLinker?: (sessionId: string) => { url: string; minutes: number };
+  private termLinker?: (sessionId: string, by?: number) => { url: string; minutes: number };
 
   /** The dashboard registers how to mint writable terminal links (for /term). */
-  setTermLinker(fn: (sessionId: string) => { url: string; minutes: number }): void {
+  setTermLinker(fn: (sessionId: string, by?: number) => { url: string; minutes: number }): void {
     this.termLinker = fn;
   }
 
@@ -1775,13 +1775,13 @@ export class Manager {
   // ---- end dashboard2
 
   /** Writable web-terminal link for the session of this chat (starts the tmux pane if needed). */
-  async termLink(target: Target): Promise<{ url: string; minutes: number }> {
+  async termLink(target: Target, by?: number): Promise<{ url: string; minutes: number }> {
     const rec = this.store.activeFor(keyOf(target));
     if (!rec) throw new UserError(t('core.manager.term.noSession'));
     if (!isTmuxAgent(this.spec(rec))) throw new UserError(t('core.manager.term.headless', { agent: rec.agent }));
     if (!this.termLinker) throw new UserError(t('core.manager.term.noDashboard'));
     await this.ensureRunner(this.liveOf(rec));
-    return this.termLinker(rec.id);
+    return this.termLinker(rec.id, by);
   }
 
   // ================================================================ display (src/display.ts)

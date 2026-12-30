@@ -50,6 +50,11 @@ export interface ConfigField {
   check?: (value: unknown, raw: Record<string, any>) => string | undefined;
   /** Default shown when unset (UI only). */
   placeholder?: string;
+  /**
+   * Decides who has power over the bots or the host. Only the token login may change it: with a
+   * Telegram login the admin of a single bot could make themselves an admin of everything.
+   */
+  owner?: boolean;
 }
 
 export interface PatchOp {
@@ -155,13 +160,13 @@ export function localizedField(def: FieldDef): ConfigField {
 export const BASE_FIELDS: ConfigField[] = (
   [
   // ---- access
-  { path: 'allowedUsers', type: 'ids', group: 'access', apply: 'restart', maxLen: 500 },
-  { path: 'admins', type: 'ids', group: 'access', apply: 'live', maxLen: 100 },
+  { path: 'allowedUsers', owner: true, type: 'ids', group: 'access', apply: 'restart', maxLen: 500 },
+  { path: 'admins', owner: true, type: 'ids', group: 'access', apply: 'live', maxLen: 100 },
   // ---- sessions
   { path: 'defaultAgent', type: 'enum', choices: 'agents', group: 'sessions', apply: 'live' },
   { path: 'defaultCwd', type: 'path', group: 'sessions', apply: 'live', maxLen: 1024 },
-  { path: 'permissionMode', type: 'enum', values: PERMISSION_MODES, group: 'sessions', apply: 'new-sessions' },
-  { path: 'extraArgs', type: 'strings', group: 'sessions', apply: 'new-sessions', maxLen: 50 },
+  { path: 'permissionMode', owner: true, type: 'enum', values: PERMISSION_MODES, group: 'sessions', apply: 'new-sessions' },
+  { path: 'extraArgs', owner: true, type: 'strings', group: 'sessions', apply: 'new-sessions', maxLen: 50 },
   { path: 'idleMinutes', type: 'int', min: 1, max: 7 * 24 * 60, group: 'sessions', apply: 'live' },
   // ---- display
   { path: 'streamMode', type: 'enum', values: ['auto', 'edit', 'draft', 'rich'], optional: true, group: 'messages', placeholder: 'auto', apply: 'live' },
@@ -176,8 +181,8 @@ export const BASE_FIELDS: ConfigField[] = (
   { path: 'groupContext.maxChars', type: 'int', min: 200, max: 100_000, optional: true, group: 'groups', apply: 'live' },
   // ---- schedules / workflows
   { path: 'timezone', type: 'timezone', optional: true, group: 'schedules', apply: 'restart' },
-  { path: 'schedule.permissions.create', type: 'enum', values: ['allowed', 'admins'], optional: true, group: 'schedules', placeholder: 'allowed', apply: 'restart' },
-  { path: 'schedule.permissions.manage', type: 'enum', values: ['allowed', 'creator', 'admins'], optional: true, group: 'schedules', placeholder: 'creator', apply: 'restart' },
+  { path: 'schedule.permissions.create', owner: true, type: 'enum', values: ['allowed', 'admins'], optional: true, group: 'schedules', placeholder: 'allowed', apply: 'restart' },
+  { path: 'schedule.permissions.manage', owner: true, type: 'enum', values: ['allowed', 'creator', 'admins'], optional: true, group: 'schedules', placeholder: 'creator', apply: 'restart' },
   { path: 'workflows.enabled', type: 'bool', optional: true, group: 'schedules', placeholder: 'true', apply: 'restart' },
   { path: 'workflows.maxConcurrent', type: 'int', min: 1, max: 50, optional: true, group: 'schedules', apply: 'restart' },
   // ---- history
@@ -186,11 +191,11 @@ export const BASE_FIELDS: ConfigField[] = (
   // ---- budgets
   { path: 'budgets', type: 'json', optional: true, group: 'budgets', apply: 'live', check: budgetCheck },
   // ---- dashboard
-  { path: 'dashboard.publicUrl', type: 'url', optional: true, group: 'dashboard', apply: 'live' },
-  { path: 'dashboard.termLinkMinutes', type: 'int', min: 1, max: 1440, optional: true, group: 'dashboard', placeholder: '60', apply: 'live' },
-  { path: 'dashboard.miniApp.enabled', type: 'bool', optional: true, group: 'dashboard', placeholder: 'true', apply: 'live' },
-  { path: 'dashboard.miniApp.viewers', type: 'bool', optional: true, group: 'dashboard', placeholder: 'false', apply: 'live' },
-  { path: 'dashboard.miniApp.maxAgeSeconds', type: 'int', min: 60, max: 86400, optional: true, group: 'dashboard', placeholder: '3600', apply: 'live' },
+  { path: 'dashboard.publicUrl', owner: true, type: 'url', optional: true, group: 'dashboard', apply: 'live' },
+  { path: 'dashboard.termLinkMinutes', owner: true, type: 'int', min: 1, max: 1440, optional: true, group: 'dashboard', placeholder: '60', apply: 'live' },
+  { path: 'dashboard.miniApp.enabled', owner: true, type: 'bool', optional: true, group: 'dashboard', placeholder: 'true', apply: 'live' },
+  { path: 'dashboard.miniApp.viewers', owner: true, type: 'bool', optional: true, group: 'dashboard', placeholder: 'false', apply: 'live' },
+  { path: 'dashboard.miniApp.maxAgeSeconds', owner: true, type: 'int', min: 60, max: 86400, optional: true, group: 'dashboard', placeholder: '3600', apply: 'live' },
   // ---- monitoring (src/monitor.ts)
   { path: 'steward.enabled', type: 'bool', optional: true, group: 'features', placeholder: 'false', apply: 'live' },
   { path: 'steward.chatId', type: 'int', optional: true, group: 'features', apply: 'live' },
@@ -207,9 +212,9 @@ export const BASE_FIELDS: ConfigField[] = (
   { path: 'bots.*.defaultCwd', type: 'path', optional: true, group: 'common', apply: 'live', maxLen: 1024 },
   { path: 'bots.*.description', type: 'string', optional: true, group: 'common', apply: 'live', maxLen: 200 },
   { path: 'bots.*.capabilities', type: 'strings', optional: true, group: 'common', apply: 'live', maxLen: 20 },
-  { path: 'bots.*.allowedUsers', type: 'ids', optional: true, group: 'security', apply: 'restart', maxLen: 500 },
-  { path: 'bots.*.admins', type: 'ids', optional: true, group: 'security', apply: 'live', maxLen: 100 },
-  { path: 'bots.*.allowedBots', type: 'ids', optional: true, group: 'security', apply: 'restart', maxLen: 50 },
+  { path: 'bots.*.allowedUsers', owner: true, type: 'ids', optional: true, group: 'security', apply: 'restart', maxLen: 500 },
+  { path: 'bots.*.admins', owner: true, type: 'ids', optional: true, group: 'security', apply: 'live', maxLen: 100 },
+  { path: 'bots.*.allowedBots', owner: true, type: 'ids', optional: true, group: 'security', apply: 'restart', maxLen: 50 },
   { path: 'bots.*.groupCreation.privateReplyMode', type: 'enum', values: ['chat', 'topic', 'group'], optional: true, group: 'sessions', placeholder: 'chat', apply: 'live' },
   { path: 'bots.*.groupCreation.autoStart', type: 'bool', optional: true, group: 'sessions', apply: 'live' },
   { path: 'bots.*.groupCreation.dir', type: 'path', optional: true, group: 'sessions', apply: 'live', maxLen: 1024 },
@@ -548,12 +553,23 @@ export function applyConfigPatch(req: PatchRequest, opts: ApplyPatchOptions = {}
     if (hit.rest === 'allowedUsers') {
       const prev: number[] = (hit.bot ? (before.bots ?? []).find((b: any) => String(b?.name).toLowerCase() === hit.bot)?.allowedUsers : before.allowedUsers) ?? [];
       const next: number[] = (hit.bot ? (raw.bots ?? []).find((b: any) => String(b?.name).toLowerCase() === hit.bot)?.allowedUsers : raw.allowedUsers) ?? [];
-      for (const uid of prev) if (!next.includes(uid)) accessEvents.emit('revoke', uid);
+      // The whole new list, in place: only taking people out could leave it empty, and an empty list means the global one.
+      const live = hit.bot ? (opts.live?.bots as any[] | undefined)?.find((b) => String(b?.name).toLowerCase() === hit.bot)?.allowedUsers : opts.live?.allowedUsers;
+      live?.splice(0, live.length, ...next.map(Number));
+      for (const uid of prev) {
+        if (!next.includes(uid)) accessEvents.emit('revoke', uid);
+      }
     }
     if (hit.rest === 'admins') accessEvents.emit('admins');
   }
   configEvents.emit('change', { paths: changed, bots, by: opts.by } satisfies ConfigChangeEvent);
-  return { rev: configRev(text), changed, live: byMode('live'), newSessions: byMode('new-sessions'), restart: byMode('restart') };
+  // Listeners may have written the file as well (a removed admin loses the host terminal).
+  return { rev: readRawConfig(file).rev, changed, live: byMode('live'), newSessions: byMode('new-sessions'), restart: byMode('restart') };
+}
+
+/** Paths of `ops` that need the token login. */
+export function ownerPaths(ops: unknown): string[] {
+  return (Array.isArray(ops) ? ops : []).map((o) => String(o?.path)).filter((p) => fieldOf(p)?.field.owner);
 }
 
 /** Schema for the UI: fields plus dynamic enum choices. */

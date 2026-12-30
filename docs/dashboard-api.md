@@ -10,13 +10,17 @@ features implement (the UI pages for them already exist).
 | Role | How | Can |
 | --- | --- | --- |
 | `owner` | token link (`tgmux dashboard`) | everything, incl. host terminals and adding bots |
-| `admin` | Telegram Mini App login, user in `admins` (global or the bot's) | all management |
+| `admin` | Telegram Mini App login, user in `admins` (global or the bot's) | management; not what runs commands on the host or hands out access |
 | `viewer` | Mini App login, allowed user, only when `dashboard.miniApp.viewers: true` | read-only pages |
 
-- Owner cookie `v1.<iat>.<hmac>` (30 d). Mini App cookie `v2.<iat>.<role>.<uid>.<bot>.<hmac>` (24 h),
+- Owner cookie `v1.<iat>.<nonce>.<hmac>` (30 d; without the nonce, from older versions, it still logs in but cannot unlock the host terminal). Mini App cookie `v2.<iat>.<role>.<uid>.<bot>.<hmac>` (24 h),
   both HMAC'd with the dashboard token, so `tgmux dashboard rotate` logs everyone out.
 - Mini App users are re-checked against the **live** config on every request: removing someone from
   `admins` demotes them at once, removing them from `allowedUsers` logs them out.
+- An admin of single bots (not in the global `admins`) keeps the role `admin`, but every change must name bots they manage.
+  `src/dashboard/scope.ts` lists the routes; **a write route that is not listed there answers 403 to them**. `GET /api/me` has `bots`, the ones they manage.
+- Owner only, whatever the admin: schedule preconditions, webhooks and tokens (create, rotate, toggle), hooks, plugins, installing and updating skills, `options.env` / `options.workingDir` of a trigger, settings marked `owner`.
+- A terminal link made by or for a Telegram user stops working when that person is off the bot's lists.
 - Telegram Web runs the Mini App in a cross-site iframe where `SameSite=Strict` cookies are not
   sent. There the login response also returns `session`, which the page sends as `X-Tgmux-Session`.
 - Every POST needs same-origin (`Origin`/`Referer`) and the `X-Tgmux-Csrf` header from `GET /api/me`.
@@ -74,7 +78,7 @@ registerRoutes('/api/grants', [
 ### Other extension points
 
 - `registerConfigFields(fields)` (`src/config-writer.ts`): adds fields to the settings form and
-  `POST /api/settings/patch`. `{ path, type, group, label, help?, apply: 'live'|'new-sessions'|'restart', min?, max?, maxLen?, optional?, values?, check? }`.
+  `POST /api/settings/patch`. `{ path, type, group, label, help?, apply: 'live'|'new-sessions'|'restart', min?, max?, maxLen?, optional?, values?, check?, owner? }`.
   `bots.*.x` paths are per-bot. `live` fields are applied to the running config in place and
   `configEvents` emits `change` `{ paths, bots, by }`.
 - `registerChatSetting(provider)` (`src/dashboard/core-api.ts`): a row in 群組 → 設定.
@@ -102,7 +106,7 @@ registerRoutes('/api/grants', [
 | POST | `/api/sessions/:id/term-grant` | admin | `{ scope: 'read'|'write' }` | `{ path, exp, scope }` |
 | GET | `/api/sessions/:id/messages` | admin | `?limit` | `{ messages[] }` |
 | GET | `/api/settings` | admin | | `{ rev, fields[], values: { global, bots }, agents[] }` |
-| POST | `/api/settings/patch` | admin | `{ ops: [{ path, value } \| { path, unset: true }], rev? }` | `{ rev, changed, live, newSessions, restart }` |
+| POST | `/api/settings/patch` | admin | `{ ops: [{ path, value } \| { path, unset: true }], rev? }` | `{ rev, changed, live, newSessions, restart }`; fields marked `owner` in the schema: 403 without the token login |
 | GET | `/api/bots` | viewer | | `{ bots[{ name, username?, online, primary, ... }], canAdd }` |
 | POST | `/api/bots` | owner | `{ name, token, agent? }` | `{ name, ..., restartRequired: true }` (token goes to the secrets store) |
 | GET/POST | `/api/bots/:name/profile` | admin | `{ name?, description?, shortDescription? }` | `{ name, description, shortDescription }` / `{ updated[] }` |
@@ -130,8 +134,11 @@ registerRoutes('/api/grants', [
 | POST | `/api/dispatch/recommend` | admin | `{ text }` | `{ ranked: [{ bot, score, matched[], busy }] }` |
 | POST | `/api/dispatch` | admin | `{ bot, chatId, threadId?, text }` | `{ sessionId }`; into the open session, else a new one |
 | POST | `/api/grants/requests/:tok` | admin | `{ approve }` | `{ message }`; pending ones are in `GET /api/grants` → `requests[]`. `chatId: "global"` in `/api/grants` = every chat of the bot |
-| GET/POST | `/api/host-terminals` | owner | | `{ terminals[] }` / new shell `{ name, path }` |
-| POST | `/api/host-terminals/:name/kill` | owner | | `{ ok }` |
+| GET | `/api/host-terminals` | owner | | `{ state: off \| locked \| pending \| open, code?, left?, last?, terminals[] }`; `left` in ms, shells only when open |
+| POST | `/api/host-terminals/unlock` | owner | | same; sends the confirmation card (429 after 6 in 10 minutes, 502 when no card could be sent) |
+| POST | `/api/host-terminals/lock` | owner | | `{ locked }`; this browser session |
+| POST | `/api/host-terminals` | owner | `{ cols? }` | new shell `{ name, path }`; 423 while locked |
+| POST | `/api/host-terminals/:name/kill` | owner | | `{ ok }`; 423 while locked |
 
 Config writes are atomic (temp file + fsync + rename, mode 0600), validated per field and as a whole
 (default agent exists, bot names valid and unique, at least one admin when there is an allow-list,
@@ -164,6 +171,8 @@ POST bodies are JSON. Errors: `ApiError` with a zh-TW message.
 - `GET ?since=7d` (admin) → `{ coverage: { turns, rated, up, down }, recent: [{ at, bot, chatId, sessionId, rating: 'up'|'down', comment?, by? }], failures: [{ at, sessionId, error }] }`
 
 ### Hooks `/api/hooks`
+
+Adding and changing hooks needs the `owner` role: a hook runs a command on the host.
 
 - `GET ''` → `{ hooks: [{ id, event, kind: 'command'|'http', target, enabled, lastRun?: { at, ok, ms, error? } }], events: string[] }`
 - `POST ''` `{ event, kind, target, enabled }` → hook
@@ -209,7 +218,7 @@ prompts, outputs, results, parameters, inputs and errors read `（僅管理者�
 
 ### Plugins (插件) `/api/plugins`
 
-Registered by `src/plugins/wiring.ts`. Admin; install and remove need owner.
+Registered by `src/plugins/wiring.ts`. Admin; every change needs owner.
 
 - `GET ''` → `{ plugins: [{ id, packageName, version, source, linked?, installedAt, enabled, bots[], displayName?, description?, broken, capabilities[], skills[{ name, description? }], mcp?: { transport }, commands[{ name, description }], dependencies[], service?: { state, pid?, restarts, lastExit?, mode, port? } }], bots[] }`
 - `POST /install` `{ source, link? }` → plugin
