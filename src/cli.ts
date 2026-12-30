@@ -129,6 +129,7 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
   tgmux dashboard local|public [port]   listen on this machine only (bring your own tunnel) / on all interfaces
   tgmux dashboard url [<domain|ip:port>|off]   custom address for web links
   tgmux dashboard shell [on <telegram id>|lock|off]   who confirms the dashboard's host terminal
+  tgmux dashboard otp [setup|add [name]|status|devices|remove <id>|off]   log in to the dashboard with a one-time code and a device key
   tgmux agy-hook install|uninstall|status   forward Antigravity ask_question to Telegram
                              (adds/removes a "tgmux" entry in ~/.gemini/config/hooks.json)
   tgmux group login|logout|status   opt-in real groups for /g: log in your own Telegram account (MTProto)

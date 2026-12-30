@@ -86,7 +86,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     for (const bot of [primary, ...[...apis.keys()].filter((n) => n !== primary)]) {
       const api = apis.get(bot);
       if (!api || !allowedFor(d.cfg, bot).includes(uid)) continue;
-      const m = await api.sendMessage(uid, ...draw(bot)).catch((e: any) => warn(`host terminal message ${bot}/${uid}`, e?.message));
+      const m = await api.sendMessage(uid, ...draw(bot)).catch((e: any) => warn(`admin message ${bot}/${uid}`, e?.message));
       if (m) return { api, bot, uid, id: m.message_id as number };
     }
     return undefined;
@@ -327,6 +327,9 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     },
     hostTerminals,
     shellGate,
+    notifyAdmins: async (text) => {
+      for (const uid of d.cfg.admins.map(Number)) await reach(uid, (bot) => [text(localeForTarget({ chatId: uid, bot })), { parse_mode: 'HTML' }]);
+    },
     insights,
     monitorHistory: trend,
   };

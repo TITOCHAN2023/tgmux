@@ -130,6 +130,7 @@ Run `tgmux` with no arguments for the full list. Most subcommands have `--help`.
 | `tgmux list`, `tgmux attach <id-prefix>` | List sessions; enter a tmux session (Ctrl-b d to leave) |
 | `tgmux dashboard [current\|rotate]` | Dashboard login link / rotate its token |
 | `tgmux dashboard shell [on <Telegram id>\|lock\|off]` | Who can confirm the [host terminal](dashboard.md#host-terminal); `on` only from a terminal of the host |
+| `tgmux dashboard otp [setup\|add [name]\|status\|devices\|remove <id>\|off]` | [Log in to the dashboard with code and device key](dashboard.md#log-in-with-code-and-device-key); `setup` and `add` only from a terminal of the host |
 | `tgmux dashboard local\|public [port]`, `tgmux dashboard url …` | Same as `/dash local`, `/dash public`, `/dash url` |
 | `tgmux send`, `history`, `skill`, `bots`, `handoff`, `peers`, `ask`, `assign`, `schedule`, `workflow`, `decide`, `project`, `dispatch`, `report`, `whiteboard` | Used by the agent inside a session; see [Reply modes](reply-modes.md) and the topic pages |
 | `tgmux usage` | Token usage from the ledger |

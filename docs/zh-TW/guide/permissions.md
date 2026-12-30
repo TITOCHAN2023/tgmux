@@ -54,18 +54,18 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 
 | 角色 | 登入方式 | 可以做 |
 |---|---|---|
-| owner | token 連結 | 全部 |
+| owner | token 連結，或[驗證碼和裝置金鑰](dashboard.md#用驗證碼和裝置金鑰登入) | 全部 |
 | admin | 從 Telegram 開啟，全域管理員 | 管理功能，不含下面列出的項目 |
 | 單一 bot 的 admin | 從 Telegram 開啟，只在 `bots[].admins` 裡 | 只看得到、改得了那些 bot；排程只能送到該 bot 看過的聊天 |
 | viewer | 從 Telegram 開啟的使用者，且 `miniApp.viewers: true` | 唯讀頁面，只含自己能用的 bot |
 
-**只能用 token 登入做的事：** 使用者與管理員名單、`permissionMode`、`extraArgs`、`schedule.permissions`、管理後台的網址與登入方式、開放私聊、預設 on-call、助理模式、決策看板（`steward`）、排程的前置條件、建立或更換 API token 與 webhook、hook、插件、安裝或更新 skill、新增 bot、編輯 agent、`allowedBots`、`restrictGrantCommands`、`canTalkDaemonCommands`、`customPassthroughCommands`、`assistantTemplateDir`。
+**只能用 owner 登入做的事：** 使用者與管理員名單、`permissionMode`、`extraArgs`、`schedule.permissions`、管理後台的網址與登入方式、開放私聊、預設 on-call、助理模式、決策看板（`steward`）、排程的前置條件、建立或更換 API token 與 webhook、hook、插件、安裝或更新 skill、新增 bot、編輯 agent、`allowedBots`、`restrictGrantCommands`、`canTalkDaemonCommands`、`customPassthroughCommands`、`assistantTemplateDir`。
 
 單一 bot 的 admin 看不到整台主機的頁面（設定檔、日誌、hook、連接器、skill、插件、自訂內容、模型代理、hub、系統）。Workflow 在管理後台只能看，私聊的白板不會列出。群組的上下文共享會影響群裡所有 bot，只有全域管理員能改。
 
 管理不只一個 bot 的人，請從主要 bot 開啟管理後台；從其他 bot 開啟時，登入資料必須有 Telegram 的簽章。
 
-**主機終端：** 要用 token 登入，要有一位在主機上登記過的全域管理員，而且每次使用都要在 Telegram 確認（[說明](dashboard.md#主機終端)）。
+**主機終端：** 要用 owner 登入，要有一位在主機上登記過的全域管理員，而且每次使用都要在 Telegram 確認（[說明](dashboard.md#主機終端)）。
 
 ## 主機上的指令
 
@@ -88,7 +88,7 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 - `update`、`restart`、`stop`、`start` 刻意保留，讓你可以請 agent 更新 tgmux。
 - `status`、`list`、`logs`、`doctor`、`usage` 只會讀取，可以使用。
 - daemon 啟動的程式都算在會話裡，包括你自己的 hook、插件服務和排程前置條件。這些程式沒有會話憑證時，`schedule`、`workflow`、`whiteboard` 也會被拒絕。
-- `tgmux dashboard shell on` 還必須由人在互動式終端機執行。
+- `tgmux dashboard shell on` 和 `tgmux dashboard otp setup`、`otp add` 還必須由人在互動式終端機執行。
 
 `send`、`history`、`schedule`、`handoff`、`peers`、`ask`、`assign`、`whiteboard`、`workflow` 在會話裡執行，使用那個會話的憑證，作用範圍是它自己的聊天（[說明](security.md#每回合-ipc-憑證)）。其中 `peers`、`ask`、`assign` 可以接觸發問者的其他會話。會話關閉後，它的憑證就失效，連讀取也不行。
 

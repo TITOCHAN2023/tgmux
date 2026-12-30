@@ -32,9 +32,34 @@
     <section id="login" hidden>
       <h1 data-i18n="login.title"></h1>
       <p id="login-msg" class="error"></p>
+      <form id="device-login" class="form device" hidden novalidate>
+        <h2 data-i18n="login.device.title"></h2>
+        <div id="device-login-fields">
+          <label><span data-i18n="login.device.code"></span><input id="device-code" class="mono" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></label>
+          <button type="submit" class="primary" data-i18n="login.device.button"></button>
+        </div>
+        <p id="device-login-error" class="error" role="alert"></p>
+      </form>
       <p data-i18n-html="login.token"></p>
       <p data-i18n-html="login.miniApp"></p>
       <p class="muted" data-i18n-html="login.rotate"></p>
+    </section>
+
+    <section id="enroll" hidden>
+      <h1 data-i18n="enroll.title"></h1>
+      <form id="enroll-form" class="form device" novalidate>
+        <p data-i18n="enroll.intro"></p>
+        <div id="enroll-fields">
+          <label><span data-i18n="enroll.code"></span><input id="enroll-code" class="mono" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20"></label>
+          <button type="submit" class="primary" data-i18n="enroll.button"></button>
+        </div>
+        <p id="enroll-error" class="error" role="alert"></p>
+      </form>
+      <div id="enroll-done" class="form device" hidden>
+        <p data-i18n="enroll.done"></p>
+        <p id="enroll-check" class="check-number"></p>
+        <button id="enroll-login" type="button" data-i18n="enroll.login"></button>
+      </div>
     </section>
 
     <section id="tab-schedules" class="tab" hidden>

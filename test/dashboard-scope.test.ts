@@ -339,7 +339,7 @@ describe('lists and logins', () => {
   // ---- logins
   const initData = (bot: string, uid: number, sign?: crypto.KeyObject) => {
     const token = tokens.find((x: any) => x.name === bot).token;
-    const f: Record<string, string> = { auth_date: String(Math.floor(Date.now() / 1000)), query_id: 'q', user: JSON.stringify({ id: uid }) };
+    const f: Record<string, string> = { auth_date: String(Math.floor(Date.now() / 1000)), query_id: crypto.randomUUID(), user: JSON.stringify({ id: uid }) };
     const lines = () => Object.keys(f).sort().map((k) => `${k}=${f[k]}`).join('\n');
     if (sign) f.signature = crypto.sign(null, Buffer.from(`${token.split(':')[0]}:WebAppData\n${lines()}`), sign).toString('base64url');
     f.hash = crypto.createHmac('sha256', crypto.createHmac('sha256', 'WebAppData').update(token).digest()).update(lines()).digest('hex');

@@ -130,6 +130,7 @@ Telegram 指令不能含 `-`，所以選單顯示 `/reply_mode`、`/context_shar
 | `tgmux list`、`tgmux attach <id-prefix>` | 列出會話；進入 tmux 會話（Ctrl-b d 離開） |
 | `tgmux dashboard [current\|rotate]` | 管理後台登入連結／輪換其 token |
 | `tgmux dashboard shell [on <Telegram ID>\|lock\|off]` | 誰可以確認[主機終端](dashboard.md#主機終端)；`on` 只能在主機的終端機執行 |
+| `tgmux dashboard otp [setup\|add [名稱]\|status\|devices\|remove <ID>\|off]` | [用驗證碼和裝置金鑰登入管理後台](dashboard.md#用驗證碼和裝置金鑰登入)；`setup` 和 `add` 只能在主機的終端機執行 |
 | `tgmux dashboard local\|public [port]`, `tgmux dashboard url …` | 同 `/dash local`、`/dash public`、`/dash url` |
 | `tgmux send`、`history`、`skill`、`bots`、`handoff`、`peers`、`ask`、`assign`、`schedule`、`workflow`、`decide`、`project`、`dispatch`、`report`、`whiteboard` | 由會話裡的 agent 使用；見[回覆方式](reply-modes.md)和各主題頁面 |
 | `tgmux usage` | 從帳本查 token 用量 |

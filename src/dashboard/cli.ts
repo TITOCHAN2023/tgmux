@@ -5,18 +5,20 @@ import { daemonPid } from '../service.js';
 import { refuseBot } from '../host-only.js';
 import { HostTerminals } from './host-terminal.js';
 import { webCommand } from './public-url.js';
+import { needsTerminal, otpCommand } from './device-cli.js';
 import { shellCommand } from './shell-command.js';
 import { loadOrCreateToken, rotateToken, UnsafeTokenFileError } from './auth.js';
 import { baseUrl, dashboardSettings, isLoopbackHost } from './settings.js';
 import { t } from '../i18n/index.js';
 
-const USAGE = 'usage: tgmux dashboard [current|rotate|local [port]|public [port]|url [<domain|ip:port>|off]|shell [on <telegram id>|lock|off]]';
+const USAGE = 'usage: tgmux dashboard [current|rotate|local [port]|public [port]|url [<domain|ip:port>|off]|shell [on <telegram id>|lock|off]|otp [setup|add [name]|status|devices|remove <id>|off]]';
 
-/** `tgmux dashboard [current|rotate|local|public|url|shell]`. The first output line of current / rotate is always just the URL. */
+/** `tgmux dashboard [current|rotate|local|public|url|shell|otp]`. The first output line of current / rotate is always just the URL. */
 export async function dashboardCommand(args: string[]): Promise<number> {
   const sub = args[0] ?? 'current';
   // The login link and who may open a shell give power over the host.
-  if (refuseBot(`tgmux dashboard ${sub}`, { tty: sub === 'shell' && args[1] === 'on' })) return 1;
+  if (refuseBot(`tgmux dashboard ${sub}`, { tty: (sub === 'shell' && args[1] === 'on') || (sub === 'otp' && needsTerminal(args[1])) })) return 1;
+  if (sub === 'otp') return otpCommand(args.slice(1));
   if (sub === 'shell') return shellCmd(args.slice(1));
   if (sub === 'local' || sub === 'public' || sub === 'url') return webCmd(args);
   if (sub !== 'current' && sub !== 'rotate') {

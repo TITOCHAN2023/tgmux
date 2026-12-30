@@ -12,10 +12,10 @@ import { audit } from '../audit.js';
 import type { Config } from '../config.js';
 import { applyConfigPatch, configSchema, configValues, ConfigValidationError, ownerPaths, readRawConfig } from '../config-writer.js';
 import { log } from '../log.js';
-import { t, tDyn } from '../i18n/index.js';
+import { t, tDyn, type Locale } from '../i18n/index.js';
 import type { SessionView } from '../manager.js';
 import { snapshot, type MonitorConfig, type MonitorHistory, type SessionCounts } from '../monitor.js';
-import type { TermScope } from './auth.js';
+import type { GrantLogin, TermScope } from './auth.js';
 import type { HostTerminals } from './host-terminal.js';
 import { ShellLockedError, type ShellGate } from './shell-gate.js';
 import { summarizeInsights, type InsightsLedger } from './insights.js';
@@ -108,6 +108,8 @@ export interface CoreBackend {
   hostTerminals?: HostTerminals;
   /** Lock in front of the host terminals; without it they are unavailable. */
   shellGate?: ShellGate;
+  /** Private message to every global admin (HTML), each in their language. */
+  notifyAdmins?(text: (loc: Locale) => string): Promise<void>;
   insights?: InsightsLedger;
   /** Minute samples of the last day (監控 charts). */
   monitorHistory?: MonitorHistory;
@@ -117,7 +119,7 @@ export interface CoreDeps {
   cfg: Config;
   backend: DashboardBackend & CoreBackend;
   settings: DashboardSettings;
-  termLink(id: string, scope: TermScope, by?: number): { url: string; exp: number };
+  termLink(id: string, scope: TermScope, by?: number, login?: GrantLogin): { url: string; exp: number };
   hostLink(name: string): string;
   extRoutes(): string[];
   io: TerminalIo;
@@ -351,7 +353,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         active(c.params.id);
         if (!b.terminalOf(c.params.id)) throw new ApiError(409, t('dashboard.api.noTerminal'));
         const scope: TermScope = c.body.scope === 'write' ? 'write' : 'read';
-        const link = d.termLink(c.params.id, scope, c.who.userId);
+        const link = d.termLink(c.params.id, scope, c.who.userId, c.login);
         if (scope === 'write') audit('dashboard.term_link', { session: c.params.id, remote: c.remote, by: by(c) });
         const u = new URL(link.url);
         return { path: u.pathname + u.hash, exp: link.exp, scope };
