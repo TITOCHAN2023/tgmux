@@ -1,0 +1,84 @@
+# 權限
+
+[← README](../../../README.zh-TW.md)
+
+這一頁說明 tgmux 裡誰可以做什麼，以及在哪裡設定。機密怎麼保存、威脅模型是什麼，請看[安全](security.md)。
+
+## 三個原則
+
+1. **能和 agent 說話，就幾乎等於有一個 shell。** 沒開沙箱的 agent 能做 daemon 系統帳號能做的所有事。只把權限給你願意讓他使用這個帳號的人。
+2. **會產生權限的事，由主機決定。** bot 和 Telegram 登入可以使用或收回現有的權限；會給出新權限的設定，要在主機的終端機操作，或用 token 登入。
+3. **每個 bot 各管各的。** 某個 bot 的管理員，不是其他 bot 的管理員，也不是主機的管理員。
+
+## 身分
+
+| 身分 | 設定位置 | 可以做 |
+|---|---|---|
+| 主機 | 主機的終端機，或 `tgmux dashboard` 的 token 連結 | 全部 |
+| 全域管理員 | `admins` | 管理所有 bot、`/admin pair`、增減所有名單上的人 |
+| 單一 bot 的管理員 | `bots[].admins` | 同類的管理功能，但只限那個 bot |
+| 使用者 | `allowedUsers` 或 `bots[].allowedUsers` | 該 bot 的所有聊天指令和按鈕 |
+| 訪客 | 授權、on-call 群組、開放私聊 | 和 agent 說話，加上少數無害的指令 |
+| 其他人 | | 什麼都不能做；在群組裡可以申請 |
+
+bot 有自己的名單（不是空的）時，**只**看那份名單；名單是空的或沒設，就用全域名單。所以清空某個 bot 的名單，是把它開放給全域使用者，不是關起來。反過來，名單填進第一個 ID 後，不在名單上的人都會被擋在外面，包括你自己，所以要把自己也加進去。`bots[].admins` 也一樣：在那個 bot 的聊天裡，只認它自己名單上的管理員（管理後台仍接受全域管理員）。
+
+## 訪客
+
+訪客的來源有：`/grant`（給一個人，有期限和則數；或給整個群組）、核准申請卡、`/oncall`、`p2pOpen`。他們和所在的聊天共用同一個會話和 agent。
+
+- 可以：說話、傳檔案、回答 agent 的問題，使用 `/help`、`/start`，查看 `/role`、`/mention_mode`、`/assistant`，以及 `/close` 自己開的話題。
+- 不行：其他指令、權限確認、停止和終端按鈕。
+- `restrictGrantCommands` 會禁止個人授權的人用任何指令；`canTalkDaemonCommands` 可以多放行一些。`blockedUsers` 用來擋人，但擋不了該 bot 的使用者和管理員。
+
+訪客還是可以叫 agent 做事，所以要給訪客用的 bot，請用開沙箱的 agent，或用獨立的系統帳號執行。
+
+## 聊天指令
+
+| 指令 | 誰可以用 |
+|---|---|
+| 會話、agent、資料夾、`/term`、`/schedule`、`/workflow`、`/g`、`/grant`、`/oncall` | 該 bot 的使用者 |
+| `/admin`、`/cot`、`/models <值>`、`/budget override`、儲存 workflow 定義 | 該 bot 的管理員 |
+| `/admin pair`、`/dash local\|public\|url`、`/dash shell lock\|off`、`/workspace` | 全域管理員 |
+
+- 只管單一 bot 的管理員使用 `/admin revoke`，只會改到那個 bot 的名單。
+- 要改別人的定時任務，必須是建立者或管理員（[`schedule.permissions`](schedules.md)）。
+- workflow 的關卡設了 `approvers` 時，會等名單上的人核准。
+- `/term` 連結就是憑證。超過 `dashboard.termLinkMinutes`，或名單上的那位使用者失去權限後，連結就失效。
+
+## 管理後台
+
+| 角色 | 登入方式 | 可以做 |
+|---|---|---|
+| owner | token 連結 | 全部 |
+| admin | 從 Telegram 開啟，全域管理員 | 管理功能，不含下面列出的項目 |
+| 單一 bot 的 admin | 從 Telegram 開啟，只在 `bots[].admins` 裡 | 只能改那些 bot；總覽類的清單仍會列出其他 bot 的項目 |
+| viewer | 從 Telegram 開啟的使用者，且 `miniApp.viewers: true` | 唯讀頁面 |
+
+**只能用 token 登入做的事：** 使用者與管理員名單、`permissionMode`、`extraArgs`、`schedule.permissions`、管理後台的網址與登入方式、開放私聊、預設 on-call、助理模式、排程的前置條件、建立或更換 API token 與 webhook、hook、插件、安裝或更新 skill、新增 bot、編輯 agent。
+
+**主機終端：** 要用 token 登入，要有一位在主機上登記過的全域管理員，而且每次使用都要在 Telegram 確認（[說明](dashboard.md#主機終端)）。
+
+## 主機上的指令
+
+這些指令在 bot 的會話裡會被拒絕，所以不能叫 agent 代為執行：`tgmux dashboard …`、`tgmux pair`、`tgmux api token add`、`tgmux webhook add|rotate`。`tgmux dashboard shell on` 還必須由人在互動式終端機執行。
+
+`send`、`history`、`schedule`、`handoff`、`peers`、`ask`、`assign`、`workflow` 在會話裡執行，使用那個會話的憑證，作用範圍是它自己的聊天（[說明](security.md#每回合-ipc-憑證)）。其中 `peers`、`ask`、`assign` 可以接觸發問者的其他會話。
+
+## 擋不住的情況
+
+- **沒開沙箱的 agent。** 它用的是同一個系統帳號，讀得到設定檔和 token。上面的拒絕擋的是「請它幫忙做」，擋不了惡意程式。
+- **檔案沙箱不是一道牆。** 它限制 agent 能讀寫的檔案，但和主機共用 `/tmp` 與 CLI 的狀態資料夾。對不信任的人，請用獨立的系統帳號或另一台機器。
+- **token 連結外洩。** 它等於主機的鑰匙，請用 `tgmux dashboard rotate` 更換。
+- **bot token 外洩。** 拿到的人就能控制那個 bot，請到 @BotFather 更換。你要加入的 bot，不要讓別人代為建立。
+
+## 常見做法
+
+| 你想要 | 怎麼做 |
+|---|---|
+| 只有自己用 | 不用設定：`allowedUsers` 和 `admins` 各一個 ID |
+| 讓同事使用所有 bot | `/admin pair` |
+| 讓同事只用某個 bot | 用 token 登入，把他和你自己的 ID 加進那個 bot 的 `allowedUsers` |
+| 讓某人替團隊管一個 bot | 把他和你自己的 ID 加進 `bots[].admins` 和 `bots[].allowedUsers`，並用獨立的系統帳號執行 |
+| 讓外人問個問題 | `/grant`，期限短、則數少 |
+| 讓某人離開 | `/admin revoke`；如果他還有授權，再加 `/revoke` |

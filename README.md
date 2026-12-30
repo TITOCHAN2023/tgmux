@@ -89,6 +89,7 @@ Other messages, images and files go to the CLI. Unknown `/commands` are passed t
 | Hooks, trigger API, webhooks, voice | [Integrations](docs/guide/integrations.md) |
 | Plugins, model proxy, decision board | [Plugins, proxy, decisions](docs/guide/plugins-proxy-decisions.md) |
 | Message history, search, central hub | [History and hub](docs/guide/history-and-hub.md) |
+| Who may do what: admins, users, guests, dashboard roles | [Permissions](docs/guide/permissions.md) |
 | Threat model, secrets, credentials | [Security](docs/guide/security.md) |
 | Service, logs, doctor, update, uninstall | [Operations](docs/guide/operations.md) |
 | Building, tests, architecture | [Development](docs/guide/development.md) |

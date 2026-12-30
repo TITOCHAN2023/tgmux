@@ -1,0 +1,84 @@
+# Permissions
+
+[← README](../../README.md)
+
+Who may do what in tgmux, and where it is set. Storage of secrets and the threat model: [Security](security.md).
+
+## The idea
+
+1. **Talking to an agent is close to having a shell.** An agent without a sandbox can do whatever the system account of the daemon can do. Give access only to people you would let use that account.
+2. **What hands out power is decided on the host.** A bot or a Telegram login may take rights away or use the ones it has; the settings that create new power need a terminal on the host or the token login.
+3. **Each bot has its own circle.** The admin of one bot is not an admin of the others, and not of the host.
+
+## People
+
+| Who | Set in | Can |
+|---|---|---|
+| Host | a terminal of the host, or the token link from `tgmux dashboard` | everything |
+| Global admin | `admins` | manage all bots, `/admin pair`, manage people on every list |
+| Admin of a bot | `bots[].admins` | the same kind of management, for that bot only |
+| User | `allowedUsers`, or `bots[].allowedUsers` | all chat commands and buttons of the bot |
+| Guest | a grant, an on-call group, an open private chat | talk to the agent, a few harmless commands |
+| Anybody else | | nothing; in a group they can ask for access |
+
+A bot with its own non-empty list uses **only** that list; with an empty or missing one it uses the global list. So emptying a bot's list opens the bot to the global users, it does not close it. And the first id you put on it shuts out everybody who is not on it, you included: add yourself too. The same goes for `bots[].admins`: in the chats of that bot only the admins on its own list count (the dashboard still accepts global admins).
+
+## Guests
+
+Guests get in through `/grant` (one person with a time and message limit, or the whole group), an approved request card, `/oncall`, or `p2pOpen`. They share the session and the agent of the chat they are in.
+
+- They can talk, send files, answer the agent's questions, and use `/help`, `/start`, the read-only forms of `/role`, `/mention_mode` and `/assistant`, and `/close` for a topic they started.
+- They cannot use other commands, permission prompts, stop or terminal buttons.
+- `restrictGrantCommands` takes all commands away from people with a personal grant; `canTalkDaemonCommands` allows more. `blockedUsers` keeps somebody out, except users and admins of the bot.
+
+A guest can still ask the agent to do something, so for guests use a sandboxed agent or a separate system account.
+
+## Chat commands
+
+| Commands | Who |
+|---|---|
+| Sessions, agents, folders, `/term`, `/schedule`, `/workflow`, `/g`, `/grant`, `/oncall` | users of the bot |
+| `/admin`, `/cot`, `/models <value>`, `/budget override`, saving workflow definitions | admins of the bot |
+| `/admin pair`, `/dash local\|public\|url`, `/dash shell lock\|off`, `/workspace` | global admins |
+
+- `/admin revoke` by the admin of one bot only changes that bot's lists.
+- Changing somebody else's scheduled task needs its creator or an admin ([`schedule.permissions`](schedules.md)).
+- A workflow gate with `approvers` waits for one of them.
+- `/term` links are credentials. They stop working after `dashboard.termLinkMinutes`, or when the listed user they were made for loses access.
+
+## Dashboard
+
+| Role | How | Can |
+|---|---|---|
+| owner | token link | everything |
+| admin | opened from Telegram, global admin | management, not the list below |
+| admin of single bots | opened from Telegram, only in `bots[].admins` | changes for those bots only; overview lists also show entries of other bots |
+| viewer | opened from Telegram, a user, `miniApp.viewers: true` | read-only pages |
+
+**Token login only:** user and admin lists, `permissionMode`, `extraArgs`, `schedule.permissions`, address and login of the dashboard, open private chats, default on-call, assistant mode, schedule preconditions, creating or rotating API tokens and webhooks, hooks, plugins, installing or updating skills, adding bots, editing agents.
+
+**Host terminal:** token login, plus a global admin registered on the host, plus a confirmation in Telegram for every use ([details](dashboard.md#host-terminal)).
+
+## Commands on the host
+
+Refused inside a bot session, so an agent cannot be asked to run them: `tgmux dashboard …`, `tgmux pair`, `tgmux api token add`, `tgmux webhook add|rotate`. `tgmux dashboard shell on` also needs a person at an interactive terminal.
+
+`send`, `history`, `schedule`, `handoff`, `peers`, `ask`, `assign` and `workflow` run inside a session with a credential of that session, and act on its own chat ([details](security.md#per-turn-ipc-credentials)). `peers`, `ask` and `assign` can reach other sessions of the person who asked.
+
+## What this does not protect against
+
+- **An agent without a sandbox.** It runs as the same system account and can read the config and the tokens. The refusals above stop requests, not a hostile program.
+- **The file sandbox is not a wall.** It limits what an agent reads and writes, but it shares `/tmp` and the state folder of its CLI with the host. For people you do not trust, use a separate system account or machine.
+- **A leaked token link.** It is the host's key: rotate it with `tgmux dashboard rotate`.
+- **A leaked bot token.** Whoever has it controls the bot; replace it with @BotFather. Let nobody else create the bots you add.
+
+## Recipes
+
+| You want | Do |
+|---|---|
+| Only yourself | nothing: one id in `allowedUsers` and `admins` |
+| A colleague with full use of all bots | `/admin pair` |
+| A colleague for one bot | their id and yours in that bot's `allowedUsers`, set with the token login |
+| Somebody who runs one bot for a team | their id and yours in `bots[].admins` and `bots[].allowedUsers`, and a separate system account |
+| A question from outside | `/grant` with a short time and few messages |
+| Somebody out | `/admin revoke`, and `/revoke` if they also had a grant |

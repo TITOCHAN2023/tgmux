@@ -89,6 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/TITOCHAN2023/tgmux/main/install.sh 
 | Hook、Trigger API、webhook、語音 | [整合](docs/zh-TW/guide/integrations.md) |
 | 插件、模型代理、決策看板 | [插件、代理、決策](docs/zh-TW/guide/plugins-proxy-decisions.md) |
 | 訊息紀錄、搜尋、中心化 hub | [紀錄與 hub](docs/zh-TW/guide/history-and-hub.md) |
+| 誰可以做什麼：管理員、使用者、訪客、後台角色 | [權限](docs/zh-TW/guide/permissions.md) |
 | 威脅模型、機敏資料、憑證 | [安全](docs/zh-TW/guide/security.md) |
 | 服務、日誌、doctor、更新、解除安裝 | [維運](docs/zh-TW/guide/operations.md) |
 | 建置、測試、架構 | [開發](docs/zh-TW/guide/development.md) |
