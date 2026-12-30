@@ -111,7 +111,7 @@ Request (botmux shape):
   Answering only `TGMUX_NOTHING_TO_SEND` gives an empty result.
 - Idempotency: `idempotencyKey` (same body → same trigger, different body → 409), kept on disk.
 - `options.agent`: a non-admin token cannot name an agent without a sandbox where the bot's default agent (or the
-  session's) has one → 403 `agent_not_allowed`.
+  session's) has one → 403 `agent_not_allowed`. Naming the agent the session already uses is fine.
 - `options.env`: `[A-Z_][A-Z0-9_]*`, not `TGMUX_*`, `BOTMUX_*`, `LD_*`, `DYLD_*`, `PATH`, `HOME`, `NODE_OPTIONS`.
 - Turns into one session run one after another. Results survive restarts; runs that were in flight
   when the daemon stopped come back as `failed` / `no_output`.

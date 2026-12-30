@@ -42,6 +42,9 @@ describe('scope table', () => {
     for (const [ok, no] of cases) assert.deepEqual([may(2, ok), may(2, no), may(1, no)], [true, false, true], ok);
     for (const p of ['/api/sessions/start', '/api/dispatch', '/api/grants', '/api/schedules', '/api/group-create']) assert.deepEqual([may(2, p, { bot: 'side' }), may(2, p, { bot: 'main' }), may(2, p, {})], [true, false, false], p);
     assert.deepEqual([may(2, '/api/group-create', { bot: 'side', agents: ['side'] }), may(2, '/api/group-create', { bot: 'side', agents: ['main'] })], [true, false]);
+    // An empty list means the defaults of the bot.
+    const defaults = { ...look, groupAgents: () => ['main'] };
+    assert.equal(inScope(cfg, 2, botsOf('POST', '/api/group-create', new URLSearchParams(), { bot: 'side', agents: [] }, defaults)), false);
     for (const p of [`/api/turns/session/${MAIN}`, '/api/turns/abc', '/api/trigger/abc', '/api/logs']) assert.equal(may(2, p, undefined, 'GET'), false, p);
     assert.equal(may(2, `/api/turns/session/${SIDE}`, undefined, 'GET'), true);
     assert.equal(may(2, '/api/sessions/batch-close', { ids: [SIDE] }), true);
@@ -185,7 +188,7 @@ describe('lists and logins', () => {
     closeById: async () => true, interruptById: async () => true, terminalOf: () => 'x', isActiveSession: () => true,
     botTokens: () => tokens,
     bots: () => c.bots.map((b: any) => ({ name: b.name, primary: b.name === 'main', online: true, description: `desc-${b.name}` })),
-    chats: () => [{ bot: 'main', chatId: 6 }, { bot: 'side', chatId: 5 }, { bot: 'side', chatId: 9, scheduleOnly: true }],
+    chats: () => [{ bot: 'main', chatId: 6 }, { bot: 'side', chatId: 5 }, { bot: 'side', chatId: -5 }, { bot: 'side', chatId: 9, scheduleOnly: true }],
     usageBot: (n: string) => tokens.find((x: any) => x.name === n).token.split(':')[0],
     usageSummary: (q: any) => {
       const n = q.bot ? used[q.bot] : 9;
@@ -229,10 +232,10 @@ describe('lists and logins', () => {
     // Packages that know nothing of bots: stand-ins with the shapes of src/api, src/whiteboard and src/chatcmd.
     registerRoutes('/api/headless', [{ method: 'GET', path: '/sessions', handler: () => ({ ok: true, sessions: [{ bot: 'main' }, { bot: 'side' }] }) }]);
     registerRoutes('/api/whiteboards', [
-      { method: 'GET', path: '', handler: () => ({ enabled: true, boards: [5, 6, 9].map((chatId) => ({ id: `w${chatId}`, chatId })) }) },
+      { method: 'GET', path: '', handler: () => ({ enabled: true, boards: [-5, 5, 6, 9].map((chatId) => ({ id: `w${chatId}`, chatId })) }) },
       { method: 'GET', path: '/:id', handler: (x: any) => ({ id: x.params.id, chatId: Number(x.params.id.slice(1)), content: 'text' }) },
     ]);
-    registerRoutes('/api/projects', [{ method: 'GET', path: '', handler: () => ({ projects: [{ chatId: 5 }, { chatId: 6 }] }) }]);
+    registerRoutes('/api/projects', [{ method: 'GET', path: '', handler: () => ({ projects: [{ chatId: -5 }, { chatId: 5 }, { chatId: 6 }] }) }]);
     registerRoutes('/api/hooks', [{ method: 'GET', path: '', handler: () => ({ hooks: [{ target: 'notify --token abc123 x' }, { target: 'https://h.example/x?api_key=abc123' }] }) }]);
     if (!chatSettings().some((p) => p.key === 'contextSharing')) registerChatSetting({ key: 'contextSharing', label: 'x', type: 'bool', global: true, get: () => true, set: (_b, _c, v) => void (stored.shared = v) });
     registerChatSetting({ key: 'own', label: 'own', type: 'bool', get: () => true, set: (_b, _c, v) => void (stored.own = v) });
@@ -265,15 +268,15 @@ describe('lists and logins', () => {
     }
     assert.deepEqual((await get(2, '/api/sessions/board')).bots, ['side']);
     assert.deepEqual((await get(2, '/api/schedules')).meta.bots, ['side']);
-    assert.deepEqual((await get(2, '/api/chats')).chats.map((x: any) => x.chatId), [5]);
+    assert.deepEqual((await get(2, '/api/chats')).chats.map((x: any) => x.chatId).sort(), [-5, 5]);
     const o = await get(2, '/api/overview');
     assert.deepEqual([o.counts.active, o.schedules.enabled, o.usageToday.turns, o.budgets], [1, 1, 3, undefined]);
     assert.ok((await get(1, '/api/overview')).budgets);
     assert.doesNotMatch(JSON.stringify(await get(2, '/api/insights')), /tool-main/);
     assert.match(JSON.stringify(await get(1, '/api/insights')), /tool-main/);
-    assert.deepEqual((await get(2, '/api/projects')).projects, [{ chatId: 5 }]);
-    assert.deepEqual((await get(2, '/api/whiteboards')).boards.map((b: any) => b.chatId), [5]); // 9: only a schedule names it
-    assert.deepEqual([await get(2, '/api/whiteboards/w6'), await get(2, '/api/whiteboards/w9'), (await get(2, '/api/whiteboards/w5')).content, (await get(1, '/api/whiteboards/w6')).content], [403, 403, 'text', 'text']);
+    assert.deepEqual((await get(2, '/api/projects')).projects, [{ chatId: -5 }]);
+    assert.deepEqual((await get(2, '/api/whiteboards')).boards.map((b: any) => b.chatId), [-5]); // 5: a private chat, 9: only a schedule names it
+    assert.deepEqual([await get(2, '/api/whiteboards/w6'), await get(2, '/api/whiteboards/w9'), (await get(2, '/api/whiteboards/w-5')).content, (await get(1, '/api/whiteboards/w6')).content], [403, 403, 'text', 'text']);
     // An admin of two bots gets both.
     assert.deepEqual(botsIn((await get(5, '/api/bots')).bots), ['side', 'third']);
   });

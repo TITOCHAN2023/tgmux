@@ -55,6 +55,8 @@ Manifest env keys must not start with `TGMUX_` / `BOTMUX_`.
 
 Children of the daemon, process group per service. Env is an allow-list (`PATH HOME USER LOGNAME SHELL LANG LANGUAGE LC_* TZ TMPDIR TERM NODE_EXTRA_CA_CERTS SSL_CERT_*`)
 plus the manifest env plus `TGMUX_PLUGIN_ID`, `TGMUX_PLUGIN_DIR`, `TGMUX_PLUGIN_HOME`, `TGMUX_PLUGIN_TOKEN`, `PORT`, `TGMUX_BIN`.
+The service runs under the daemon, so `TGMUX_BIN` refuses what bot sessions may not run
+([permissions](guide/permissions.md#commands-on-the-host)), and `schedule` and `workflow`.
 Bot tokens, the master key and `CLAUDE*` / `BOTMUX_*` never reach a service. Logs: `plugins/home/<id>/logs/{out,err}.log` (rotated at 5 MB).
 Crash → restart with backoff 1 s × 2ⁿ (max 60 s); 20 quick crashes in a row → `failed`. Stop: SIGTERM, then SIGKILL after `killTimeoutMs`.
 

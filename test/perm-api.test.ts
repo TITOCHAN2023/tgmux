@@ -185,6 +185,8 @@ describe('API tokens cannot leave the sandbox through options.agent', () => {
     const boxedOnSide = store.create({ chatId: -401, bot: 'side' }, home, 'boxed');
     assert.equal(await go({ sessionId: boxedOnSide.id }, 'open'), 'agent_not_allowed');
     assert.equal(await go({ botId: 'side', chatId: -401 }, 'open'), 'agent_not_allowed');
+    const open = store.create({ chatId: -402 }, home, 'open');
+    assert.equal(await go({ sessionId: open.id }, 'open'), 200, 'the agent it already has');
     assert.equal(await go({}, 'nope'), 'bad_request');
   });
   test('admin tokens and the host are not limited', async () => {

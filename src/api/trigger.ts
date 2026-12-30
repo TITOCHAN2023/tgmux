@@ -451,7 +451,7 @@ export class TriggerService {
 
   /** A token may not leave the sandbox by naming another agent. `current`: the agent of the session it continues. */
   private checkAgent(a: Actor, agent: string | undefined, bot: string, current?: string): void {
-    if (!agent || a.kind !== 'token' || isAdmin(a) || !this.d.agents[agent] || !this.d.sandboxed || this.d.sandboxed(agent, bot)) return;
+    if (!agent || agent === current || a.kind !== 'token' || isAdmin(a) || !this.d.agents[agent] || !this.d.sandboxed || this.d.sandboxed(agent, bot)) return;
     if ([this.d.defaults(bot).agent, current].some((x) => x && this.d.sandboxed!(x, bot))) throw new HttpError(403, 'agent_not_allowed', `agent "${agent}" runs without a sandbox; this needs an admin token`);
   }
 

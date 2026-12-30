@@ -5,6 +5,7 @@ import { paths } from '../config.js';
 import { t } from '../i18n/index.js';
 import { callIpc } from '../ipc.js';
 import { sessionAuthFromEnv } from '../turn-cred.js';
+import { refuseBot } from '../host-only.js';
 import { parseWhiteboardArgs, printWhiteboard, runWhiteboard, whiteboardUsage } from '../whiteboard/cli.js';
 import { WhiteboardError, WhiteboardStore } from '../whiteboard/store.js';
 
@@ -23,6 +24,7 @@ export async function whiteboardCmd(args: string[]): Promise<number> {
     return 1;
   }
   const auth = sessionAuthFromEnv(paths.run);
+  if (!auth && refuseBot('tgmux whiteboard')) return 1;
   try {
     // A session (even in a sandbox) asks the daemon, which knows its chat; the host uses the files.
     const out = auth ? await callIpc(paths.sock, { op: 'whiteboard', ...auth, ...req } as any) : runWhiteboard(new WhiteboardStore(path.join(paths.home, 'whiteboards')), req);

@@ -59,9 +59,9 @@ A guest can still ask the agent to do something, so for guests use a sandboxed a
 | admin of single bots | opened from Telegram, only in `bots[].admins` | see and change those bots only; schedules only to chats the bot has seen |
 | viewer | opened from Telegram, a user, `miniApp.viewers: true` | read-only pages about the bots they may use |
 
-**Token login only:** user and admin lists, `permissionMode`, `extraArgs`, `schedule.permissions`, address and login of the dashboard, open private chats, default on-call, assistant mode, the decision board (`steward`), schedule preconditions, creating or rotating API tokens and webhooks, hooks, plugins, installing or updating skills, adding bots, editing agents.
+**Token login only:** user and admin lists, `permissionMode`, `extraArgs`, `schedule.permissions`, address and login of the dashboard, open private chats, default on-call, assistant mode, the decision board (`steward`), schedule preconditions, creating or rotating API tokens and webhooks, hooks, plugins, installing or updating skills, adding bots, editing agents, `allowedBots`, `restrictGrantCommands`, `canTalkDaemonCommands`, `customPassthroughCommands`, `assistantTemplateDir`.
 
-Admins of single bots do not get the pages about the whole host (config, logs, hooks, connectors, skills, plugins, customization, model proxy, hub, system). Context sharing in a group counts for every bot there: global admins only.
+Admins of single bots do not get the pages about the whole host (config, logs, hooks, connectors, skills, plugins, customization, model proxy, hub, system). Workflows are read-only for them there, and whiteboards of private chats are not listed. Context sharing in a group counts for every bot there: global admins only.
 
 Whoever manages more than one bot opens the dashboard from the primary bot, or from any bot whose login Telegram has signed.
 
@@ -87,6 +87,7 @@ Commands that hand out power or change the host are refused inside a bot session
 - Anything not known to be harmless is refused too; the list is `BOT_COMMANDS` in `src/host-only.ts`.
 - `update`, `restart`, `stop` and `start` stay allowed on purpose, so you can ask an agent to update tgmux.
 - `status`, `list`, `logs`, `doctor` and `usage` only read, and are allowed.
+- Everything the daemon starts counts as a session: your hooks, plugin services and schedule preconditions too. Without the credential of a session, `schedule`, `workflow` and `whiteboard` are refused there as well.
 - `tgmux dashboard shell on` also needs a person at an interactive terminal.
 
 `send`, `history`, `schedule`, `handoff`, `peers`, `ask`, `assign`, `whiteboard` and `workflow` run inside a session with a credential of that session, and act on its own chat ([details](security.md#per-turn-ipc-credentials)). `peers`, `ask` and `assign` can reach other sessions of the person who asked. When a session is closed, its credentials stop working, for reading too.

@@ -16,6 +16,8 @@ export interface ScopeLookup {
   /** Bot of an access request card / of a decision. */
   request(tok: string): string | undefined;
   decision(id: string): string | undefined;
+  /** Bots that join a new group of this bot when the form names none (`groupCreation.agents`). */
+  groupAgents?(bot: unknown): string[];
   /** Bot of a workflow run. */
   run(id: string): string | undefined;
 }
@@ -76,7 +78,7 @@ export function botsOf(method: string, p: string, query: URLSearchParams, body: 
   if (HARMLESS.has(p)) return [];
   if (BODY_BOT.has(p)) return [typeof body?.bot === 'string' ? body.bot : undefined];
   // The new group gets these bots too, with a folder and a role.
-  if (p === '/api/group-create') return [body?.bot, ...(Array.isArray(body?.agents) ? body.agents : [])].map((b) => (typeof b === 'string' ? b : undefined));
+  if (p === '/api/group-create') return [body?.bot, ...(Array.isArray(body?.agents) && body.agents.length ? body.agents : look.groupAgents?.(body?.bot) ?? [])].map((b) => (typeof b === 'string' ? b : undefined));
   if (s[0] === 'decisions' && s.length === 3) return [look.decision(s[1])];
   if (p === '/api/sessions/batch-close') return Array.isArray(body?.ids) ? body.ids.map((id: unknown) => look.session(String(id))) : undefined;
   if (s[0] === 'grants' && s[1] === 'requests' && s.length === 3) return [look.request(s[2])];
@@ -92,7 +94,7 @@ export function inScope(cfg: Config, userId: number, bots: (string | undefined)[
 
 /**
  * Cuts answers of packages that know nothing of bots down to what the caller sees. `knows`: a chat
- * of a bot they manage; whiteboards and projects belong to a chat, not to a bot.
+ * of a bot they manage; whiteboards and projects belong to a chat, not to a bot. Never a private chat: its id is the same for every bot.
  */
 export function trim(p: string, out: any, canSee: (bot?: string) => boolean, knows: (chatId: unknown) => boolean): unknown {
   if (p === '/api/headless/sessions') return { ...out, sessions: out.sessions.filter((x: any) => canSee(x.bot)) };

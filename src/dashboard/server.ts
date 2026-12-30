@@ -394,6 +394,10 @@ export class Dashboard {
       request: requestBot,
       decision: decisionBot,
       run: runBot,
+      groupAgents: (bot) => {
+        const g = this.cfg.bots?.find((x) => x.name === bot)?.groupCreation;
+        return Array.isArray(g?.agents) ? g.agents.map(String) : [];
+      },
     });
     // Viewers: the role of the route decides what they can read at all.
     if (who.role === 'viewer') return method === 'POST' || !bots || bots.every((x) => !!x && canSeeBot(this.cfg, who, x));
@@ -612,7 +616,9 @@ export class Dashboard {
           return this.json(res, 400, { error: String(e?.message || e) });
         }
         const known = to.length ? await this.knownChats(who, String(had ? had.target.bot ?? primaryOf(this.cfg) : body.bot)) : new Set();
-        const bad = to.find((id) => !known.has(id));
+        // Chats the task already goes to may stay.
+        const kept = new Set(((had?.alsoTo ?? []) as { chatId: number }[]).map((x) => x.chatId));
+        const bad = to.find((id) => !known.has(id) && !kept.has(id));
         if (bad !== undefined) return this.json(res, 403, { error: t('dashboard.api.scheduleChat', { id: String(bad) }) });
       }
     }
@@ -679,7 +685,7 @@ export class Dashboard {
       if (method === 'GET') {
         if (!allBots) {
           const known = /^\/api\/(projects|whiteboards)\b/.test(url.pathname) ? await this.knownChats(who) : new Set<number>();
-          out = trim(url.pathname, out, canSee, (id) => known.has(id as number));
+          out = trim(url.pathname, out, canSee, (id) => Number(id) < 0 && known.has(id as number));
         }
         if (url.pathname === '/api/hooks') out = { ...out, hooks: out.hooks.map((h: any) => ({ ...h, target: redactText(String(h.target)) })) };
       }
