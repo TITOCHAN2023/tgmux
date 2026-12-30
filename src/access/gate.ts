@@ -93,7 +93,7 @@ export class AccessGate {
     // Read-only forms.
     if (c === 'mention_mode' && (!a || a === 'status')) return undefined;
     if (c === 'role' && (!a || a === 'raw' || a === 'team' || a === 'cap' || /^profile\s+(list|show)\b/.test(a))) return undefined;
-    if (c === 'assistant' && (!a || a === 'status' || (a === 'claim' && !guest))) return undefined; // a passing guest does not become the owner
+    if (c === 'assistant' && (!a || a === 'status')) return undefined;
     // botmux: the topic starter may close their own per-topic session.
     if (c === 'close' && ownSession) return undefined;
     return t('chat.gate.needOperator');

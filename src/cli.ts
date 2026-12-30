@@ -385,7 +385,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   manager.setBotDefaults((name) => specs.find((sp) => sp.name === name) ?? {});
   // data: the hub roster (other machines' bots) is filled in below once the history/hub client exists.
   let remoteBots: (() => Promise<import('./bots.js').RemoteBot[]>) | undefined;
-  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text, fromId) => void (await manager.onMessage({ target, text, ...(fromId ? { fromId } : {}), auto: {} })), callerOf: (id) => manager.callerOf(id), mayTalk: (bot, chatId, userId) => chat.mayTalk(bot, chatId, userId), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])), sendRemote: (h) => (history?.hub ? history.hub.sendHandoff(h) : Promise.reject(new Error('no hub'))) });
+  const botHub = new BotHub(specs, { tx: router, deliver: async (target, text, fromId) => void (await manager.onMessage({ target, text, ...(fromId ? { fromId } : {}), auto: {} })), callerOf: (id) => manager.callerOf(id), peopleOf: (id) => manager.peopleOf(id), isUser: (bot, uid) => liveAllowedFor(cfg, bot).includes(uid) || adminsFor(cfg, bot).includes(uid), mayTalk: (bot, chatId, userId) => chat.mayTalk(bot, chatId, userId), remote: () => (remoteBots ? remoteBots() : Promise.resolve([])), sendRemote: (h) => (history?.hub ? history.hub.sendHandoff(h) : Promise.reject(new Error('no hub'))) });
   const historyBot = (name = specs[0].name) => tokens.get(name)?.split(':')[0] ?? (name === specs[0].name ? 'console' : `console-${name}`);
 
   // Message history: local JSONL, optionally pushed to a central hub. One recorder per bot.

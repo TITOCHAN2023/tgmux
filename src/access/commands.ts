@@ -39,6 +39,8 @@ export interface AccessCommandDeps {
   /** Re-deliver a message after approval (manager.onMessage). */
   deliver(m: { target: Target; text: string; messageId?: number; fromId: number; from?: { id: number; name?: string; username?: string } }): Promise<unknown>;
   /** Users seen by the bot (username → id), for /grant @username. */
+  /** The person no longer owns this chat's assistant. */
+  dropOwner?(bot: string, chatId: number, userId: number): void;
   resolveUsername(username: string): UserRef | undefined;
   now?: () => number;
 }
@@ -175,6 +177,7 @@ export class AccessCommands {
     const lines: string[] = [];
     for (const u of users) {
       const scopes = this.d.grants.revoke(t.bot, t.chatId, u.id!);
+      this.d.dropOwner?.(t.bot, t.chatId, u.id!);
       audit('grant.revoke', { bot: t.bot, chatId: t.chatId, userId: u.id, by, scopes: scopes.join(',') });
       const allowed = (this.d.cfg.allowedUsers ?? []).includes(u.id!);
       lines.push(

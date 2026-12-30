@@ -130,6 +130,9 @@ export class ChatFeatures {
       grants: this.grants,
       tx: d.tx,
       deliver: (m) => this.d.manager.onMessage({ target: m.target, text: m.text, messageId: m.messageId, fromId: m.fromId, from: m.from ? { id: m.from.id, name: m.from.name } : undefined }),
+      dropOwner: (bot, chatId, uid) => {
+        if (d.store.chatSettings(chatId, bot).assistantOwner === uid) d.store.setChatSettings(chatId, { assistantOwner: undefined }, bot);
+      },
       resolveUsername: (u) => this.users.get(u.toLowerCase()),
     });
   }
@@ -1031,7 +1034,7 @@ export class ChatFeatures {
       const to = String(req.bot ?? '');
       if (!this.apis.has(to) && !(this.cfg.bots ?? []).some((b) => b.name === to)) throw new Error(tr('chat.f.dispatch.noBot', { bot: to }));
       const user = this.d.manager.callerOf(rec.id);
-      if (user && !this.mayTalk(to, chatId, user)) throw new Error(tr('core.bots.handoff.notAllowed', { name: to }));
+      if (this.d.manager.peopleOf(rec.id).some((u) => !this.mayTalk(to, chatId, u))) throw new Error(tr('core.bots.handoff.notAllowed', { name: to }));
       const title = String(req.title ?? '').trim().slice(0, 24);
       const task = String(req.task ?? '').trim();
       if (!title || !task) throw new Error(tr('chat.f.dispatch.usage'));
@@ -1074,7 +1077,8 @@ export class ChatFeatures {
           text: tr('chat.f.report.msg', { bot, task: task ? tr('chat.f.report.msgTask', { title: task.title }) : '', status: TASK_STATUS[status], text }),
           notice: tr('chat.f.report.notice', { bot: escapeHtml(bot), task: task ? tr('chat.f.report.noticeTask', { title: escapeHtml(task.title) }) : '', status: TASK_STATUS[status] }),
         }));
-        void this.d.manager.onMessage({ target: ctl, text: msg.text, auto: { notice: msg.notice } }).catch((e) => warn('report', e?.message));
+        const user = this.d.manager.callerOf(rec.id);
+        void this.d.manager.onMessage({ target: ctl, text: msg.text, ...(user ? { fromId: user } : {}), auto: { notice: msg.notice } }).catch((e) => warn('report', e?.message));
       }
       audit('project.report', { bot, chatId, status });
       return { reported: true, task: task?.id, delivered: !!ctl };

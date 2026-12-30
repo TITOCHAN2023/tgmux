@@ -73,6 +73,8 @@ export interface TurnState {
   replyTo?: number;
   /** Person the turn acts for (a daemon restart must not lose or swap them). */
   callerId?: number;
+  starterId?: number;
+  people?: number[];
   /** Agent that ran the turn and how the reply streamed. */
   agent: string;
   stream: 'native' | 'edit';

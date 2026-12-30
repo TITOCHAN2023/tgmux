@@ -135,6 +135,14 @@ test('questions: users and the guest whose turn it is answer; others neither ans
   assert.equal(m.callerOf(rec.id), ADMIN, 'the refused message did not join');
   assert.equal(await m.onButton(yes, USER), 'yes');
   await until(() => !!done);
+  // A guest who writes into the admin's turn does not get to answer it, and the turn is still the admin's to answer.
+  await m.onMessage({ target: T, text: 'hello', fromId: GUEST });
+  assert.equal(m.callerOf(rec.id), GUEST);
+  assert.deepEqual(m.peopleOf(rec.id), [ADMIN, GUEST]);
+  done = undefined;
+  void ask().then((a: any) => (done = a));
+  await until(() => /Deploy\?/.test(sent.at(-1)!.html) && !!sent.at(-1)!.o?.buttons);
+  assert.match(await m.onButton(sent.at(-1)!.o.buttons.flat()[0].data, GUEST), /問別人的/);
 });
 
 test('buttons know their bot and chat', () => {
@@ -176,6 +184,26 @@ test('/grant, /oncall and bot-wide roles are for admins of the bot', async () =>
   await press(ADMIN);
   assert.equal(f.mayTalk('main', G, GUEST), true);
   f.stop();
+});
+
+test('no admins configured: users of the bot count as admins, strangers do not', async () => {
+  const { cfg, f, h } = chat();
+  cfg.admins = [];
+  await h.request({ target: T, userId: GUEST, name: 'g', messageId: 5, text: 'hi', chatType: 'supergroup' } as any);
+  const ok = sent.at(-1)!.o.buttons.flat().find((b: any) => /:ok$/.test(b.data)).data;
+  assert.match((await h.callback(ok, { userId: GUEST, operator: false, chatId: G } as any))!.toast, /管理者/);
+  assert.equal(f.mayTalk('main', G, GUEST), false);
+  await h.callback(ok, { userId: USER, operator: true, chatId: G } as any);
+  assert.equal(f.mayTalk('main', G, GUEST), true);
+});
+
+test('/term outside the chat with that person: the link goes to them, not to the group', async () => {
+  const { m } = setup();
+  m.termLink = async () => ({ url: 'http://x/secret', minutes: 5 });
+  assert.doesNotMatch((await m.command(T, 'term', '', { id: USER }))!, /secret/);
+  assert.equal(sent.at(-1)!.t.chatId, USER);
+  assert.match(sent.at(-1)!.html, /secret/);
+  assert.match((await m.command({ chatId: USER, bot: 'main' }, 'term', '', { id: USER }))!, /secret/);
 });
 
 test('defaultOncall: only a user of the bot opens a group', () => {
@@ -223,11 +251,12 @@ test('schedules: a guest leaves none behind; a sandboxed session names no agent 
   const box = { sandboxed: true, escapes: (a: string) => a !== 'box' };
   await assert.rejects(add(USER, { agent: 'a' }, box), /沙箱/);
   await add(USER, { agent: 'box' }, box);
+  await assert.rejects(add(undefined), /self/, 'nobody behind the turn');
 });
 
 test('handoff: only to a bot the person may use, and in their name', async () => {
   const got: any[] = [];
-  const hub: any = new BotHub([{ name: 'main' }, { name: 'b2' }] as any, { tx, deliver: async (t: any, _x: string, from?: number) => void got.push([t.bot, from]), callerOf: (id: string) => Number(id), mayTalk: (b: string, _c: number, u: number) => b === 'main' || u === ADMIN } as any);
+  const hub: any = new BotHub([{ name: 'main' }, { name: 'b2' }] as any, { tx, deliver: async (t: any, _x: string, from?: number) => void got.push([t.bot, from]), callerOf: (id: string) => Number(id), peopleOf: (id: string) => [ADMIN, Number(id)], mayTalk: (b: string, _c: number, u: number) => b === 'main' || u === ADMIN } as any);
   hub.register({ spec: { name: 'main' }, id: 1, inChat: async () => true });
   hub.register({ spec: { name: 'b2' }, id: 2, inChat: async () => true });
   const rec = (u: number): any => ({ id: String(u), target: T, status: 'active' });

@@ -62,6 +62,9 @@ interface Live {
   gen: number;
   /** Telegram user who sent the message that started the current turn. */
   callerId?: number;
+  /** Who started the turn (answers its questions), and everybody who wrote into it. */
+  starterId?: number;
+  people?: number[];
   /** Usage reported during the open reply, and for the reply that just ended. */
   turnUsage?: UsageTotals;
   turnCtx?: { used: number; window?: number };
@@ -403,6 +406,11 @@ export class Manager {
     const joining = live.busy && !(this.sendMode.send && live.reply && !live.reply.running && !m.auto?.silent);
     // Whose turn it is: a new turn takes its own sender (or nobody), one that joins never raises it.
     live.callerId = live.busy ? this.lesserCaller(live.callerId, m.fromId, botOf(m.target)) : m.fromId;
+    if (!live.busy) {
+      live.starterId = m.fromId;
+      live.people = [];
+    }
+    if (m.fromId && !live.people?.includes(m.fromId)) live.people = [...(live.people ?? []), m.fromId];
     this.sendMode.beginTurn(live, sendInfo, joining);
     if (m.auto?.silent && !live.busy) {
       live.reply = new ReplyStream(NULL_TX, live.rec.target, { intervalMs: this.cfg.editIntervalMs, tickMs: 0, silent: true });
@@ -458,6 +466,11 @@ export class Manager {
     return this.live.get(sessionId)?.callerId;
   }
 
+  /** Everybody who wrote into the session's current turn: work for another bot needs all of them to be allowed there. */
+  peopleOf(sessionId: string): number[] {
+    return this.live.get(sessionId)?.people ?? [];
+  }
+
   /** Of two people in one turn, the one with fewer rights; nobody (automation) has the fewest. */
   private lesserCaller(cur: number | undefined, next: number | undefined, bot: string): number | undefined {
     const rank = (u?: number) => (!u ? 0 : isAdmin(this.cfg, u, bot) ? 3 : this.operates(u, bot) ? 2 : 1);
@@ -469,8 +482,8 @@ export class Manager {
   }
 
   /** May this person answer what the session asks: users of the bot, or the guest whose turn it is. */
-  private mayAnswer(target: Target, callerId: number | undefined, userId: number | undefined): boolean {
-    return userId === undefined || this.operates(userId, botOf(target)) || callerId === userId;
+  private mayAnswer(target: Target, starterId: number | undefined, userId: number | undefined): boolean {
+    return userId === undefined || this.operates(userId, botOf(target)) || starterId === userId;
   }
 
   /** Chat of the session, prompt or question a button belongs to. */
@@ -547,7 +560,10 @@ export class Manager {
       }
       case 'term': {
         const l = await this.termLink(target, from?.id);
-        return t('core.manager.term.link', { n: l.minutes, url: escapeHtml(l.url) }) + loopbackHint(l.url);
+        const html = t('core.manager.term.link', { n: l.minutes, url: escapeHtml(l.url) }) + loopbackHint(l.url);
+        if (!from || target.chatId === from.id) return html;
+        // The link is a credential: a group (command cascade, card button) never sees it.
+        return this.tx.send({ chatId: from.id, bot: botOf(target) }, html).then(() => t('chat.tg.term.sentDm'), () => t('chat.tg.term.cannotDm'));
       }
       case 'close': {
         if (!rec) return t('core.manager.noSessionHere');
@@ -582,12 +598,12 @@ export class Manager {
     const [kind, id, key] = data.split(':');
     if (kind === 'aq') {
       const q = this.questions.get(id);
-      if (q && !this.mayAnswer(q.target, this.live.get(q.sessionId)?.callerId, userId)) return t('core.manager.ask.notYours');
+      if (q && !this.mayAnswer(q.target, this.live.get(q.sessionId)?.starterId, userId)) return t('core.manager.ask.notYours');
       return this.onAskButton(id, key);
     }
     if (kind === 'rs') return this.resumeButton(id);
     const sb = kind === 'sb' ? this.sendMode.buttonOwner(id) : undefined;
-    if (sb && !this.mayAnswer(sb.target, sb.callerId, userId)) return t('core.manager.ask.notYours');
+    if (sb && !this.mayAnswer(sb.target, sb.starterId, userId)) return t('core.manager.ask.notYours');
     if (kind === 'sb') return this.sendMode.onButton(id, key, userId); // sendmode: `tgmux send --buttons`
     if (kind === 'stop') {
       const live = this.live.get(id);
@@ -859,7 +875,7 @@ export class Manager {
     const key = keyOf(m.target);
     // Somebody else's question: their text neither answers it nor is typed into the open dialog.
     const open = m.auto ? undefined : ([...this.asks.values()].find((a) => keyOf(a.target) === key) ?? [...this.questions.values()].find((q) => keyOf(q.target) === key));
-    if (open && !this.mayAnswer(open.target, this.live.get(open.sessionId)?.callerId, m.fromId)) {
+    if (open && !this.mayAnswer(open.target, this.live.get(open.sessionId)?.starterId, m.fromId)) {
       await this.tx.send(m.target, t('core.manager.ask.waitOthers'), m.messageId ? { replyTo: m.messageId } : {}).catch(() => {});
       return true;
     }
@@ -2040,6 +2056,8 @@ export class Manager {
     const turn = rec.turn!;
     const live = this.liveOf(rec);
     live.callerId = turn.callerId;
+    live.starterId = turn.starterId;
+    live.people = turn.people;
     const snap: ReplySnapshot = { startedAt: turn.startedAt, msgIds: turn.msgIds ?? [], ...(turn.draftId ? { draftId: turn.draftId } : {}) };
     const claude = driverKind(this.cfg.agents[rec.agent]) === 'claude-tmux';
     // ---- sendmode: no transcript to replay. A screen agent still running keeps its card and the
@@ -2125,6 +2143,8 @@ export class Manager {
       ...(s.draftId && reply.native() ? { draftId: s.draftId } : {}),
       ...(live.replyTo !== undefined ? { replyTo: live.replyTo } : prev?.replyTo !== undefined ? { replyTo: prev.replyTo } : {}),
       ...(live.callerId ? { callerId: live.callerId } : {}),
+      ...(live.starterId ? { starterId: live.starterId } : {}),
+      ...(live.people?.length ? { people: live.people } : {}),
       agent: live.rec.agent,
       stream: reply.native() ? 'native' : 'edit',
       ...(pos?.transcript ? { transcript: pos.transcript, offset: pos.offset } : prev?.transcript ? { transcript: prev.transcript, offset: prev.offset } : {}),

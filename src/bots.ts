@@ -177,9 +177,11 @@ export interface RemoteBot {
 export interface HandoffDeps {
   /** Deliver a message into a bot's session for the target (creates it if needed). */
   deliver: (target: Target, text: string, fromId?: number) => Promise<void>;
-  /** Person behind the session's turn, and whether they may talk to a bot in a chat. */
+  /** Person the session's turn acts for, everybody who wrote into it, and what they may do with a bot. */
   callerOf?: (sessionId: string) => number | undefined;
+  peopleOf?: (sessionId: string) => number[];
   mayTalk?: (bot: string, chatId: number, userId: number) => boolean;
+  isUser?: (bot: string, userId: number) => boolean;
   tx: Transport;
   now?: () => number;
   /** Bots of other daemons from the hub roster (cached by the caller). */
@@ -303,6 +305,8 @@ export class BotHub {
     const to = this.find(ref);
     if (!to && this.deps.sendRemote) {
       const far = await this.findRemote(ref);
+      // The other machine cannot tell who asked, so a guest's word does not go there.
+      if (far && this.deps.peopleOf?.(rec.id).some((u) => this.deps.isUser?.(fromName, u) === false)) throw new Error(t('core.bots.handoff.notAllowed', { name: far.name }));
       if (far) return this.handoffRemote(rec, far, text);
     }
     if (!to) throw new Error(t('core.bots.handoff.notFound', { ref }));
@@ -311,7 +315,7 @@ export class BotHub {
       throw new Error(t('core.bots.handoff.notInChat', { name: to.spec.name }));
     }
     const user = this.deps.callerOf?.(rec.id);
-    if (user && this.deps.mayTalk?.(to.spec.name, rec.target.chatId, user) === false) throw new Error(t('core.bots.handoff.notAllowed', { name: to.spec.name }));
+    if (this.deps.peopleOf?.(rec.id).some((u) => this.deps.mayTalk?.(to.spec.name, rec.target.chatId, u) === false)) throw new Error(t('core.bots.handoff.notAllowed', { name: to.spec.name }));
     this.rateLimit(rec.target);
     const from = this.bots.get(fromName);
     const fromLabel = from?.username ? `@${from.username}` : fromName;

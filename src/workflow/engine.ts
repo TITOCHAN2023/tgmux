@@ -993,6 +993,7 @@ export class WorkflowEngine {
 
   /** Blocked / failed node: run it again (a finished run that failed or was interrupted is revived). */
   async retry(runRef: string, nodeId?: string, o: GateBy = {}): Promise<string> {
+    if (o.session) throw new WorkflowError(t('workflow.engine.sessionMayNot'));
     const run = this.get(runRef);
     const revive = run.status === 'failed' || run.status === 'interrupted' || run.status === 'cancelled';
     if (run.status !== 'running' && !revive) throw new WorkflowError(t('workflow.engine.cannotRetry', { id: run.id, status: runLabel(run.status) }));

@@ -31,6 +31,8 @@ Guests get in through `/grant` (one person with a time and message limit, or the
 - They cannot use other commands, permission prompts, stop or terminal buttons, answer for somebody else, or leave a scheduled task behind.
 - `restrictGrantCommands` takes all commands away from people with a personal grant; `canTalkDaemonCommands` allows more. `blockedUsers` keeps somebody out, except users and admins of the bot.
 
+- Assistant mode (`assistantMode`) is meant for strangers: private chats are open to everybody, and whoever adds the bot to a group owns it there. That is why it forces a sandbox. `/revoke <user>` ends the ownership.
+
 A guest can still ask the agent to do something, so for guests use a sandboxed agent or a separate system account.
 
 ## Chat commands
@@ -45,7 +47,7 @@ A guest can still ask the agent to do something, so for guests use a sandboxed a
 - Changing somebody else's scheduled task needs its creator or an admin ([`schedule.permissions`](schedules.md)).
 - A workflow gate with `approvers` waits for one of them; skipping it needs one of them too. Gates and blocked steps are decided by people, never by the agent in a session.
 - A button only works through the bot it belongs to.
-- An agent acts for the person who started the turn. When several people write into one turn, the one with the fewest rights counts. Handing work to another bot (`tgmux handoff`) needs a person who may use that bot.
+- An agent acts for the person who started the turn. When several people write into one turn, the one with the fewest rights counts, and only the person who started it (or a user of the bot) answers its questions. Handing work to another bot (`tgmux handoff`) needs everybody in the turn to be allowed there.
 - `/term` links are credentials. They stop working after `dashboard.termLinkMinutes`, or when the listed user they were made for loses access.
 
 ## Dashboard

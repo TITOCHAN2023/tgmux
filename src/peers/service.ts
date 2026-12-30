@@ -275,6 +275,7 @@ export class PeerService {
         const m = withTargetLocale(rec.target, (): InboundMessage => ({
           target: rec.target,
           text: t(`prompts.peers.${r.kind}`, { from: attr(r.fromName), text: inert(r.text) }),
+          fromId: r.user,
           auto: { notice: t(`core.peers.notice.in.${r.kind}`, { name: escapeHtml(r.fromName), text: escapeHtml(preview(r.text)) }) },
         }));
         const res = await this.d.onMessage(m);
@@ -333,6 +334,7 @@ export class PeerService {
         const m = withTargetLocale(from.target, (): InboundMessage => ({
           target: from.target,
           text: t(ok ? 'prompts.peers.answer' : 'prompts.peers.noAnswer', { from: attr(r.toName), id: r.id, question: inert(preview(r.text)), text: inert(r.answer ?? r.error ?? '') }),
+          fromId: r.user,
           auto: { notice: t(ok ? 'core.peers.notice.back' : 'core.peers.notice.backFailed', { name: escapeHtml(r.toName) }) },
         }));
         await this.d.onMessage(m).catch((e) => (warn('peers: answer', e?.message || e), lost()));

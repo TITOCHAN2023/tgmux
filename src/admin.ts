@@ -80,10 +80,10 @@ export function isAdmin(cfg: Pick<Config, 'admins'> & { bots?: Config['bots'] },
   return adminsFor(cfg, bot).includes(userId);
 }
 
-/** Admins of the bot; where no admin is configured at all, every user is one. */
-export function mayAdminister(cfg: Pick<Config, 'admins'> & { bots?: Config['bots'] }, userId: number, bot?: string): boolean {
+/** Admins of the bot; where no admin is configured at all, every user of the bot is one. */
+export function mayAdminister(cfg: AccessCfg & Pick<Config, 'admins'>, userId: number, bot?: string): boolean {
   const list = adminsFor(cfg, bot);
-  return !list.length || list.includes(userId);
+  return (list.length ? list : allowedFor(cfg, bot)).includes(userId);
 }
 
 /** Bots whose own allow-list holds nobody but `uid`: without them the list is empty, which means the global one. */

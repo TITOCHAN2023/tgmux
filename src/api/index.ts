@@ -201,7 +201,7 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
   const recovery = new Recovery({
     cfg: () => icfg.recovery,
     send: (t, html, buttons) => d.tx.send(t, html, buttons ? { buttons } : undefined),
-    deliver: async (t, text, notice) => void (await m.onMessage({ target: t, text, auto: { notice } })),
+    deliver: async (t, text, notice, fromId) => void (await m.onMessage({ target: t, text, ...(fromId ? { fromId } : {}), auto: { notice } })),
     switchAgent: async (t, agent) => void (await m.command(t, 'agent', agent)),
     agentOf: (t) => m.agentFor(t),
     lastPrompt: (sid) => store.get(sid)?.lastPrompt,

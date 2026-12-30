@@ -341,6 +341,7 @@ export async function handleScheduleIpc(req: ScheduleIpcReq, sch: Scheduler, cal
       return { schedules: shown.map(view), tz: sch.tz };
     }
     case 'add': {
+      if (rec && caller.policy && !caller.userId) throw new ScheduleError(t('automation.schedule.cmd.noCallerSelfOnly'));
       if (rec) mayCreate(caller.policy, caller.userId, rec.target.bot);
       let target: Target;
       if (rec) target = req.topLevel ? { chatId: rec.target.chatId, bot: rec.target.bot } : { ...rec.target };
