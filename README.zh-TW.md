@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/TITOCHAN2023/tgmux/main/install.sh 
 |---|---|
 | 作業系統 | Linux 或 macOS（檔案沙箱只支援 Linux） |
 | Node.js | 20 以上 |
-| tmux | tmux 類 agent（`claude`、`codex`、`agy` 等）需要；建議 3.0 以上 |
+| tmux | tmux 類 agent（`claude`、`codex`、`agy` 等）需要；3.2 以上 |
 | git | 安裝程式和 `tgmux update` 會用到 |
 | AI CLI | 至少安裝一個並已登入：`claude`、`codex`、`agy`、`opencode`、`gemini` 等 |
 | Telegram bot | 用 @BotFather 建立；主機要連得到 `api.telegram.org`（必要時設定 `HTTPS_PROXY`） |

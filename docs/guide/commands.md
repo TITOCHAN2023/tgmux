@@ -80,7 +80,8 @@ Send these in a private chat with the bot, or in a group / topic where the bot i
 | `/peers [on\|off]` | May your other sessions read, ask and assign work to the sessions here; latest exchanges (see [Multi-bot](multi-bot.md)) |
 | `/introduce` | The bot introduces itself: agent, what it can do, how to call it, the other bots; warns when privacy mode is on |
 | `/dash` | Open the dashboard as a Telegram Mini App |
-| `/dash local\|public [port]` | Listening mode: this host only (bring your own tunnel) / open to the network (admins, at once) |
+| `/dash local\|public [port]` | Listening mode: this host only (bring your own tunnel) / open to the network (global admins, at once) |
+| `/dash shell [lock\|off]` | Host terminal in the dashboard: show, lock now, turn off ([details](dashboard.md#host-terminal)) |
 | `/dash url [<domain>\|<ip:port>\|off]` | Custom address for links; without an argument shows the current setup and tests it |
 | `/lang <code>\|auto\|reset` | Interface language of this chat; see [Configuration](configuration.md#language) |
 | `/pair <code>` | Join the allow-list with a pairing code |
@@ -100,13 +101,13 @@ Admins only; others are refused and the attempt is written to the audit log. Cha
 | Command | Effect |
 |---|---|
 | `/admin users` | List `allowedUsers` (★ marks admins) and each bot's own list |
-| `/admin pair` | One-time pairing code, always sent by private message (even when used in a group). If you never messaged the bot privately, it asks you to send `/start` first |
-| `/admin revoke <userId>` | Remove from `allowedUsers`, `admins` and every bot's lists; refused from the next message on. You cannot remove yourself or the last admin |
+| `/admin pair` | Global admins. One-time pairing code, always sent by private message (even when used in a group). If you never messaged the bot privately, it asks you to send `/start` first |
+| `/admin revoke <userId>` | Remove from `allowedUsers`, `admins` and every bot's lists; refused from the next message on. An admin of a single bot only removes people from that bot's own lists. You cannot remove yourself or the last admin |
 | `/admin promote <userId>` / `demote <userId>` | Make / stop being an admin (must be in `allowedUsers`; the last admin cannot be demoted) |
 | `/admin sessions` | Running sessions across all chats and bots |
 | `/admin kill <id>` | Close a session in any chat (unique id prefix) |
 
-- **Per-bot admins**: a bot with `bots[].admins` only honors its own list (otherwise the global `admins`). There, `/admin promote|demote` edit its own list and `/admin sessions|kill` only see its own sessions. `/admin revoke` always removes from every list.
+- **Per-bot admins**: a bot with `bots[].admins` only honors its own list (otherwise the global `admins`). There, `/admin promote|demote` edit its own list and `/admin sessions|kill` only see its own sessions. `/admin revoke` there only touches its own lists, and `/admin pair` is refused.
 - **Menus depend on identity**: everyone sees the normal commands; admins also see `/admin` in their private chat with the bot (Telegram `BotCommandScope`, `scope: chat`), updated right after promote / demote / revoke and the first pairing. Group menus are the same for everyone (Telegram only knows "group administrators"); you can still type `/admin` in a group.
 
 ## Pairing
@@ -128,6 +129,7 @@ Run `tgmux` with no arguments for the full list. Most subcommands have `--help`.
 | `tgmux init` | Create `~/.tgmux/config.json` only |
 | `tgmux list`, `tgmux attach <id-prefix>` | List sessions; enter a tmux session (Ctrl-b d to leave) |
 | `tgmux dashboard [current\|rotate]` | Dashboard login link / rotate its token |
+| `tgmux dashboard shell [on <Telegram id>\|lock\|off]` | Who can confirm the [host terminal](dashboard.md#host-terminal); `on` only from a terminal of the host |
 | `tgmux dashboard local\|public [port]`, `tgmux dashboard url …` | Same as `/dash local`, `/dash public`, `/dash url` |
 | `tgmux send`, `history`, `skill`, `bots`, `handoff`, `peers`, `ask`, `assign`, `schedule`, `workflow`, `decide`, `project`, `dispatch`, `report`, `whiteboard` | Used by the agent inside a session; see [Reply modes](reply-modes.md) and the topic pages |
 | `tgmux usage` | Token usage from the ledger |

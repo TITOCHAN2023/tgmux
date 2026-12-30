@@ -191,7 +191,8 @@ export function settingsForm({ fields, values, pathOf, keyOf, rev, onSaved, high
     for (const f of fields.filter((x) => x.group === g)) {
       const v = values[keyOf(f)];
       const w = widget(f, v);
-      w.disabled = !can.admin();
+      const locked = f.owner && !can.owner();
+      w.disabled = locked || !can.admin();
       const initial = w.value;
       w.addEventListener('input', () => {
         row.classList.toggle('dirty', w.value !== initial);
@@ -199,7 +200,7 @@ export function settingsForm({ fields, values, pathOf, keyOf, rev, onSaved, high
       });
       w.addEventListener('change', () => w.dispatchEvent(new Event('input')));
       const row = el('div', { class: 'setting', id: `f-${keyOf(f)}` },
-        el('div', { class: 'setting-label' }, el('div', { text: f.label }), el('div', { class: 'muted small', text: [f.type === 'json' && /[[{]\s*[{"]/.test(f.help ?? '') ? '' : f.help, APPLY()[f.apply]].filter(Boolean).join(' · ') }), el('code', { class: 'muted small', text: pathOf(f) })),
+        el('div', { class: 'setting-label' }, el('div', { text: f.label }), el('div', { class: 'muted small', text: [f.type === 'json' && /[[{]\s*[{"]/.test(f.help ?? '') ? '' : f.help, locked ? t('forms.ownerOnly') : APPLY()[f.apply]].filter(Boolean).join(' · ') }), el('code', { class: 'muted small', text: pathOf(f) })),
         el('div', { class: 'setting-input' }, w),
       );
       state.set(f, { w, initial, row });

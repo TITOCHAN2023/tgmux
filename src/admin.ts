@@ -17,7 +17,7 @@ import { t } from './i18n/index.js';
 import type { Target } from './store.js';
 
 /**
- * `revoke` (uid): drop the user from every bot's allow-list now. `allow`: a user was added.
+ * `revoke` (uid, bot?): drop the user from every bot's allow-list now, or from that bot's only. `allow`: a user was added.
  * `admins` (): an admin list changed (promote / demote / revoke / first pairing): bots refresh
  * their per-role command menus (tg.ts).
  */
@@ -123,6 +123,8 @@ export async function adminCommand(deps: AdminDeps, who: AdminCaller, arg: strin
       return lines.join('\n');
     }
     case 'pair': {
+      // The code adds people to the global list, whichever bot they send it to.
+      if (!cfg.admins.includes(who.userId)) return t('chat.admin.globalOnly', { cmd });
       const { code, expiresAt } = mintPairingCode(deps.now?.() ?? Date.now(), PAIR_TTL_MS);
       audit('admin.pair', { userId: who.userId, expiresAt });
       const html = t('chat.admin.pair.html', { code: formatCode(code), min: Math.round(PAIR_TTL_MS / 60_000) });
@@ -185,6 +187,12 @@ function changeAccess(deps: AdminDeps, who: AdminCaller, cmd: 'revoke' | 'promot
   if (cmd === 'revoke' && !cfg.allowedUsers.includes(uid) && !cfg.admins.includes(uid) && !(cfg.bots ?? []).some((b) => b.allowedUsers?.includes(uid) || b.admins?.includes(uid))) return t('chat.admin.access.notListed', { uid });
 
   const sameBot = (b: any) => !!bot && b && String(b.name ?? '').toLowerCase() === bot.toLowerCase();
+  const global = cfg.admins.includes(who.userId);
+  // A bot that listens to the global list has nobody of its own to remove.
+  if (cmd === 'revoke' && !global && !admins.includes(uid)) {
+    if (!hasOwnUsers(cfg, bot)) return t('chat.admin.globalOnly', { cmd });
+    if (!allowed.includes(uid)) return t('chat.admin.access.notListed', { uid });
+  }
   // Persist first (atomic); only then change the live config.
   updateConfigFile((raw) => {
     if (cmd !== 'revoke' && own) {
@@ -197,6 +205,14 @@ function changeAccess(deps: AdminDeps, who: AdminCaller, cmd: 'revoke' | 'promot
     const a = nums(raw.admins);
     if (cmd === 'promote') {
       raw.admins = a.includes(uid) ? a : [...a, uid];
+      return;
+    }
+    if (cmd === 'revoke' && !global) {
+      // An admin of this bot only: nobody else's lists.
+      const entry = (Array.isArray(raw.bots) ? raw.bots : []).find(sameBot);
+      if (!entry) throw new Error(t('chat.admin.access.noBot', { bot }));
+      entry.admins = nums(entry.admins).filter((x) => x !== uid);
+      if (Array.isArray(entry.allowedUsers)) entry.allowedUsers = nums(entry.allowedUsers).filter((x) => x !== uid);
       return;
     }
     raw.admins = a.filter((x) => x !== uid);
@@ -212,7 +228,13 @@ function changeAccess(deps: AdminDeps, who: AdminCaller, cmd: 'revoke' | 'promot
   });
   if (cmd === 'promote') admins.push(uid);
   else if (cmd === 'demote') removeIn(admins, uid);
-  else {
+  else if (!global) {
+    removeIn(admins, uid);
+    if (hasOwnUsers(cfg, bot)) {
+      removeIn(allowed, uid);
+      accessEvents.emit('revoke', uid, bot);
+    }
+  } else {
     removeIn(cfg.admins, uid);
     removeIn(cfg.allowedUsers, uid);
     for (const b of cfg.bots ?? []) {
@@ -223,8 +245,10 @@ function changeAccess(deps: AdminDeps, who: AdminCaller, cmd: 'revoke' | 'promot
   }
   accessEvents.emit('admins');
   audit(`admin.${cmd}`, { userId: who.userId, target: uid, ...(own && cmd !== 'revoke' ? { bot } : {}) });
-  const where = own && cmd !== 'revoke' ? t('chat.admin.access.where', { bot: escapeHtml(bot!) }) : '';
-  return cmd === 'revoke'
+  // Still let in by the global list: only the admin rights are gone.
+  const stays = cmd === 'revoke' && allowedFor(cfg, bot).includes(uid);
+  const where = own && (cmd !== 'revoke' || stays) ? t('chat.admin.access.where', { bot: escapeHtml(bot!) }) : '';
+  return cmd === 'revoke' && !stays
     ? t('chat.admin.access.revoked', { uid })
     : cmd === 'promote'
       ? t('chat.admin.access.promoted', { uid, where })

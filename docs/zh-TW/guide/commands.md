@@ -80,7 +80,8 @@
 | `/peers [on\|off]` | 你的其他會話能不能查看這裡、來提問或派工作；並列出最近的往來（見[多 bot](multi-bot.md)） |
 | `/introduce` | bot 自我介紹：agent、能做什麼、怎麼叫它、其他 bot；隱私模式開啟時會提醒 |
 | `/dash` | 以 Telegram Mini App 開啟管理後台 |
-| `/dash local\|public [port]` | 監聽模式：只限本機（自己接 tunnel）／對外開放（管理者，立即生效） |
+| `/dash local\|public [port]` | 監聽模式：只限本機（自己接 tunnel）／對外開放（全域管理員，立即生效） |
+| `/dash shell [lock\|off]` | 管理後台的主機終端：查看、立即上鎖、停用（[說明](dashboard.md#主機終端)） |
 | `/dash url [<網域>\|<ip:port>\|off]` | 連結使用的自訂網址；不帶參數時顯示目前設定並測試 |
 | `/lang <code>\|auto\|reset` | 這個聊天室的介面語言；見[設定](configuration.md#語言) |
 | `/pair <code>` | 用配對碼加入白名單 |
@@ -100,13 +101,13 @@ Telegram 指令不能含 `-`，所以選單顯示 `/reply_mode`、`/context_shar
 | 指令 | 作用 |
 |---|---|
 | `/admin users` | 列出 `allowedUsers`（★ 表示管理者）和每個 bot 自己的名單 |
-| `/admin pair` | 一次性配對碼，一律用私訊傳送（即使在群組裡使用）。如果你從沒私訊過 bot，它會請你先傳 `/start` |
-| `/admin revoke <userId>` | 從 `allowedUsers`、`admins` 和每個 bot 的名單移除；從下一則訊息起就被拒絕。不能移除自己或最後一位管理者 |
+| `/admin pair` | 全域管理員可用。一次性配對碼，一律用私訊傳送（即使在群組裡使用）。如果你從沒私訊過 bot，它會請你先傳 `/start` |
+| `/admin revoke <userId>` | 從 `allowedUsers`、`admins` 和每個 bot 的名單移除；從下一則訊息起就被拒絕。只管單一 bot 的管理員只會改到那個 bot 自己的名單。不能移除自己或最後一位管理者 |
 | `/admin promote <userId>` / `demote <userId>` | 設為管理者／取消管理者（必須已在 `allowedUsers` 裡；不能降級最後一位管理者） |
 | `/admin sessions` | 所有聊天室和 bot 執行中的會話 |
 | `/admin kill <id>` | 關閉任何聊天室的會話（id 前綴需唯一） |
 
-- **每個 bot 各自的管理者**：設有 `bots[].admins` 的 bot 只認自己的名單（否則用全域的 `admins`）。在那個 bot 上，`/admin promote|demote` 修改它自己的名單，`/admin sessions|kill` 只看得到它自己的會話。`/admin revoke` 一律從所有名單移除。
+- **每個 bot 各自的管理者**：設有 `bots[].admins` 的 bot 只認自己的名單（否則用全域的 `admins`）。在那個 bot 上，`/admin promote|demote` 修改它自己的名單，`/admin sessions|kill` 只看得到它自己的會話。在那裡，`/admin revoke` 只改它自己的名單，`/admin pair` 不能用。
 - **選單依身分而異**：所有人都看到一般指令；管理者在和 bot 的私聊裡還會看到 `/admin`（Telegram `BotCommandScope`，`scope: chat`），在 promote / demote / revoke 和第一次配對後立即更新。群組選單對所有人相同（Telegram 只認「群組管理員」）；你仍然可以在群組裡輸入 `/admin`。
 
 ## 配對
@@ -128,6 +129,7 @@ Telegram 指令不能含 `-`，所以選單顯示 `/reply_mode`、`/context_shar
 | `tgmux init` | 只建立 `~/.tgmux/config.json` |
 | `tgmux list`、`tgmux attach <id-prefix>` | 列出會話；進入 tmux 會話（Ctrl-b d 離開） |
 | `tgmux dashboard [current\|rotate]` | 管理後台登入連結／輪換其 token |
+| `tgmux dashboard shell [on <Telegram ID>\|lock\|off]` | 誰可以確認[主機終端](dashboard.md#主機終端)；`on` 只能在主機的終端機執行 |
 | `tgmux dashboard local\|public [port]`, `tgmux dashboard url …` | 同 `/dash local`、`/dash public`、`/dash url` |
 | `tgmux send`、`history`、`skill`、`bots`、`handoff`、`peers`、`ask`、`assign`、`schedule`、`workflow`、`decide`、`project`、`dispatch`、`report`、`whiteboard` | 由會話裡的 agent 使用；見[回覆方式](reply-modes.md)和各主題頁面 |
 | `tgmux usage` | 從帳本查 token 用量 |

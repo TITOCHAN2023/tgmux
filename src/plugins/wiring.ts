@@ -255,6 +255,7 @@ export function makePluginWiring(d: PluginWiringDeps) {
         {
           method: 'POST',
           path: '/:id/enable',
+          role: 'owner',
           body: true,
           handler: async (c) => {
             try {
@@ -269,6 +270,7 @@ export function makePluginWiring(d: PluginWiringDeps) {
         {
           method: 'POST',
           path: '/:id/service',
+          role: 'owner',
           body: true,
           handler: async (c) => {
             const action = c.body?.action;

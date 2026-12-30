@@ -1,5 +1,5 @@
 // 訊息紀錄: full-text search over the local history (GET /api/history/search).
-import { api, el, head, table, act, fmtTime, where, chatPicker } from '../core.js';
+import { api, el, head, table, act, fmtTime, where, chatPicker, state } from '../core.js';
 import { t } from '../i18n.js';
 
 let ui;
@@ -10,6 +10,7 @@ async function search() {
   const params = new URLSearchParams({ limit: '100' });
   if (q) params.set('q', q);
   if (chat) params.set('chat', String(chat.chatId)), params.set('bot', chat.bot);
+  else if (state.bots) params.set('bot', state.bot);
   const r = await api(`/api/history/search?${params}`);
   ui.t.tbody.replaceChildren(
     ...[...r.events].reverse().map((e) =>

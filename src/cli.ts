@@ -21,6 +21,8 @@ import { handleHistoryIpc } from './history/cli.js';
 import { historyCmd, hubCmd, secretCmd } from './security-cli.js';
 import { events } from './events.js';
 import { botOf, keyOf, setPrimaryBot, Store, type SessionRec, type Target } from './store.js';
+import { refuseBot } from './host-only.js';
+import { runsSandboxed } from './access/opts.js';
 import type { Transport } from './transport.js';
 import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots } from './bots.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
@@ -126,6 +128,7 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
   tgmux dashboard [current|rotate]  print the management web login URL / rotate its token
   tgmux dashboard local|public [port]   listen on this machine only (bring your own tunnel) / on all interfaces
   tgmux dashboard url [<domain|ip:port>|off]   custom address for web links
+  tgmux dashboard shell [on <telegram id>|lock|off]   who confirms the dashboard's host terminal
   tgmux agy-hook install|uninstall|status   forward Antigravity ask_question to Telegram
                              (adds/removes a "tgmux" entry in ~/.gemini/config/hooks.json)
   tgmux group login|logout|status   opt-in real groups for /g: log in your own Telegram account (MTProto)
@@ -177,7 +180,7 @@ async function main(argv: string[]): Promise<number> {
     case 'setup':
       return runSetup(rest);
     case 'pair':
-      return pairCmd(rest);
+      return refuseBot('tgmux pair') ? 1 : pairCmd(rest);
     case 'doctor':
       return runDoctor({ offline: rest.includes('--offline') });
     case 'service':
@@ -263,10 +266,10 @@ async function main(argv: string[]): Promise<number> {
     case 'sessions':
       return sessionCmd(rest);
     case 'api':
-      return apiCmd(rest);
+      return /^(add|create)$/.test(rest[1] ?? '') && refuseBot('tgmux api token add') ? 1 : apiCmd(rest);
     case 'webhook':
     case 'webhooks':
-      return webhookCmd(rest);
+      return /^(add|rotate)$/.test(rest[0] ?? '') && refuseBot(`tgmux webhook ${rest[0]}`) ? 1 : webhookCmd(rest);
     case 'hooks':
       return hooksCmd(rest);
     case 'voice':
@@ -419,7 +422,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   };
   // Live lists (config.json as /admin, pairing and the dashboard change it), not the startup copy in specs.
   const allowedFor = (bot: string) => liveAllowedFor(cfg, bot);
-  const sandboxed = (t: Target) => !!cfg.agents[manager.agentFor(t)]?.sandbox;
+  const sandboxed = (t: Target) => runsSandboxed(cfg, manager.agentFor(t), t.bot ?? specs[0].name);
 
   // ---- schedules (src/schedule/)
   const tz = scheduleTimeZone(cfg);
@@ -452,7 +455,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     checks: {
       agent: (a) => (cfg.agents[a] ? undefined : t('cli.schedule.noAgent', { agent: a, agents: Object.keys(cfg.agents).join(', ') })),
       bot: (ref) => (botHub.find(ref) || /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(ref) || /^\d{3,}$/.test(ref) ? undefined : t('cli.schedule.badBot', { ref })),
-      creator: (tg, uid) => (allowedFor(botOf(tg)).includes(uid) ? undefined : withTargetLocale(tg, () => t('cli.schedule.notAllowed', { uid, bot: botOf(tg) }))),
+      creator: (tg, uid) => (allowedFor(botOf(tg)).includes(uid) || adminsFor(cfg, botOf(tg)).includes(uid) ? undefined : withTargetLocale(tg, () => t('cli.schedule.notAllowed', { uid, bot: botOf(tg) }))),
       effort: (agent, e) => effortCheck(cfg, agent, e),
     },
     // data: the run identity left allowedUsers → a claim button in the task's chat.
@@ -704,6 +707,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
             callbacks: {
               adp: integ.callbacks.adp, // ---- integrations (/adopt picker)
               ...ext.callbacks, // ---- extensions: dc (decision cards)
+              ...dash2.callbacks, // ---- dashboard2: hsh (host terminal cards)
               wf: wf.callback, // ---- workflow (gates, blocked nodes, drafts)
               sch: async (data, userId) => {
                 const m = data.match(/^sch:claim:([0-9a-f]{8})$/);
@@ -757,10 +761,11 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     // Every session of every chat (ids, chats, directories, attach commands): host CLIs only.
     if (req.op === 'status') hostOnly();
     if ((req as { op: string }).op === 'public-url') return hostOnly(), webCommand(cfg, String((req as { value?: unknown }).value ?? ''), 'cli'); // tgmux dashboard local|public|url
+    if ((req as { op: string }).op === 'host-shell') return hostOnly(), dash2.hostShell(String((req as { value?: unknown }).value ?? '')); // tgmux dashboard shell
     if (req.op === 'schedule') {
       if (req.session === undefined) hostOnly();
       const rec = req.session !== undefined ? manager.authIpc(req, 'chat') : undefined;
-      return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? !!cfg.agents[rec.agent]?.sandbox : false, policy }, specs[0].name);
+      return handleScheduleIpc(req, scheduler, { rec, userId: rec ? manager.callerOf(rec.id) : undefined, sandboxed: rec ? runsSandboxed(cfg, rec.agent, rec.target.bot ?? specs[0].name) : false, policy }, specs[0].name);
     }
     if (req.op === 'bots') {
       const rec = manager.authIpc(req, 'read');
@@ -806,7 +811,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       ...dash2.backend, // dashboard2
     }),
   );
-  if (dashboard) manager.setTermLinker((id) => dashboard.termLink(id, 'write'));
+  if (dashboard) manager.setTermLinker((id, by) => dashboard.termLink(id, 'write', by));
   dash2.attach(dashboard); // dashboard2
   // ---- integrations: core-only ready line (scripts wait for it)
   if (apiOnly) {

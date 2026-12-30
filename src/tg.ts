@@ -1071,7 +1071,7 @@ export class CommandMenus {
 async function sendTermLink(bot: Bot, tx: Transport, manager: Manager, target: Target, isPrivate: boolean, userId: number): Promise<void> {
   let link: { url: string; minutes: number };
   try {
-    link = await manager.termLink(target);
+    link = await manager.termLink(target, userId);
   } catch (e: any) {
     await tx.send(target, escapeHtml(e instanceof UserError ? e.message : t('chat.tg.error', { msg: e?.message || e })));
     return;

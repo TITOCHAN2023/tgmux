@@ -7,6 +7,8 @@ export const state = {
   role: '',
   userId: 0,
   bot: '',
+  /** Bots this admin manages; null = all (owner, global admin). */
+  bots: null,
   apis: new Set(),
   /** Mini App inside Telegram Web (cross-site iframe, no cookies): session sent as a header. */
   session: sessionStorage.getItem('tgmux-session') || '',
@@ -32,9 +34,9 @@ export function chatName(bot, chatId) {
  * The last choice takes an id, for chats tgmux has not seen yet.
  */
 export function chatPicker({ value, empty, change, bot: only } = {}) {
-  const list = only ? chats.filter((c) => c.bot === only) : chats;
+  const list = chats.filter((c) => (only ? c.bot === only : !state.bots || state.bots.includes(c.bot)));
   const sel = el('select', { onchange: () => (sync(), change?.(root.read())) });
-  const bots = [...new Set(only ? [only] : chats.map((c) => c.bot))];
+  const bots = [...new Set(only ? [only] : list.map((c) => c.bot))];
   const bot = el('select', { onchange: () => change?.(root.read()) }, ...bots.map((b) => el('option', { value: b, text: b })));
   const id = el('input', { inputmode: 'numeric', placeholder: '-1001234567890', onchange: () => change?.(root.read()) });
   const manual = el('span', { class: 'picker-id', hidden: true }, bots.length > 1 ? bot : null, id);
@@ -108,6 +110,8 @@ export function el(tag, attrs = {}, ...children) {
 export const can = {
   admin: () => state.role === 'admin' || state.role === 'owner',
   owner: () => state.role === 'owner',
+  /** Not only an admin of single bots. */
+  global: () => can.admin() && !state.bots,
 };
 
 /** Optional API present (registered by the daemon or another package)? */

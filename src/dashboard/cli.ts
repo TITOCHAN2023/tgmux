@@ -2,16 +2,22 @@ import { readHostToken } from '../api/tokens.js';
 import { ensureHome, loadConfig, paths } from '../config.js';
 import { callIpc } from '../ipc.js';
 import { daemonPid } from '../service.js';
+import { refuseBot } from '../host-only.js';
+import { HostTerminals } from './host-terminal.js';
 import { webCommand } from './public-url.js';
+import { shellCommand } from './shell-command.js';
 import { loadOrCreateToken, rotateToken, UnsafeTokenFileError } from './auth.js';
 import { baseUrl, dashboardSettings, isLoopbackHost } from './settings.js';
 import { t } from '../i18n/index.js';
 
-const USAGE = 'usage: tgmux dashboard [current|rotate|local [port]|public [port]|url [<domain|ip:port>|off]]';
+const USAGE = 'usage: tgmux dashboard [current|rotate|local [port]|public [port]|url [<domain|ip:port>|off]|shell [on <telegram id>|lock|off]]';
 
-/** `tgmux dashboard [current|rotate|local|public|url]`. The first output line of current / rotate is always just the URL. */
+/** `tgmux dashboard [current|rotate|local|public|url|shell]`. The first output line of current / rotate is always just the URL. */
 export async function dashboardCommand(args: string[]): Promise<number> {
   const sub = args[0] ?? 'current';
+  // The login link and who may open a shell give power over the host.
+  if (refuseBot(`tgmux dashboard ${sub}`, { tty: sub === 'shell' && args[1] === 'on' })) return 1;
+  if (sub === 'shell') return shellCmd(args.slice(1));
   if (sub === 'local' || sub === 'public' || sub === 'url') return webCmd(args);
   if (sub !== 'current' && sub !== 'rotate') {
     console.error(USAGE);
@@ -47,4 +53,13 @@ async function webCmd(args: string[]): Promise<number> {
     : await webCommand(loadConfig(), value, 'cli');
   console.log(text ?? USAGE);
   return text ? 0 : 1;
+}
+
+async function shellCmd(args: string[]): Promise<number> {
+  const value = args.join(' ');
+  const text = daemonPid()
+    ? await callIpc(paths.sock, { op: 'host-shell', value, host: readHostToken(paths.run) } as any, 45_000)
+    : await shellCommand(value, { cfg: loadConfig(), terminals: new HostTerminals(), by: 'cli', tell: async () => {} });
+  console.log(String(text));
+  return 0;
 }

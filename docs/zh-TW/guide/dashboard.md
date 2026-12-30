@@ -41,8 +41,8 @@ tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽�
 
 | 角色 | 方式 | 可以做 |
 |---|---|---|
-| owner | `tgmux dashboard` 的 token 連結 | 全部，包括主機終端和新增 bot |
-| admin | `admins` 中的使用者用 Mini App 登入 | 所有管理功能 |
+| owner | `tgmux dashboard` 的 token 連結 | 全部，包括[主機終端](#主機終端)、新增 bot，以及[只有主機能決定的事](security.md) |
+| admin | 全域 `admins` 或開啟頁面的那個 bot 的管理員用 Mini App 登入 | 管理功能。只管單一 bot 的管理員只能改那個 bot |
 | viewer | 白名單使用者用 Mini App 登入，且需要 `dashboard.miniApp.viewers: true` | 唯讀頁面 |
 
 ```json
@@ -67,6 +67,29 @@ tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽�
 - **Agents**：可以改 agent 的指令、模型、環境變數、沙箱和模型代理，或複製成新的。指令會在主機上執行，所以只有用 `tgmux dashboard` 連結登入的主機管理者能改。
 - **監控**和**用量**有趨勢圖；主機負載每分鐘記錄一次，保留 24 小時。
 - hub 要先在 `config.json` 設定，才會出現在選單。
+
+## 主機終端
+
+這台主機的 shell，權限等同 daemon 的使用者，用來排錯和手動修復。它能執行任何指令，所以有三道關卡：
+
+1. **只限 token 登入。** 只有 owner（用 `tgmux dashboard` 的連結登入）看得到「終端」頁；從 Telegram 開的管理後台沒有這一頁。
+2. **預設關閉，只能在主機上啟用。** 在主機的終端機（SSH 或本機）執行 `tgmux dashboard shell on <Telegram ID>`，登記一位可以確認的全域管理員（`config.json` 的 `admins`）。bot、管理後台，以及在 bot 會話裡執行的指令都不能啟用。
+3. **每次都要確認。** 按「要求解鎖」後，網頁會顯示一個數字，每位登記過的管理員會收到一張卡片，上面有來源位址和瀏覽器。其中一人要在 3 分鐘內按下相同的數字；按錯就直接拒絕。
+
+解鎖只對那個瀏覽器的登入有效。15 分鐘沒有輸入、滿 2 小時、登出、按「上鎖」或 daemon 重啟，都會重新上鎖。上鎖不會結束 shell 和裡面正在跑的程式，再次解鎖就能回到原來的畫面。
+
+| 指令 | 作用 |
+|---|---|
+| `/dash shell` | 查看自己是否已登記 |
+| `/dash shell lock` | 立刻鎖上所有瀏覽器（卡片上也有按鈕） |
+| `/dash shell off` | 對所有人停用，並結束所有 shell |
+| `tgmux dashboard shell` | 在主機上使用：查看、`on <ID>`、`lock`、`off` |
+
+要求、確認、拒絕、上鎖，以及 shell 的開啟和結束，都會寫進[稽核紀錄](security.md)。輸入的內容可能含有密碼，所以不記錄。如果收到沒有人要求過的卡片，表示有人拿到了 token 連結：請按「拒絕」，並執行 `tgmux dashboard rotate`。
+
+不再是全域管理員的人會自動失去登記。連不上 Telegram 時無法解鎖，請改用 SSH。
+
+這道鎖只保護這一頁。拿到 token 連結的人仍能修改 agent 的指令，也能在會話的可寫終端裡輸入，所以請把這個連結當成 SSH 金鑰保管。
 
 ## 網頁終端
 

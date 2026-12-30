@@ -26,3 +26,8 @@ export function idList(v: unknown): number[] {
 export function ownList(v: unknown): v is number[] {
   return Array.isArray(v) && v.length > 0;
 }
+
+/** Does this agent run in a sandbox for this bot: its own setting, or the bot's assistant mode, which forces one? */
+export function runsSandboxed(cfg: OptCfg & { agents?: Record<string, { sandbox?: unknown }> }, agent: string, bot: string | undefined): boolean {
+  return !!cfg.agents?.[agent]?.sandbox || !!opt(cfg, bot, 'assistantMode');
+}

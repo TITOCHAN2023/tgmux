@@ -41,8 +41,8 @@ With an https `dashboard.publicUrl`, Telegram users can log in through a Mini Ap
 
 | Role | How | Can |
 |---|---|---|
-| owner | Token link from `tgmux dashboard` | Everything, including host terminals and adding bots |
-| admin | Mini App login by a user in `admins` | All management |
+| owner | Token link from `tgmux dashboard` | Everything, including the [host terminal](#host-terminal), adding bots, and [what only the host decides](security.md) |
+| admin | Mini App login by a user in `admins`, global or of the bot it was opened from | Management. An admin of single bots only changes those bots |
 | viewer | Mini App login by an allowed user, only with `dashboard.miniApp.viewers: true` | Read-only pages |
 
 ```json
@@ -67,6 +67,29 @@ Overview, workbench, sessions, closed sessions, terminal, monitor room, history,
 - **Agents**: edit an agent's command, models, environment, sandbox and model proxy, or copy it under a new name. Only the owner (signed in with the link from `tgmux dashboard`) can, because the command runs on the host.
 - **Monitoring** and **usage** have trend charts; host load is sampled once a minute and kept for 24 hours.
 - The hub appears in the menu once it is set up in `config.json`.
+
+## Host terminal
+
+A shell on the host with the permissions of the daemon's user, for troubleshooting and repairs. It runs any command, so it is locked three times:
+
+1. **Token login only.** Only an owner (the link from `tgmux dashboard`) has the Terminal page. The dashboard opened in Telegram does not.
+2. **Off by default, turned on at the host.** `tgmux dashboard shell on <Telegram id>`, typed in a terminal of the host (SSH or local), registers a global admin (`admins` in `config.json`) who can confirm it. The bot, the dashboard and commands run inside a bot session cannot.
+3. **Confirmed each time.** "Ask to unlock" shows a number and sends a card with the asking address and browser to every registered admin. One of them presses the same number within 3 minutes. A wrong number refuses the request.
+
+An unlock counts for that browser session only. It ends after 15 minutes without input, after 2 hours, on logout, with "Lock", and when the daemon restarts. Locking keeps the shells and what runs in them; unlock again to get back.
+
+| Command | Effect |
+|---|---|
+| `/dash shell` | Are you registered? |
+| `/dash shell lock` | Lock every browser now (also a button on the card) |
+| `/dash shell off` | Turn it off for everyone and end all shells |
+| `tgmux dashboard shell` | On the host: show, `on <id>`, `lock`, `off` |
+
+Requests, confirmations, refusals, locks and opened or ended shells are in the [audit log](security.md). What is typed is not recorded, because it may contain passwords. If a card arrives that nobody asked for, somebody has the token link: refuse it and run `tgmux dashboard rotate`.
+
+Somebody who stops being a global admin loses the registration. If Telegram is unreachable the terminal cannot be unlocked; use SSH.
+
+The lock protects this page only. Whoever has the token link can still change agent commands and type into the writable terminals of sessions, so treat the link like an SSH key.
 
 ## Web terminal
 

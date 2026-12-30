@@ -16,6 +16,7 @@ import { escapeHtml } from '../render.js';
 import { t } from '../i18n/index.js';
 import { localeForTarget } from '../i18n/resolve.js';
 import { saveExtraBot } from '../setup.js';
+import { updateConfigFile } from '../pairing.js';
 import { configEvents, type ConfigChangeEvent } from '../config-writer.js';
 import { expandHome } from '../config.js';
 import { botOf, keyOf, type Store, type Target } from '../store.js';
@@ -25,6 +26,8 @@ import { chatSettings as registeredChatSettings, registerChatSetting, type BotAp
 import { registerAgentRoutes } from './agents-api.js';
 import { registerDispatchRoutes } from './dispatch-api.js';
 import { HostTerminals } from './host-terminal.js';
+import { SHELL_CB, ShellGate, type CardState, type ShellRequest } from './shell-gate.js';
+import { shellCommand } from './shell-command.js';
 import { InsightsLedger, type ToolEvent } from './insights.js';
 import { SessionMeta } from './session-meta.js';
 import { miniAppSettings, dashboardSettings } from './settings.js';
@@ -53,6 +56,10 @@ export interface DashboardWiring {
   backend: CoreBackend & { botTokens(): { name: string; token: string }[] };
   /** Extra slash commands: /dash. */
   commands: Record<string, (target: Target, arg: string, userId: number) => Promise<string>>;
+  /** `tgmux dashboard shell …` from the host. */
+  hostShell(arg: string): Promise<string>;
+  /** Buttons handled outside the Manager: hsh (host terminal cards). */
+  callbacks: Record<string, (data: string, userId: number) => Promise<string>>;
   /** Call from each bot's onReady with its raw Bot API. */
   onBotReady(name: string, info: { id: number; username: string; api?: unknown }): void;
   /** After the dashboard started (or failed to). */
@@ -72,6 +79,50 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
   const ids = new Map<string, { id: number; username: string }>();
   const meta = new SessionMeta(path.join(paths.home, 'dashboard-state.json'));
   const hostTerminals = new HostTerminals();
+  const shellUsers = () => (d.cfg.dashboard?.hostTerminal?.users ?? []).map(Number).filter((u) => d.cfg.admins.includes(u));
+
+  /** Private message from the first bot that listens to this person and reaches them. */
+  const reach = async (uid: number, draw: (bot: string) => readonly [string, object?]) => {
+    for (const bot of [primary, ...[...apis.keys()].filter((n) => n !== primary)]) {
+      const api = apis.get(bot);
+      if (!api || !allowedFor(d.cfg, bot).includes(uid)) continue;
+      const m = await api.sendMessage(uid, ...draw(bot)).catch((e: any) => warn(`host terminal message ${bot}/${uid}`, e?.message));
+      if (m) return { api, bot, uid, id: m.message_id as number };
+    }
+    return undefined;
+  };
+
+  /** One card per person; the returned function redraws all of them, in the order of the calls. */
+  const notifyShell = async (to: number[], r: ShellRequest) => {
+    const draw = (uid: number, bot: string, state: CardState, by?: number | 'cli') => {
+      const loc = localeForTarget({ chatId: uid, bot });
+      const text = [
+        t('dashboard.shell.card', undefined, loc),
+        t('dashboard.shell.card.from', { remote: escapeHtml(r.remote), agent: escapeHtml(r.agent || '?') }, loc),
+        t(`dashboard.shell.card.${state}`, { by: by ?? '' }, loc),
+      ].join('\n\n');
+      const btn = (label: string, what: string) => ({ text: label, callback_data: `${SHELL_CB}:${r.id}:${what}` });
+      const rows =
+        state === 'pending' ? [r.choices.map((c) => btn(c, c)), [btn(t('dashboard.shell.btn.deny', undefined, loc), 'no')]]
+        : state === 'open' ? [[btn(t('dashboard.shell.btn.lock', undefined, loc), 'lock')]]
+        : [];
+      return [text, { parse_mode: 'HTML', reply_markup: { inline_keyboard: rows } }] as const;
+    };
+    const cards = (await Promise.all(to.map((uid) => reach(uid, (bot) => draw(uid, bot, 'pending'))))).filter((c) => !!c);
+    if (!cards.length) throw new Error(t('dashboard.shell.noCard'));
+    let last: Promise<unknown> = Promise.resolve();
+    return (state: CardState, by?: number | 'cli') => {
+      last = last.then(() => Promise.all(cards.map((c) => c.api.editMessageText(c.uid, c.id, ...draw(c.uid, c.bot, state, by)).catch((e: any) => warn('host terminal card', e?.message)))));
+    };
+  };
+  const shellGate = new ShellGate({ users: shellUsers, notify: notifyShell });
+  const shell = (arg: string, by: 'cli' | number) =>
+    shellCommand(arg, {
+      cfg: d.cfg, gate: shellGate, terminals: hostTerminals, by,
+      tell: async (uids, text) => {
+        for (const uid of uids) await reach(uid, (bot) => [text(localeForTarget({ chatId: uid, bot })), { parse_mode: 'HTML' }]);
+      },
+    });
   const insights = new InsightsLedger(path.join(paths.home, 'insights'));
   const primary = d.specs[0].name;
   const sessionById = (id: string) => d.manager.listSessions().find((s) => s.id === id);
@@ -82,7 +133,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     bots: () => bots(),
     chats: () => chats(),
     sessions: () => d.manager.listSessions(),
-    deliver: async (target, text, by) => ({ sessionId: (await sendAs(target, text, by))?.sessionId }),
+    deliver: async (target, text, by, uid) => ({ sessionId: (await sendAs(target, text, by, uid))?.sessionId }),
   });
 
   // ---- built-in per-chat settings (群組 page); package B registers more.
@@ -215,8 +266,8 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
   };
 
   /** Same path as a Telegram message; the chat sees who sent it from the dashboard. */
-  const sendAs = (target: Target, text: string, by: string) =>
-    d.manager.onMessage({ target, text, auto: { notice: t('dashboard.wiring.sentNotice', { by: escapeHtml(by), text: escapeHtml(text.length > 600 ? text.slice(0, 600) + '…' : text) }, localeForTarget(target)) } });
+  const sendAs = (target: Target, text: string, by: string, userId?: number) =>
+    d.manager.onMessage({ target, text, ...(userId ? { fromId: userId } : {}), auto: { notice: t('dashboard.wiring.sentNotice', { by: escapeHtml(by), text: escapeHtml(text.length > 600 ? text.slice(0, 600) + '…' : text) }, localeForTarget(target)) } });
 
   const counts = () => {
     const list = d.manager.listSessions();
@@ -237,10 +288,10 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
       if (!s) throw new Error(t('dashboard.wiring.noSession'));
       return (await d.manager.command(s.target, 'restart', '')) ?? t('dashboard.wiring.restarted');
     },
-    sendToSession: async (id, text, by) => {
+    sendToSession: async (id, text, by, uid) => {
       const s = sessionById(id);
       if (!s) throw new Error(t('dashboard.wiring.noSession'));
-      const r = await sendAs(s.target, text, by);
+      const r = await sendAs(s.target, text, by, uid);
       return { sessionId: r?.sessionId ?? id };
     },
     renameById: async (id, title) => {
@@ -248,7 +299,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
       if (!s) throw new Error(t('dashboard.wiring.noSession'));
       return (await d.manager.command(s.target, 'rename', title)) ?? '';
     },
-    startSession: async (target, text, by) => ({ sessionId: (await sendAs(target, text, by))?.sessionId }),
+    startSession: async (target, text, by, uid) => ({ sessionId: (await sendAs(target, text, by, uid))?.sessionId }),
     // attentionOf comes from the Manager itself (the backend object is merged into it).
     sessionMeta: meta,
     bots,
@@ -272,6 +323,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
         .slice(0, limit);
     },
     hostTerminals,
+    shellGate,
     insights,
     monitorHistory: trend,
   };
@@ -311,6 +363,19 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     }
   };
   const onAdmins = () => {
+    // Whoever stops being an admin has to be registered on the host again.
+    const users = d.cfg.dashboard?.hostTerminal?.users;
+    if (users?.some((u) => !d.cfg.admins.includes(Number(u)))) {
+      const keep = shellUsers();
+      d.cfg.dashboard!.hostTerminal!.users = keep;
+      try {
+        updateConfigFile((raw) => {
+          if (raw.dashboard?.hostTerminal) raw.dashboard.hostTerminal.users = keep;
+        });
+      } catch (e: any) {
+        warn('host terminal registrations', e?.message);
+      }
+    }
     for (const name of apis.keys()) void setMenu(name);
   };
 
@@ -319,7 +384,11 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     const admin = adminsFor(d.cfg, bot).includes(userId) || d.cfg.admins.includes(userId);
     const viewer = miniAppSettings(d.cfg).viewers && (allowedFor(d.cfg, bot).includes(userId) || d.cfg.allowedUsers.includes(userId));
     if (!admin && !viewer) return t('dashboard.dash.adminsOnly');
-    if (arg.trim()) return admin ? escapeHtml((await webCommand(d.cfg, arg, `tg:${userId}`)) ?? t('dashboard.url.usage')) : t('dashboard.dash.adminsOnly');
+    if (/^shell\b/i.test(arg.trim())) {
+      return shell(arg.trim().slice(5), userId);
+    }
+    // How the host is reached from outside: not for the admins of a single bot.
+    if (arg.trim()) return d.cfg.admins.includes(userId) ? escapeHtml((await webCommand(d.cfg, arg, `tg:${userId}`)) ?? t('dashboard.url.usage')) : t('dashboard.dash.adminsOnly');
     const url = miniAppUrl(d.cfg);
     if (!url) {
       return admin
@@ -339,6 +408,8 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
   return {
     backend,
     commands: { dash },
+    hostShell: (arg) => shell(arg, 'cli'),
+    callbacks: { [SHELL_CB]: async (data, userId) => shellGate.callback(data, userId) },
     onBotReady(name, info) {
       ids.set(name, { id: info.id, username: info.username });
       if (info.api) apis.set(name, info.api as BotApi);
@@ -366,6 +437,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
     },
     stop() {
       setRebind(undefined);
+      shellGate.lock();
       watcher.stop();
       trend.stop();
       accessEvents.off('admins', onAdmins);

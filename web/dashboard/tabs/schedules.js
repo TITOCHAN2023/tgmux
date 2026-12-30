@@ -106,6 +106,10 @@ function openForm(s) {
   set('f-calendar', s?.workdays && s.workdays !== 'default' ? s.workdays : '');
   set('f-deadline', '');
   set('f-if', s?.precondition);
+  for (const id of ['f-if', 'f-iftimeout']) {
+    $(id).disabled = !can.owner();
+    $(id).title = can.owner() ? '' : t('forms.ownerOnly');
+  }
   set('f-iftimeout', s?.ifTimeoutMs ? `${Math.round(s.ifTimeoutMs / 1000)}s` : '');
   set('f-model', s?.model);
   set('f-notify', s ? s.notifyAfter : '');
@@ -164,8 +168,7 @@ function readForm() {
     newTopic: $('f-newtopic').checked,
     workdays: $('f-workdays').checked,
     calendar: v('f-calendar'),
-    precondition: v('f-if'),
-    ifTimeout: v('f-iftimeout'),
+    ...(can.owner() ? { precondition: v('f-if'), ifTimeout: v('f-iftimeout') } : {}),
     agent: $('f-agent').value,
     model: v('f-model'),
     onMessage: v('f-onmsg'),

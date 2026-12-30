@@ -19,7 +19,7 @@ async function load() {
         el('td', { text: s.enabled ? t('skills.state.enabled') : t('skills.state.disabled') }),
         el('td', { class: 'actions' },
           el('button', { class: 'link', text: s.enabled ? t('common.disable') : t('common.enable'), disabled: !can.admin(), onclick: async () => (await act(() => api(`/api/skills/${encodeURIComponent(s.name)}/toggle`, { method: 'POST', body: { enabled: !s.enabled } })), load()) }),
-          s.source.kind === 'git' ? el('button', { class: 'link', text: t('common.update'), disabled: !can.admin(), onclick: async () => (await act(() => api(`/api/skills/${encodeURIComponent(s.name)}/update`, { method: 'POST' }), t('skills.updated')), load()) }) : null,
+          s.source.kind === 'git' ? el('button', { class: 'link', text: t('common.update'), disabled: !can.owner(), onclick: async () => (await act(() => api(`/api/skills/${encodeURIComponent(s.name)}/update`, { method: 'POST' }), t('skills.updated')), load()) }) : null,
           el('button', { class: 'link danger', text: t('skills.remove'), disabled: !can.admin(), onclick: async () => confirm(t('skills.removeConfirm', { name: s.name })) && (await act(() => api(`/api/skills/${encodeURIComponent(s.name)}/remove`, { method: 'POST' }), t('skills.removed')), load()) }),
         ),
       ),
@@ -29,7 +29,7 @@ async function load() {
   const src = el('input', { placeholder: t('skills.src.placeholder'), size: 48 });
   const ref = el('input', { placeholder: t('skills.ref.placeholder'), size: 16 });
   ui.body.replaceChildren(...[
-    can.admin() ? el('div', { class: 'box' }, el('h2', { text: t('skills.installTitle') }), el('div', { class: 'grid2' }, field(t('common.source'), kind), field(t('skills.field.location'), src), field(t('skills.field.version'), ref)), el('div', { class: 'buttons' }, el('button', { class: 'primary', text: t('common.install'), onclick: async () => {
+    can.owner() ? el('div', { class: 'box' }, el('h2', { text: t('skills.installTitle') }), el('div', { class: 'grid2' }, field(t('common.source'), kind), field(t('skills.field.location'), src), field(t('skills.field.version'), ref)), el('div', { class: 'buttons' }, el('button', { class: 'primary', text: t('common.install'), onclick: async () => {
       const source = kind.value === 'git' ? { kind: 'git', url: src.value.trim(), ...(ref.value.trim() ? { ref: ref.value.trim() } : {}) } : { kind: 'dir', path: src.value.trim() };
       if (await act(() => api('/api/skills/install', { method: 'POST', body: { source } }), t('skills.installed'))) load();
     } }))) : null,

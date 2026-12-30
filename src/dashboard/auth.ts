@@ -119,20 +119,27 @@ export class TokenSource {
 
 // ---------------------------------------------------------------- browser session cookie
 
-/** Cookie value: `v1.<issuedAtSeconds>.<hmac>`. Stateless; dies with the token. */
+/**
+ * Cookie value: `v1.<issuedAtSeconds>.<random>.<hmac>`. Stateless; dies with the token. The random part
+ * keeps one browser's cookie unknown to others who have the token. Cookies from older versions have none.
+ */
 export function mintSessionCookie(token: string, now = Date.now()): string {
-  const iat = Math.floor(now / 1000);
-  return `v1.${iat}.${hmac(token, `session:${iat}`)}`;
+  const body = `${Math.floor(now / 1000)}.${crypto.randomBytes(16).toString('base64url')}`;
+  return `v1.${body}.${hmac(token, `session:${body}`)}`;
 }
+
+const SESSION_RE = /^v1\.((\d{1,12})(\.[A-Za-z0-9_-]{22})?)\.([A-Za-z0-9_-]{43})$/;
+
+export const hasNonce = (value: string): boolean => !!SESSION_RE.exec(value)?.[3];
 
 export function verifySessionCookie(token: string | null, value: string | undefined, now = Date.now()): boolean {
   if (!token || !value) return false;
-  const m = /^v1\.(\d{1,12})\.([A-Za-z0-9_-]{43})$/.exec(value);
+  const m = SESSION_RE.exec(value);
   if (!m) return false;
-  const iat = Number(m[1]);
+  const iat = Number(m[2]);
   const nowS = Math.floor(now / 1000);
   if (iat > nowS + 60 || nowS - iat > COOKIE_MAX_AGE_S) return false;
-  return safeEqual(m[2], hmac(token, `session:${iat}`));
+  return safeEqual(m[4], hmac(token, `session:${m[1]}`));
 }
 
 export function buildSetCookie(value: string, secure: boolean): string {
@@ -219,11 +226,13 @@ export interface TermGrant {
   /** Expiry, ms since epoch. */
   exp: number;
   nonce: string;
+  /** Telegram user it was made for: void once that person may not use the bot any more. */
+  uid?: number;
 }
 
 /** `t1.<base64url(json)>.<hmac>`; keyed by the admin token so rotation revokes it. */
-export function mintTermGrant(token: string, sid: string, scope: TermScope, ttlMs: number, now = Date.now()): { grant: string; exp: number } {
-  const g: TermGrant = { sid, scope, exp: now + ttlMs, nonce: crypto.randomBytes(9).toString('base64url') };
+export function mintTermGrant(token: string, sid: string, scope: TermScope, ttlMs: number, now = Date.now(), uid?: number): { grant: string; exp: number } {
+  const g: TermGrant = { sid, scope, exp: now + ttlMs, nonce: crypto.randomBytes(9).toString('base64url'), ...(uid ? { uid } : {}) };
   const payload = Buffer.from(JSON.stringify(g)).toString('base64url');
   return { grant: `t1.${payload}.${hmac(token, `term:${payload}`)}`, exp: g.exp };
 }

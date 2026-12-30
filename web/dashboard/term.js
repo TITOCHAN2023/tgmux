@@ -8,7 +8,7 @@ applyI18n();
   const $ = (id) => document.getElementById(id);
   const sid = location.pathname.split('/').pop();
   const store = `tgmux-term-${sid}`;
-  // /host/<name>: owner-only host shell; /term/<uuid>: a session's CLI.
+  // /host/<name>: host shell (locked, src/dashboard/shell-gate.ts); /term/<uuid>: a session's CLI.
   const wsPath = location.pathname.startsWith('/host/') ? `/ws/host/${sid}` : `/ws/term/${sid}`;
   // Embedded in the workbench / monitor room: no page chrome.
   if (new URLSearchParams(location.search).has('embed')) document.documentElement.classList.add('embed');
@@ -191,6 +191,7 @@ applyI18n();
     expired: t('term.reason.expired'),
     session_closed: t('term.reason.sessionClosed'),
     no_terminal: t('term.reason.noTerminal'),
+    shell_locked: t('term.reason.shellLocked'),
     auth_timeout: t('term.reason.authTimeout'),
   };
 
@@ -226,6 +227,9 @@ applyI18n();
       setMode(false);
       $('mode').textContent = t('term.mode.disconnected');
       const reason = closedFor || ev.reason;
+      closedFor = '';
+      // The host terminal may be unlocked again from another tab: keep trying.
+      if (reason === 'shell_locked') setTimeout(connect, 3000);
       if (REASONS[reason]) {
         $('status').textContent = REASONS[reason];
         return;

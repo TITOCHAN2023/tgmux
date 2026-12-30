@@ -80,6 +80,10 @@ export function parseOptions(raw: string[]): DecisionOption[] {
   return out;
 }
 
+let current: DecisionStore | undefined;
+/** Bot that asked for a decision (dashboard/scope.ts). */
+export const decisionBot = (id: string): string | undefined => current?.get(id)?.bot;
+
 export class DecisionService {
   readonly store: DecisionStore;
 
@@ -374,6 +378,7 @@ export class DecisionService {
 
   registerApi(): void {
     const view = (x: Decision) => ({ ...x, activeSession: this.d.sessionActive(x.sessionId) });
+    current = this.store;
     registerRoutes('/api/decisions', [
       { method: 'GET', path: '', role: 'viewer', handler: (c) => ({ decisions: this.list({ state: c.url.searchParams.get('state') ?? 'all' }).map(view), steward: this.steward ? { bot: this.stewardBot, chatId: this.steward.chatId ?? null } : null }) },
       {

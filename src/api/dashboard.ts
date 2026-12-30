@@ -62,11 +62,13 @@ function hookRoutes(d: DashboardRouteDeps): RouteDef[] {
   const checkEvent = (ev: unknown) => {
     if (!d.hooks.view().events.includes(String(ev))) throw new ApiError(400, t('dashboard.ext.noEvent'), { field: 'event' });
   };
+  // A hook runs a command on the host: adding or changing one needs the token login.
   return [
     { method: 'GET', path: '', handler: () => d.hooks.view() },
     {
       method: 'POST',
       path: '',
+      role: 'owner',
       body: true,
       handler: (c) =>
         wrap(() => {
@@ -81,6 +83,7 @@ function hookRoutes(d: DashboardRouteDeps): RouteDef[] {
     {
       method: 'POST',
       path: '/:id/update',
+      role: 'owner',
       body: true,
       handler: (c) =>
         wrap(() => {
@@ -111,6 +114,7 @@ function hookRoutes(d: DashboardRouteDeps): RouteDef[] {
     {
       method: 'POST',
       path: '/:id/delete',
+      role: 'owner',
       handler: (c) =>
         wrap(() => {
           let found = false;
@@ -120,7 +124,7 @@ function hookRoutes(d: DashboardRouteDeps): RouteDef[] {
           return { ok: true };
         }),
     },
-    { method: 'POST', path: '/:id/test', handler: (c) => wrap(() => d.hooks.test(c.params.id)) },
+    { method: 'POST', path: '/:id/test', role: 'owner', handler: (c) => wrap(() => d.hooks.test(c.params.id)) },
   ];
 }
 
@@ -184,7 +188,9 @@ function connectorRoutes(d: DashboardRouteDeps): RouteDef[] {
     },
     {
       method: 'POST',
+      // A token or webhook keeps working after its maker is gone, and rotating shows the secret.
       path: '',
+      role: 'owner',
       body: true,
       handler: (c) =>
         wrap(() => {
@@ -218,6 +224,7 @@ function connectorRoutes(d: DashboardRouteDeps): RouteDef[] {
     {
       method: 'POST',
       path: '/:id/rotate',
+      role: 'owner',
       handler: (c) =>
         wrap(() => {
           const id = c.params.id;
@@ -229,6 +236,7 @@ function connectorRoutes(d: DashboardRouteDeps): RouteDef[] {
     {
       method: 'POST',
       path: '/:id/toggle',
+      role: 'owner',
       body: true,
       handler: (c) =>
         wrap(() => {
@@ -278,6 +286,7 @@ function skillRoutes(d: DashboardRouteDeps): RouteDef[] {
     {
       method: 'POST',
       path: '/install',
+      role: 'owner',
       body: true,
       handler: (c) =>
         wrap(() => {
@@ -291,7 +300,7 @@ function skillRoutes(d: DashboardRouteDeps): RouteDef[] {
         }),
     },
     { method: 'POST', path: '/:name/toggle', body: true, handler: (c) => wrap(() => (d.skills.toggle(c.params.name, !!c.body?.enabled), audit('skills.toggle', { name: c.params.name, by: who(c) }), { ok: true })) },
-    { method: 'POST', path: '/:name/update', handler: (c) => wrap(() => (d.skills.update(c.params.name), audit('skills.update', { name: c.params.name, by: who(c) }), { ok: true })) },
+    { method: 'POST', path: '/:name/update', role: 'owner', handler: (c) => wrap(() => (d.skills.update(c.params.name), audit('skills.update', { name: c.params.name, by: who(c) }), { ok: true })) },
     {
       method: 'POST',
       path: '/:name/remove',
@@ -353,7 +362,17 @@ function triggerRoutes(d: DashboardRouteDeps): Record<string, RouteDef[]> {
   };
   return {
     '/api/trigger': [
-      { method: 'POST', path: '', body: true, maxBody: 512 * 1024, handler: (c) => call(() => d.triggers.trigger(c.body, actor)) },
+      {
+        method: 'POST',
+        path: '',
+        body: true,
+        maxBody: 512 * 1024,
+        handler: (c) => {
+          const o = c.body?.options;
+          if (c.who.role !== 'owner' && (o?.env !== undefined || o?.workingDir !== undefined)) throw new ApiError(403, t('dashboard.api.needOwner'));
+          return call(() => d.triggers.trigger(c.body, actor));
+        },
+      },
       {
         method: 'GET',
         path: '/:id',
