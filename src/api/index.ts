@@ -119,7 +119,7 @@ export function createIntegrations(d: IntegrationDeps): Integrations {
     home: d.home,
     store,
     agents: d.cfg.agents,
-    bots: d.bots,
+    get bots() { return d.bots; }, // a bot may be added while running
     primaryBot: d.primaryBot,
     onMessage: (msg: InboundMessage) => m.onMessage(msg),
     busy,

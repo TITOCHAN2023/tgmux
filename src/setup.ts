@@ -8,6 +8,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { Writable } from 'node:stream';
 import { audit } from './audit.js';
+import { addBotToDaemon } from './bot-add.js';
 import { resolveBots } from './bots.js';
 import { ensureHome, expandHome, loadConfig, loadToken, paths, secrets, storeBotToken, writeDefaultConfig, type BotConfig, type Config } from './config.js';
 import { privacyHint } from './introduce.js';
@@ -346,6 +347,9 @@ export interface SetupDeps {
   /** `tgmux service install` (also writes $TGMUX_HOME/env). Optional so older callers keep working. */
   serviceInstall?: () => number;
   serviceInstalled?: () => boolean;
+  daemonPid?: () => number | null | undefined;
+  /** Tell the running daemon about a new bot; rejects when it cannot start it. */
+  bringOnline?: (name: string) => Promise<unknown>;
 }
 
 const DEFAULT_DEPS: SetupDeps = { checkToken: (t) => checkBotToken(t, 15), startDaemon, serviceInstall: () => serviceInstall(), serviceInstalled };
@@ -397,10 +401,18 @@ export function saveExtraBot(cfg: Config, name: string, token: string, agent?: s
   return { secret: spec.tokenSecret, bots };
 }
 
-function addBotDone(name: string, secret: string, username?: string, canReadAll?: boolean): void {
+async function addBotDone(deps: SetupDeps, name: string, secret: string, username?: string, canReadAll?: boolean): Promise<void> {
   console.log(username ? t('cli.setup.botAddedAs', { name, username, secret }) : t('cli.setup.botAdded', { name, secret }));
   if (canReadAll === false) console.log(t('cli.setup.privacyOn', { hint: privacyHint() }));
-  console.log(t('cli.setup.botNext', { start: daemonPid() ? t('cli.setup.botNextRestart') : t('cli.setup.botNextStart') }));
+  if (!(deps.daemonPid ?? daemonPid)()) return console.log(t('cli.setup.botNext', { start: t('cli.setup.botNextStart') }));
+  try {
+    await (deps.bringOnline ?? addBotToDaemon)(name);
+  } catch (e: any) {
+    console.log(t('cli.addBot.failed', { name, error: e?.message || e }));
+    return console.log(t('cli.setup.botNext', { start: t('cli.setup.botNextRestart') }));
+  }
+  console.log(t('cli.addBot.online', { name }));
+  console.log(t('cli.addBot.next'));
 }
 
 async function addBotNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps): Promise<number> {
@@ -447,7 +459,7 @@ async function addBotNonInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps)
     canReadAll = r.canReadAll;
   }
   const { secret } = saveExtraBot(cfg, name, token, f.agent, f.cwd);
-  addBotDone(name.toLowerCase(), secret, username, canReadAll);
+  await addBotDone(deps, name.toLowerCase(), secret, username, canReadAll);
   return 0;
 }
 
@@ -507,7 +519,7 @@ async function addBotInteractive(f: SetupFlags, cfg: Config, deps: SetupDeps, pr
     console.log(`\n${t('cli.setup.botCwdQuestion', { name })}`);
     const cwd = await askCwd(p, f.cwd || rawDefaultCwd() || '~');
     const { secret } = saveExtraBot(cfg, name, token, agent, cwd === rawDefaultCwd() ? undefined : cwd);
-    addBotDone(name, secret, username, canReadAll);
+    await addBotDone(deps, name, secret, username, canReadAll);
     return 0;
   } catch (e: any) {
     console.error(`\n${e?.message || e}`);

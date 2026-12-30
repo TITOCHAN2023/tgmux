@@ -171,3 +171,45 @@ test('the systemd unit leaves the sessions alone on restart; older units are rec
   assert.equal(S.unitKillsSessions('process'), false);
   assert.equal(S.unitKillsSessions(''), false);
 });
+
+test('adding a bot: a running daemon takes it at once, else the message says what to do', async () => {
+  const add = (x: object) => quiet(() => U.runSetup(['-y', '--add-bot', 'codex', '--token', B], { ...deps, ...x }));
+  const reset = () => fs.writeFileSync(paths.config, JSON.stringify({ locale: 'en', defaultAgent: 'claude', defaultCwd: home, allowedUsers: [1], admins: [1] }));
+  const asked: string[] = [];
+  const on = await add({ daemonPid: () => 1, bringOnline: async (n: string) => void asked.push(n) });
+  assert.deepEqual(asked, ['codex']);
+  assert.match(on.out, /online/);
+  assert.doesNotMatch(on.out, /tgmux restart/);
+  reset();
+  const failed = await add({ daemonPid: () => 1, bringOnline: async () => { throw new Error('no answer'); } });
+  assert.equal(failed.r, 0, 'it is saved');
+  assert.match(failed.out, /no answer[\s\S]*tgmux restart/);
+  reset();
+  const off = await add({ daemonPid: () => undefined, bringOnline: async () => assert.fail('no daemon to ask') });
+  assert.match(off.out, /tgmux start -d/);
+});
+
+test('bot-add: the daemon keeps its bots when a start fails, refuses one that is there, and takes a retry', async () => {
+  const { botAdder } = await import('../src/bot-add.ts');
+  fs.writeFileSync(paths.config, JSON.stringify({ locale: 'en', defaultAgent: 'claude', bots: [{ name: 'main' }, { name: 'codex', admins: ['7'] }, { name: 'twin' }, { name: 'odd', defaultAgent: 'nope' }] }));
+  secrets().set('bot-token-codex', B);
+  secrets().set('bot-token-twin', A2);
+  secrets().set('bot-token-odd', tok(333333333));
+  const cfg: any = { agents: { claude: {} } };
+  const specs = resolveBots(cfg);
+  const tokens = new Map([['main', A]]);
+  const gone: string[] = [];
+  let fail = true;
+  const add = botAdder({ cfg, specs, tokens, forget: (n) => void gone.push(n), check: deps.checkToken, start: async (_s, token) => { if (fail) throw new Error(`boom ${token}`); } });
+  await assert.rejects(add('codex'), (e: Error) => /boom/.test(e.message) && !e.message.includes(B));
+  assert.deepEqual([specs.map((s) => s.name), [...tokens.keys()], cfg.bots, gone], [['main'], ['main'], undefined, ['codex']]);
+  await assert.rejects(add('twin'), /main/, 'the main bot under another name');
+  await assert.rejects(add('odd'), /nope/);
+  await assert.rejects(add('main'));
+  fail = false;
+  const both = await Promise.allSettled([add('Codex'), add('codex')]);
+  assert.deepEqual(both.map((x) => x.status), ['fulfilled', 'rejected'], 'started once');
+  assert.deepEqual(specs.map((s) => s.name), ['main', 'codex']);
+  assert.deepEqual(cfg.bots, [{ name: 'main' }, { name: 'codex', admins: [7] }]);
+  for (const n of ['twin', 'odd']) secrets().delete(`bot-token-${n}`);
+});

@@ -17,7 +17,7 @@
 - `/sessions`、`/resume` 和 `/fork` 只看得到、也只能恢復目前這個 bot 的會話；`/cot` 和 `/usage` 也是依 bot 計算。
 - 沒有 `bots` 欄位時，行為和以前一樣。
 - 每個 bot 的欄位：`name`、`tokenSecret`、`defaultAgent`、`defaultCwd`、`allowedUsers`、`admins`、`allowedBots`、`locale`、`capabilities`、`description`、`groupCreation`（[群組](groups.md)），加上任何[聊天選項](configuration.md#聊天選項)。
-- 新增 bot 最簡單的方式：`tgmux setup --add-bot`（互動式），或 `tgmux setup -y --add-bot codex --token-stdin --agent codex < token.txt`。它會驗證 token，存成 `bot-token-<name>`，把 bot 加進 `bots`（之前沒有 `bots` 時，既有的 bot 會記為 `main`），並提醒你隱私模式的事；之後請執行 `tgmux restart`。`tgmux setup` 結尾也會問你要不要再加一個 bot。
+- 新增 bot 最簡單的方式：`tgmux setup --add-bot`（互動式），或 `tgmux setup -y --add-bot codex --token-stdin --agent codex < token.txt`。它會驗證 token，存成 `bot-token-<name>`，把 bot 加進 `bots`（之前沒有 `bots` 時，既有的 bot 會記為 `main`），並提醒你隱私模式的事。執行中的 daemon 會直接連上新 bot，其他 bot 和會話不中斷。如果失敗，會顯示原因，再用 `tgmux restart` 讓它上線；刪除 bot、更換 token、手動編輯 `bots`，或使用 `hub.primary` 時，也仍要重啟。`tgmux setup` 結尾也會問你要不要再加一個 bot。
 
 ## 交接
 

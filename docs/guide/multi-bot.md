@@ -17,7 +17,7 @@ One daemon can run multiple Telegram bots at the same time, each bound to a diff
 - `/sessions`, `/resume` and `/fork` only see and restore sessions of the current bot; `/cot` and `/usage` are also computed per bot.
 - Without a `bots` field, behavior is the same as before.
 - Per-bot fields: `name`, `tokenSecret`, `defaultAgent`, `defaultCwd`, `allowedUsers`, `admins`, `allowedBots`, `locale`, `capabilities`, `description`, `groupCreation` ([Groups](groups.md)), plus any [chat option](configuration.md#chat-options).
-- The easiest way to add a bot: `tgmux setup --add-bot` (interactive), or `tgmux setup -y --add-bot codex --token-stdin --agent codex < token.txt`. It validates the token, stores it as `bot-token-<name>`, adds the bot to `bots` (when there was no `bots` before, the existing bot is recorded as `main`), and reminds you about privacy mode; run `tgmux restart` afterwards. At its end, `tgmux setup` also asks whether to add another bot.
+- The easiest way to add a bot: `tgmux setup --add-bot` (interactive), or `tgmux setup -y --add-bot codex --token-stdin --agent codex < token.txt`. It validates the token, stores it as `bot-token-<name>`, adds the bot to `bots` (when there was no `bots` before, the existing bot is recorded as `main`), and reminds you about privacy mode. A running daemon connects the new bot at once: the other bots and their sessions are not interrupted. If that fails, the reason is shown and `tgmux restart` brings it online; a restart is also needed after removing a bot, changing a token, or editing `bots` by hand, and with `hub.primary`. At its end, `tgmux setup` also asks whether to add another bot.
 
 ## Handoffs
 

@@ -24,7 +24,8 @@ import { botOf, keyOf, setPrimaryBot, Store, type SessionRec, type Target } from
 import { hostOnlyCommand, refuseBot } from './host-only.js';
 import { runsSandboxed } from './access/opts.js';
 import type { Transport } from './transport.js';
-import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots } from './bots.js';
+import { botAdder } from './bot-add.js';
+import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots, type BotSpec } from './bots.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
 import { escapeHtml } from './render.js';
 import { t } from './i18n/index.js';
@@ -367,6 +368,8 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   fs.rmSync(stopMarker(), { force: true });
 
   let stop: () => Promise<void>;
+  // `tgmux setup --add-bot`: only a daemon that polls Telegram can take one while running.
+  let addBot: (name: string) => Promise<unknown> = async () => { throw new Error(t('cli.addBot.unsupported')); };
 
   // ---- multi-bot: one Manager for all bots; transports are routed by target.bot (src/bots.ts).
   const tokens = new Map<string, string>();
@@ -498,7 +501,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
 
   // ---- workflow (src/workflow/wiring.ts): DAG engine, drafts, /workflow, wf: buttons, IPC, dashboard routes
   const wfDir = workflowsDir(cfg, paths.home);
-  const wf = makeWorkflowWiring({ cfg, home: paths.home, dir: wfDir, bots: specs.map((sp) => ({ name: sp.name, agent: sp.defaultAgent ?? cfg.defaultAgent, description: sp.description })), manager, router });
+  const wf = makeWorkflowWiring({ cfg, home: paths.home, dir: wfDir, get bots() { return specs.map((sp) => ({ name: sp.name, agent: sp.defaultAgent ?? cfg.defaultAgent, description: sp.description })); }, manager, router });
   wf.registerRoutes(workflowRouteRegistry);
 
   // ---- /g group creation (src/group/): one requirement = one topic / group
@@ -590,7 +593,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     tx: router,
     home: paths.home,
     runDir: paths.run,
-    bots: specs.map((sp) => sp.name),
+    get bots() { return specs.map((sp) => sp.name); },
     primaryBot: specs[0].name,
     botDefaults: (b) => specs.find((sp) => sp.name === b) ?? {},
     canPost: (b, chatId) => botHub.runtime(b)?.canPost?.(chatId) ?? Promise.resolve(undefined),
@@ -694,52 +697,57 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       process.off('SIGTERM', standbyExit);
       process.off('SIGINT', standbyExit);
     }
+    const startBot = async (sp: BotSpec, token: string) => {
+      stops.push(
+        await runTelegram(cfg, token, (tx) => (router.add(sp.name, tx), manager), {
+          wrapTransport: (tx) => wrap(sp.name, chat.wrap(sp.name, tx)),
+          onInbound: (m) => recordInbound(sp.name, m),
+          onPollConflict: () => leaders.get(historyBot(sp.name))?.conflict(),
+          onChatMoved: (from, to) => history?.chatMoved(from, to),
+          bot: { name: sp.name, allowedUsers: sp.allowedUsers, allowedBots: sp.allowedBots, ownIds: () => botHub.ownIds() },
+          commands,
+          transcribe: integ.transcribe, // ---- integrations (src/voice/)
+          // data: inline buttons outside the Manager (schedule claim).
+          callbacks: {
+            adp: integ.callbacks.adp, // ---- integrations (/adopt picker)
+            ...ext.callbacks, // ---- extensions: dc (decision cards)
+            ...dash2.callbacks, // ---- dashboard2: hsh (host terminal cards)
+            wf: wf.callback, // ---- workflow (gates, blocked nodes, drafts)
+            sch: async (data, userId) => {
+              const m = data.match(/^sch:claim:([0-9a-f]{8})$/);
+              if (!m) return t('cli.schedule.badButton');
+              const v = claimSchedule(scheduler, m[1], userId, policy);
+              await router.send(v.target, escapeHtml(withTargetLocale(v.target, () => t('cli.schedule.claimed', { id: v.id, userId })))).catch(() => {});
+              return t('cli.schedule.claimedToast', { id: v.id });
+            },
+          },
+          buttonOwner: (data) => {
+            const own = manager.buttonOwner(data);
+            return own ? { bot: botOf(own), chatId: own.chatId } : (chat.buttonOwner(data) ?? wf.buttonOwner(data) ?? integ.buttonOwner(data));
+          },
+          onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), integ.registerBot(sp.name, info), chat.onBotReady(sp.name, info)),
+          chat: chat.tgHooks(sp.name),
+          ...ext.tgHooks(sp.name), // ---- extensions: plugin commands in the menu
+          addressed: (t, raw, from) => groupSvc.addressed(t, raw, from),
+          topicCreated: (tg, name, uid) => groupSvc.topicCreated(tg, name, uid),
+          topicState: (tg, state) => groupSvc.topicState(tg, state),
+          route: (m) => wf.route(m) || groupSvc.route(m), // ---- workflow: ✏️ edit replies first
+          lifecycle: false,
+        }),
+      );
+    };
     for (const sp of specs) {
       const token = tokens.get(sp.name);
       if (!token) continue;
       try {
-        stops.push(
-          await runTelegram(cfg, token, (tx) => (router.add(sp.name, tx), manager), {
-            wrapTransport: (tx) => wrap(sp.name, chat.wrap(sp.name, tx)),
-            onInbound: (m) => recordInbound(sp.name, m),
-            onPollConflict: () => leaders.get(historyBot(sp.name))?.conflict(),
-            onChatMoved: (from, to) => history?.chatMoved(from, to),
-            bot: { name: sp.name, allowedUsers: sp.allowedUsers, allowedBots: sp.allowedBots, ownIds: () => botHub.ownIds() },
-            commands,
-            transcribe: integ.transcribe, // ---- integrations (src/voice/)
-            // data: inline buttons outside the Manager (schedule claim).
-            callbacks: {
-              adp: integ.callbacks.adp, // ---- integrations (/adopt picker)
-              ...ext.callbacks, // ---- extensions: dc (decision cards)
-              ...dash2.callbacks, // ---- dashboard2: hsh (host terminal cards)
-              wf: wf.callback, // ---- workflow (gates, blocked nodes, drafts)
-              sch: async (data, userId) => {
-                const m = data.match(/^sch:claim:([0-9a-f]{8})$/);
-                if (!m) return t('cli.schedule.badButton');
-                const v = claimSchedule(scheduler, m[1], userId, policy);
-                await router.send(v.target, escapeHtml(withTargetLocale(v.target, () => t('cli.schedule.claimed', { id: v.id, userId })))).catch(() => {});
-                return t('cli.schedule.claimedToast', { id: v.id });
-              },
-            },
-            buttonOwner: (data) => {
-              const own = manager.buttonOwner(data);
-              return own ? { bot: botOf(own), chatId: own.chatId } : (chat.buttonOwner(data) ?? wf.buttonOwner(data) ?? integ.buttonOwner(data));
-            },
-            onReady: (info) => (botHub.register({ spec: sp, ...info }), groupSvc.registerBot(sp.name, info), dash2.onBotReady(sp.name, info), integ.registerBot(sp.name, info), chat.onBotReady(sp.name, info)),
-            chat: chat.tgHooks(sp.name),
-            ...ext.tgHooks(sp.name), // ---- extensions: plugin commands in the menu
-            addressed: (t, raw, from) => groupSvc.addressed(t, raw, from),
-            topicCreated: (tg, name, uid) => groupSvc.topicCreated(tg, name, uid),
-            topicState: (tg, state) => groupSvc.topicState(tg, state),
-            route: (m) => wf.route(m) || groupSvc.route(m), // ---- workflow: ✏️ edit replies first
-            lifecycle: false,
-          }),
-        );
+        await startBot(sp, token);
       } catch (e: any) {
         if (sp.primary) throw e;
         warn(`bot ${sp.name} failed to start: ${e?.message || e}`);
       }
     }
+    // With hub leases a second daemon may hold this bot's: taking one more is left to a restart.
+    if (!cfg.hub?.primary?.enabled) addBot = botAdder({ cfg, specs, tokens, start: startBot, forget: (name) => router.remove(name) });
     // Release the lease only after our pollers stopped, so a standby never overlaps with us.
     for (const l of leaders.values()) stops.push(() => l.stop());
     await manager.restore();
@@ -770,6 +778,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     if (req.op === 'status') hostOnly();
     if ((req as { op: string }).op === 'public-url') return hostOnly(), webCommand(cfg, String((req as { value?: unknown }).value ?? ''), 'cli'); // tgmux dashboard local|public|url
     if ((req as { op: string }).op === 'host-shell') return hostOnly(), dash2.hostShell(String((req as { value?: unknown }).value ?? '')); // tgmux dashboard shell
+    if ((req as { op: string }).op === 'add-bot') return hostOnly(), addBot(String((req as { name?: unknown }).name ?? '')); // tgmux setup --add-bot
     if (req.op === 'schedule') {
       if (req.session === undefined) hostOnly();
       const rec = req.session !== undefined ? manager.authIpc(req, 'chat') : undefined;
@@ -807,7 +816,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   const dashboard = await startDashboard(
     cfg,
     Object.assign(manager, {
-      schedules: dashboardSchedules(scheduler, { bots: specs.map((sp) => sp.name), get agents() { return Object.keys(cfg.agents); }, primaryBot: specs[0].name }),
+      schedules: dashboardSchedules(scheduler, { get bots() { return specs.map((sp) => sp.name); }, get agents() { return Object.keys(cfg.agents); }, primaryBot: specs[0].name }),
       // data: history-search API route (workflow routes: src/workflow/api.ts via the registry)
       integrations: { pre: integ.preHandler }, // ---- integrations (src/api/): bearer API + webhooks, own auth
       ...(history ? { historySearch: async (q: { query?: string; chatId?: number; bot?: string; limit?: number }) => {

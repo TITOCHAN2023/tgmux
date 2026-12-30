@@ -290,6 +290,7 @@ export async function stopDaemon(opts: { keepMarker?: boolean; force?: boolean }
   ensureHome();
   if (daemonPid() || (fs.existsSync(unitPath()) && systemdUserAvailable() && systemdState() === 'active')) await waitIdle({ force: opts.force });
   if (!opts.keepMarker) fs.writeFileSync(stopMarker(), new Date().toISOString() + '\n', { mode: 0o600 });
+  const was = daemonPid();
   if (fs.existsSync(unitPath()) && systemdUserAvailable() && systemdState() === 'active') {
     const r = systemctl('stop', unitName());
     if (r.status !== 0) console.error(t('cli.service.systemctlFailed', { cmd: 'stop', error: (r.stderr || '').trim() }));
@@ -299,7 +300,7 @@ export async function stopDaemon(opts: { keepMarker?: boolean; force?: boolean }
     try {
       fs.unlinkSync(paths.pid);
     } catch {}
-    console.log(t('cli.service.notRunning'));
+    console.log(was ? t('cli.service.stopped', { pid: was }) : t('cli.service.notRunning')); // systemd stopped it above
     return 0;
   }
   process.kill(pid, 'SIGTERM');
