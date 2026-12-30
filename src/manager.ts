@@ -12,7 +12,7 @@ import { events, promptSubmit, toolFinished, toolStarted, turnEnded, whereOf } f
 import { allowedFor, isAdmin, mayAdminister } from './admin.js';
 import { runsSandboxed } from './access/opts.js';
 import { sandboxDir, sandboxRoots, sandboxTmp } from './runners/sandbox.js';
-import { resumeLogins } from './runners/sandbox-login.js';
+import { endLogin, resumeLogins } from './runners/sandbox-login.js';
 import { stageFiles } from './runners/stage.js';
 import { botEntry, opt } from './access/opts.js';
 import { contextPct, gitBranch, runtimeText, type Runtime } from './runtime-info.js';
@@ -2307,6 +2307,8 @@ export class Manager {
     const live = this.live.get(rec.id);
     if (live) {
       live.stopping = true;
+      if (live.starting) await live.starting.catch(() => {}); // else its pane would outlive it
+      live.stopping = true;
       if (live.reply?.running) await live.reply.finish('interrupted', t('core.manager.close.note'));
       this.display.dispose(rec.id);
       await live.runner?.stop();
@@ -2315,7 +2317,9 @@ export class Manager {
       await tmux(['kill-session', '-t', `=${tmuxName(rec)}`]).catch(() => {});
     }
     this.store.close(rec);
-    if (this.sandboxOf(rec)) fs.rmSync(sandboxDir(rec.id), { recursive: true, force: true });
+    // Also when the sandbox was turned off since.
+    endLogin(sandboxDir(rec.id));
+    fs.rmSync(sandboxDir(rec.id), { recursive: true, force: true });
   }
 
   private newReply(live: Live, replyTo?: number, resume?: ReplySnapshot, o: { quiet?: boolean; starting?: boolean } = {}): ReplyStream {
@@ -2518,10 +2522,12 @@ export class Manager {
     return now;
   }
 
-  /** A pane from before a session had its own /tmp and home still has the old, wider view: start it again. */
+  /** A pane started without the sandbox, or by a version that showed it more, does not go on: start it again. */
   private dropOldSandbox(rec: SessionRec): void {
-    if (process.platform !== 'linux' || !this.sandboxOf(rec) || fs.existsSync(sandboxDir(rec.id)) || !tmuxHasSession(tmuxName(rec))) return;
-    log(`sandbox: restarting ${tmuxName(rec)}, started by an older version`);
+    if (process.platform !== 'linux' || !this.sandboxOf(rec) || !tmuxHasSession(tmuxName(rec))) return;
+    const r = spawnSync('tmux', ['-L', TMUX_SOCKET, 'list-panes', '-s', '-t', `=${tmuxName(rec)}`, '-F', '#{pane_start_command}'], { encoding: 'utf8' });
+    if (r.stdout?.includes(sandboxDir(rec.id))) return;
+    log(`sandbox: restarting ${tmuxName(rec)}, started without this sandbox`);
     spawnSync('tmux', ['-L', TMUX_SOCKET, 'kill-session', '-t', `=${tmuxName(rec)}`]);
   }
 

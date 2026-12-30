@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { scrubEnv, tmuxEnvFlags } from '../env.js';
 import { paths } from '../config.js';
 import { log, warn } from '../log.js';
-import { sandboxArgv } from './sandbox.js';
+import { ownTranscript, sandboxArgv } from './sandbox.js';
 import { summarizeTool, type Runner, type RunnerEvents, type RunnerOptions } from './types.js';
 import { ClaudeTranscriptUsage } from './usage.js';
 import { ClaudeBackground } from './background.js';
@@ -97,6 +97,8 @@ export interface TmuxRunnerOptions extends RunnerOptions {
 const TURN_END_MARKERS = new Set(['stop_hook_summary', 'turn_duration']);
 /** A turn-end marker without a Stop hook call (the hook could not reach the daemon) ends the turn after this. */
 const MISSED_STOP_MS = 2500;
+/** Most that is read of a transcript at once; a file written by the agent can claim any size. */
+export const MAX_READ = 64 * 1024 * 1024;
 /** Claude's busy line in the pane ("esc to interrupt"). */
 const BUSY_RE = /esc to (?:interrupt|cancel)/i;
 
@@ -313,6 +315,7 @@ export class TmuxRunner implements Runner {
   }
 
   private follow(file: string, fromEnd: boolean, at?: number): void {
+    if (this.o.sandbox && !ownTranscript(file, this.o.cwd)) return warn(`tmux: ${this.o.sessionName} named a transcript that is not its own`);
     this.transcript = file;
     this.partial = '';
     this.offset = at !== undefined ? at : fromEnd && fs.existsSync(file) ? fs.statSync(file).size : 0;
@@ -325,10 +328,16 @@ export class TmuxRunner implements Runner {
     const size = fs.statSync(file).size;
     if (size < this.offset) this.offset = 0; // truncated / rewritten
     if (size === this.offset) return;
-    const fd = fs.openSync(file, 'r');
+    let fd: number;
     try {
-      const buf = Buffer.alloc(size - this.offset);
-      fs.readSync(fd, buf, 0, buf.length, this.offset);
+      fd = fs.openSync(file, fs.constants.O_RDONLY | (this.o.sandbox ? fs.constants.O_NOFOLLOW : 0));
+    } catch {
+      return;
+    }
+    try {
+      const from = Math.max(this.offset, size - MAX_READ);
+      const buf = Buffer.alloc(size - from);
+      fs.readSync(fd, buf, 0, buf.length, from);
       this.offset = size;
       const text = this.partial + buf.toString('utf8');
       const lines = text.split('\n');

@@ -1,7 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { paths } from '../config.js';
@@ -636,32 +634,33 @@ export class CodexTmuxRunner extends CodexBase {
   }
 }
 
-/** Codex makes `sock` a link to a socket in /tmp; a sandboxed one has a /tmp of its own (`tmp`). */
-export function socketOnHost(sock: string, tmp?: string): string {
-  if (!tmp) return fs.realpathSync(sock);
+/**
+ * Codex makes `sock` a link to a socket in /tmp; a sandboxed one has a /tmp of its own (`tmp`). What is
+ * opened is checked, and that is what gets connected: whoever is inside can swap the file at any time.
+ */
+export function socketOnHost(sock: string, tmp?: string): { path: string; close(): void } {
+  if (!tmp) return { path: fs.realpathSync(sock), close: () => {} };
   const to = fs.lstatSync(sock).isSymbolicLink() ? path.resolve(path.dirname(sock), fs.readlinkSync(sock)) : sock;
-  const real = fs.realpathSync(to.startsWith('/tmp/') ? path.join(tmp, to.slice(5)) : to);
-  // Written from inside: nothing but the session's own socket.
-  if (![tmp, path.dirname(sock)].some((d) => real.startsWith(fs.realpathSync(d) + path.sep))) throw new Error('codex socket points outside its sandbox');
-  // sun_path is ~108 bytes: a short way to the same directory.
-  if (real.length < 100) return real;
-  const link = path.join(os.tmpdir(), `tgmux-cx-${process.getuid?.() ?? 0}`);
-  fs.mkdirSync(link, { recursive: true, mode: 0o700 });
-  if (fs.lstatSync(link).uid !== process.getuid?.() || !fs.lstatSync(link).isDirectory()) throw new Error(`${link} belongs to somebody else`);
-  const short = path.join(link, createHash('sha256').update(path.dirname(real)).digest('hex').slice(0, 16));
-  fs.rmSync(short, { force: true });
-  fs.symlinkSync(path.dirname(real), short);
-  return path.join(short, path.basename(real));
+  const O_PATH = 0o10000000;
+  const fd = fs.openSync(to.startsWith('/tmp/') ? path.join(tmp, to.slice(5)) : to, O_PATH);
+  const at = `/proc/self/fd/${fd}`;
+  const real = fs.readlinkSync(at);
+  if (![tmp, path.dirname(sock)].some((d) => real.startsWith(fs.realpathSync(d) + path.sep))) {
+    fs.closeSync(fd);
+    throw new Error('codex socket points outside its sandbox');
+  }
+  return { path: at, close: () => fs.closeSync(fd) };
 }
 
 function openWs(sock: string, tmp?: string): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
-    if (!fs.existsSync(sock)) return reject(new Error('socket not ready'));
+    // Not existsSync: the link of a sandboxed one leads nowhere on the host.
+    if (!fs.lstatSync(sock, { throwIfNoEntry: false })) return reject(new Error('socket not ready'));
     // Codex symlinks the socket into a short /tmp path; connect there (sun_path is ~108 bytes).
-    const real = socketOnHost(sock, tmp);
-    const ws = new WebSocket(`ws+unix://${real}:/`);
-    ws.once('open', () => resolve(ws));
-    ws.once('error', reject);
+    const s = socketOnHost(sock, tmp);
+    const ws = new WebSocket(`ws+unix://${s.path}:/`);
+    ws.once('open', () => (s.close(), resolve(ws)));
+    ws.once('error', (e) => (s.close(), reject(e)));
   });
 }
 

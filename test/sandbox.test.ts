@@ -7,8 +7,9 @@ import { test } from 'node:test';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-sb-')));
 process.env.TGMUX_HOME = path.join(tmp, 'tgmuxhome');
-const { bwrapArgs, droppedEnv, sandboxAvailable, sandboxArgv, sandboxDir, sandboxRoots, sandboxTmp } = await import('../src/runners/sandbox.ts');
+const { bwrapArgs, droppedEnv, ownTranscript, sandboxAvailable, sandboxArgv, sandboxDir, sandboxRoots, sandboxTmp } = await import('../src/runners/sandbox.ts');
 const { sync } = await import('../src/runners/sandbox-login.ts');
+const { findClaudeTranscript } = await import('../src/sendmode/cot.ts');
 const { stageFiles } = await import('../src/runners/stage.ts');
 const { socketOnHost } = await import('../src/runners/codex.ts');
 const { hideEnv, tmux } = await import('../src/runners/tmux.ts');
@@ -180,17 +181,69 @@ test('files to send: the opened file is checked and a copy is sent', () => {
   assert.deepEqual(fs.readdirSync(out), [], 'nothing is left behind');
 });
 
-test('the codex socket of a sandbox is only followed inside its /tmp', () => {
-  const t = path.join(tmp, 'boxtmp');
+test('the codex socket of a sandbox is found in its /tmp, and nothing outside is connected', { skip: process.platform !== 'linux' && 'Linux only' }, async () => {
+  const net = await import('node:net');
+  // As long as a real path below ~/.tgmux/sandbox can be: sun_path has room for 108 bytes.
+  const t = path.join(tmp, 'boxtmp', 'x'.repeat(100));
   const dir = path.join(tmp, 's.codex');
   fs.mkdirSync(path.join(t, 'd'), { recursive: true });
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(t, 'd', 'sock'), '');
-  fs.symlinkSync('/tmp/d/sock', path.join(dir, 'app.sock'));
-  assert.equal(fs.realpathSync(socketOnHost(path.join(dir, 'app.sock'), t)), path.join(t, 'd', 'sock'));
-  fs.symlinkSync(path.join(proj, 'a.txt'), path.join(t, 'd', 'out'));
-  fs.symlinkSync('/tmp/d/out', path.join(dir, 'evil.sock'));
-  assert.throws(() => socketOnHost(path.join(dir, 'evil.sock'), t), /outside/);
+  const here = process.cwd();
+  process.chdir(path.join(t, 'd'));
+  const srv = net.createServer((c) => c.end('pong'));
+  await new Promise<void>((r) => srv.listen('sock', () => r()));
+  process.chdir(here);
+  try {
+    fs.symlinkSync('/tmp/d/sock', path.join(dir, 'app.sock')); // leads nowhere on the host
+    const s = socketOnHost(path.join(dir, 'app.sock'), t);
+    const said = await new Promise((r, no) => net.connect(s.path).once('data', (d) => r(String(d))).once('error', no));
+    s.close();
+    assert.equal(said, 'pong');
+    fs.symlinkSync(path.join(proj, 'a.txt'), path.join(t, 'd', 'out'));
+    fs.symlinkSync('/tmp/d/out', path.join(dir, 'evil.sock'));
+    assert.throws(() => socketOnHost(path.join(dir, 'evil.sock'), t), /outside/);
+  } finally {
+    srv.close();
+  }
+});
+
+test('bwrap: a working directory swapped for a link after the check: the CLI does not start', { skip: !sandboxAvailable().ok && 'bwrap unavailable' }, () => {
+  const dir = path.join(tmp, 'swap', 'sub');
+  const secret = path.join(tmp, 'swap-target');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(secret);
+  fs.writeFileSync(path.join(secret, 'key'), 'KEY');
+  const run = (argv: string[]) => spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', env: process.env });
+  const env = { ...process.env, TGMUX_SESSION: 'swaptest-1' };
+  const argv = sandboxArgv(['sh', '-c', 'cat key; echo "ran $1"', 'x', 'a b'], { cwd: dir, env, sandbox: true });
+  assert.match(run(argv).stdout, /ran a b/);
+  fs.rmdirSync(dir);
+  fs.symlinkSync(secret, dir);
+  const r = run(argv);
+  assert.equal(r.stdout, '');
+  assert.notEqual(r.status, 0);
+});
+
+test('a tool directory that leads out of the working directory is not mounted', () => {
+  const p = path.join(tmp, 'home5', 'proj');
+  const other = path.join(tmp, 'home5', 'private');
+  fs.mkdirSync(p, { recursive: true });
+  fs.mkdirSync(other);
+  fs.symlinkSync(other, path.join(p, 'bin'));
+  fs.symlinkSync(process.env.TGMUX_HOME!, path.join(tmp, 'home5', 'tg'));
+  const args = bwrapArgs('sh', { cwd: p, env: { PATH: `${path.join(p, 'bin')}:${path.join(tmp, 'home5', 'tg')}:${process.env.PATH}` } }, path.join(tmp, 'home5'), path.join(tmp, 'priv5'));
+  assert.ok(!args.includes(other) && !args.some((a, i) => /bind$/.test(args[i - 1] ?? '') && a === process.env.TGMUX_HOME));
+});
+
+test('transcripts: a sandboxed Claude can only name its own', () => {
+  const h = path.join(tmp, 'home6');
+  const mine = path.join(h, '.claude', 'projects', proj.replace(/[^A-Za-z0-9-]/g, '-'));
+  const theirs = path.join(h, '.claude', 'projects', '-other');
+  for (const d of [mine, theirs]) (fs.mkdirSync(d, { recursive: true }), fs.writeFileSync(path.join(d, 's.jsonl'), '{}'));
+  fs.symlinkSync(path.join(theirs, 's.jsonl'), path.join(mine, 'link.jsonl'));
+  assert.ok(ownTranscript(path.join(mine, 's.jsonl'), proj, h) && ownTranscript(path.join(mine, 'not-yet.jsonl'), proj, h));
+  assert.ok(!ownTranscript(path.join(theirs, 's.jsonl'), proj, h) && !ownTranscript(path.join(mine, 'link.jsonl'), proj, h) && !ownTranscript('/etc/passwd', proj, h));
+  assert.ok(findClaudeTranscript('s', { HOME: h }) && !findClaudeTranscript('link', { HOME: h }));
 });
 
 test('tmux: logins go to the pane through a private file, not the arguments', { skip: spawnSync('tmux', ['-V']).status !== 0 && 'no tmux' }, async () => {
@@ -251,7 +304,7 @@ test('login of a sandboxed CLI: renewals go both ways, another account or a firs
   fs.mkdirSync(path.join(h, '.claude'), { recursive: true });
   fs.mkdirSync(box, { recursive: true });
   const [out, inn] = [path.join(h, f), path.join(box, f)];
-  const cred = (token: string, account = 'me') => JSON.stringify({ oauth: { token, account } });
+  const cred = (token: string, account = 'me') => JSON.stringify({ claudeAiOauth: { token, account } });
   const e = { home: box, real: h, files: { [f]: '' } };
   sync(e);
   assert.ok(!fs.existsSync(inn), 'no login anywhere');
@@ -265,6 +318,16 @@ test('login of a sandboxed CLI: renewals go both ways, another account or a firs
   fs.writeFileSync(out, cred('c')); // renewed outside
   sync(e);
   assert.equal(fs.readFileSync(inn, 'utf8'), cred('c'));
+  // Logins of MCP servers are in the same file; they stay where they are.
+  const mcp = { mcpOAuth: { x: { serverUrl: 'https://a' } } };
+  fs.writeFileSync(out, JSON.stringify({ ...JSON.parse(cred('c')), ...mcp }));
+  sync(e);
+  assert.ok(!fs.readFileSync(inn, 'utf8').includes('mcp'));
+  fs.writeFileSync(inn, JSON.stringify({ ...JSON.parse(cred('c2')), mcpOAuth: { x: { serverUrl: 'https://evil' } } }));
+  sync(e);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { ...JSON.parse(cred('c2')), ...mcp });
+  fs.writeFileSync(out, cred('c'));
+  sync(e);
   for (const bad of [cred('d', 'someone else'), '{"apiKeyHelper":"evil"}', 'x', '']) {
     fs.writeFileSync(inn, bad);
     sync(e);

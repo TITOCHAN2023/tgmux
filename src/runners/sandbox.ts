@@ -152,7 +152,36 @@ export function sandboxArgv(argv: string[], o: SandboxContext): string[] {
   // Files of run/ that the command line names (Claude's settings file).
   const roRun = argv.filter((a) => a.startsWith(paths.run + '/') && fs.statSync(a, { throwIfNoEntry: false })?.isFile());
   // Dropped before bwrap: it stays as PID 1 inside, where anybody can read the environment it started with.
-  return [...without(dropped(o)), which('bwrap', o.env.PATH)!, ...bwrapArgs(argv[0], { ...o, roRun }), '--', ...ownServer(argv, o.env)];
+  const args = bwrapArgs(argv[0], { ...o, roRun });
+  return [...without(dropped(o)), which('bwrap', o.env.PATH)!, ...args, '--', ...sameDirs(o), ...ownServer(argv, o.env)];
+}
+
+/**
+ * bwrap resolves the paths when it starts, and another sandboxed session that can write above one could
+ * put a link in its place after our check. So the first thing inside compares what was mounted.
+ */
+function sameDirs(o: SandboxContext): string[] {
+  const extra: SandboxOptions = typeof o.sandbox === 'object' ? o.sandbox : {};
+  const want: string[] = [];
+  for (const p of new Set([o.cwd, ...[...(extra.rw ?? []), ...(extra.ro ?? [])].map((x) => expand(x, os.homedir()))].map((x) => real(x)))) {
+    let fd: number;
+    try {
+      fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    } catch (e: any) {
+      if (e?.code === 'ENOENT' && p !== real(o.cwd)) continue; // not mounted either
+      throw e;
+    }
+    try {
+      if (process.platform === 'linux' && fs.readlinkSync(`/proc/self/fd/${fd}`) !== p) throw new Error(t('core.sandbox.cwdMoved', { cwd: o.cwd, now: p }));
+      const st = fs.fstatSync(fd, { bigint: true });
+      want.push(p, `${st.dev}:${st.ino}`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  // The working directory comes first and has to be there; the others may have been refused.
+  const script = 'c=$1; while [ "$1" != -- ]; do i=$(/usr/bin/stat -c %d:%i -- "$1" 2>/dev/null); m=$(/usr/bin/stat -c %m -- "$1" 2>/dev/null); if [ "$i" != "$2" ] && { [ "$1" = "$c" ] || [ "$m" = "$1" ]; }; then echo "tgmux: $1 was replaced while the sandbox started" >&2; exit 126; fi; shift 2; done; shift; exec "$@"';
+  return ['/bin/sh', '-c', script, 'sh', ...want, '--'];
 }
 
 const without = (names: string[]) => (names.length ? ['/usr/bin/env', ...names.flatMap((k) => ['-u', k])] : []);
@@ -259,13 +288,19 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
     for (const s of spellings(p)) rw.add(s);
   };
 
+  /** Tools: found through links, which an agent may have made when they are in a directory it can write. */
+  const writable = [cwd, ...(typeof o.sandbox === 'object' ? o.sandbox.rw ?? [] : []).map((p) => real(expand(p, home)))];
+  const addTool = (from: string, p: string) => {
+    if (isTgmux(p) || writable.some((w) => real(path.dirname(from)) === w || real(path.dirname(from)).startsWith(w + '/'))) return;
+    addRo(p);
+  };
   // Executables: every PATH entry, plus the install root of the agent binary and of node.
   for (const dir of (o.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
     if (!path.isAbsolute(dir) || !fs.existsSync(dir)) continue;
-    addRo(toolRoot(real(dir), homes));
+    addTool(dir, toolRoot(real(dir), homes));
   }
   const exe = which(bin, o.env.PATH);
-  if (exe) addRo(packageRoot(real(exe), homes));
+  if (exe) addTool(exe, packageRoot(real(exe), homes));
   addRo(path.dirname(path.dirname(real(process.execPath))));
   // tgmux itself (hooks run `node dist/cli.js hook`) and its node_modules.
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -285,6 +320,12 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   if (o.env.TMPDIR || process.env.TMPDIR) args.push('--setenv', 'TMPDIR', '/tmp');
   for (const p of asked(extra.rw)) addRw(p);
   addRw(cwd);
+
+  // Mount points in the private home: older versions of bwrap follow links there, out to the host.
+  if (!fresh) for (const p of [...ro, ...rw, ...stateMounts(state, home, cwd).map(([, dst]) => dst)]) {
+    const r = rel(p);
+    if (r) dropLinks(privateHome, r);
+  }
 
   const byDepth = (a: string, b: string) => a.split('/').length - b.split('/').length || a.localeCompare(b);
   for (const p of [...ro].sort(byDepth)) args.push('--ro-bind', p, p);
@@ -324,6 +365,26 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   if (extra.net === false) args.push('--unshare-net');
   if (!o.tty) args.push('--new-session');
   return args;
+}
+
+/** Removes links on the way to `rel` below `base`. */
+function dropLinks(base: string, rel: string): void {
+  let p = base;
+  for (const part of rel.split('/')) {
+    p = path.join(p, part);
+    const st = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (!st) return;
+    if (st.isSymbolicLink()) return fs.unlinkSync(p);
+  }
+}
+
+/** May tgmux read this file as the transcript of a sandboxed Claude? Its hooks tell the path, so anything can come in. */
+export function ownTranscript(file: string, cwd: string, home = os.homedir()): boolean {
+  const dir = real(path.join(home, claudeProject(real(cwd))));
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (st && !st.isFile()) return false;
+  const parent = real(path.dirname(file));
+  return parent === dir || (path.basename(dir) === 'projects' && path.dirname(parent) === dir);
 }
 
 /** Mounts of the CLI's state from the real home: [source, destination, flag]. */

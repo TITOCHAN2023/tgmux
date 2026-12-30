@@ -36,6 +36,15 @@ export function shareLogin(home: string, real: string, files: string[]): void {
   start();
 }
 
+/** Before the private home of a session is deleted: what it renewed last. */
+export function endLogin(dir: string): void {
+  const file = path.join(dir, 'login.json');
+  const e = [...entries.values()].find((x) => record(x.home) === file) ?? load(file);
+  if (!e) return;
+  if (fs.existsSync(e.home)) sync(e);
+  entries.delete(e.home);
+}
+
 /** After a restart of the daemon: sessions still running keep theirs in step. */
 export function resumeLogins(root = path.join(paths.home, 'sandbox', 's')): void {
   let dirs: string[] = [];
@@ -71,8 +80,9 @@ export function sync(e: Entry): void {
   for (const f of Object.keys(e.files)) {
     try {
       const outer = path.join(e.real, f);
-      const a = read(outer);
-      const b = within(e.home, f, false, (dir, name) => read(path.join(dir, name), true));
+      const whole = read(outer);
+      const a = part(f, whole);
+      const b = part(f, within(e.home, f, false, (dir, name) => read(path.join(dir, name), true)));
       const [ha, hb] = [hash(a), hash(b)];
       const last = e.files[f];
       if (ha === hb) {
@@ -82,7 +92,7 @@ export function sync(e: Entry): void {
       if (!a) continue; // no login on the host: the one inside stays inside
       if (b && last && hb !== last && ha === last) {
         if (!alike(a, b)) continue;
-        write(path.dirname(outer), path.basename(outer), b);
+        write(path.dirname(outer), path.basename(outer), merge(f, whole!, b));
         audit('sandbox.login_renewed', { file: f });
         e.files[f] = hb;
       } else if (!b || ha !== last) {
@@ -91,7 +101,10 @@ export function sync(e: Entry): void {
       } else continue;
       changed = true;
     } catch (err: any) {
-      warn(`sandbox login ${f}`, err?.message);
+      // Every few seconds: said once.
+      const text = `${e.home} ${f} ${err?.code ?? err?.message}`;
+      if (!warned.has(text)) warn(`sandbox login ${f}`, err?.message);
+      warned.add(text);
     }
   }
   if (!changed) return;
@@ -101,6 +114,24 @@ export function sync(e: Entry): void {
     warn('sandbox login', err?.message);
   }
 }
+
+const warned = new Set<string>();
+
+/** Claude keeps the logins of MCP servers in the same file: they do not get in, nor come out. */
+const ONLY: Record<string, string> = { '.claude/.credentials.json': 'claudeAiOauth' };
+
+function part(f: string, b: Buffer | undefined): Buffer | undefined {
+  const key = ONLY[f];
+  if (!key || !b) return b;
+  try {
+    const v = JSON.parse(b.toString('utf8'))?.[key];
+    return v ? Buffer.from(JSON.stringify({ [key]: v })) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const merge = (f: string, whole: Buffer, b: Buffer): Buffer => (ONLY[f] ? Buffer.from(JSON.stringify({ ...JSON.parse(whole.toString('utf8')), ...JSON.parse(b.toString('utf8')) })) : b);
 
 /** The same account and the same fields; only values such as tokens and dates differ. */
 function alike(a: Buffer, b: Buffer): boolean {

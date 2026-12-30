@@ -120,7 +120,7 @@
 - ✅ 用量依自備價目表估算（`pricing`，帳本另存 `estCostUsd`，不內建價格）；每聊天／bot 每日預算，80% 提醒、100% 暫停新回合、管理者 `/budget override`
 - ✅ 原生串流 sendMessageDraft（私聊，`"streamMode": "draft"`，失敗自動退回編輯）
 - ✅ Rich Messages（Bot API 10.1 `sendRichMessage`／`sendRichMessageDraft`／`editMessageText` 的 `rich_message`）：`"streamMode": "rich"`，伺服器不支援或內容被拒時退回 HTML；只用假 Bot API 測過，尚未在真的 Telegram 上驗證顯示效果
-- ✅ 選用檔案沙箱（bwrap，`"sandbox": true`）：tmpfs 根目錄、私有家目錄、工作目錄與 CLI 狀態目錄可寫
+- ✅ 選用檔案沙箱（bwrap，`"sandbox": true`）：tmpfs 根目錄、每個會話有自己的家目錄和 /tmp，工作目錄可寫，CLI 的設定唯讀
 - ✅ 沙箱網路限制（`"sandbox": {"net": false}` → `--unshare-net`，預設不限制）；Codex 自己的沙箱在 bwrap 裡可巢狀運作（Linux 實測 `codex sandbox`）
 - 🚧 沙箱 macOS（sandbox-exec profile 已實作並測文字，未在真機上跑過）
 - ✅ Codex `collabAgentToolCall` 當成工具事件（`collab: …`），狀態列可計子 agent（runners2：只有 spawnAgent 算子任務，跟著子 agent 結束）
