@@ -77,6 +77,7 @@
 | `/workflow …` | Workflow；見 [Workflow](workflows.md) |
 | `/decisions [id]` | 決策看板上待處理的決策 |
 | `/bots` | 這個 daemon 的 bot（有 hub 時也包含其他機器上的） |
+| `/peers [on\|off]` | 你的其他會話能不能查看這裡、來提問或派工作；並列出最近的往來（見[多 bot](multi-bot.md)） |
 | `/introduce` | bot 自我介紹：agent、能做什麼、怎麼叫它、其他 bot；隱私模式開啟時會提醒 |
 | `/dash` | 以 Telegram Mini App 開啟管理後台 |
 | `/dash local\|public [port]` | 監聽模式：只限本機（自己接 tunnel）／對外開放（管理者，立即生效） |
@@ -128,7 +129,7 @@ Telegram 指令不能含 `-`，所以選單顯示 `/reply_mode`、`/context_shar
 | `tgmux list`、`tgmux attach <id-prefix>` | 列出會話；進入 tmux 會話（Ctrl-b d 離開） |
 | `tgmux dashboard [current\|rotate]` | 管理後台登入連結／輪換其 token |
 | `tgmux dashboard local\|public [port]`, `tgmux dashboard url …` | 同 `/dash local`、`/dash public`、`/dash url` |
-| `tgmux send`、`history`、`skill`、`bots`、`handoff`、`schedule`、`workflow`、`decide`、`project`、`dispatch`、`report`、`whiteboard` | 由會話裡的 agent 使用；見[回覆方式](reply-modes.md)和各主題頁面 |
+| `tgmux send`、`history`、`skill`、`bots`、`handoff`、`peers`、`ask`、`assign`、`schedule`、`workflow`、`decide`、`project`、`dispatch`、`report`、`whiteboard` | 由會話裡的 agent 使用；見[回覆方式](reply-modes.md)和各主題頁面 |
 | `tgmux usage` | 從帳本查 token 用量 |
 | `tgmux secret list\|set\|rm\|rekey\|backend` | 加密的機敏資料庫；見[安全](security.md) |
 | `tgmux hub …` | 中心化 hub；見[紀錄與 hub](history-and-hub.md) |

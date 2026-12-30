@@ -77,6 +77,7 @@ Send these in a private chat with the bot, or in a group / topic where the bot i
 | `/workflow …` | Workflows; see [Workflows](workflows.md) |
 | `/decisions [id]` | Pending decisions of the decision board |
 | `/bots` | Bots of this daemon (and, with a hub, of other machines) |
+| `/peers [on\|off]` | May your other sessions read, ask and assign work to the sessions here; latest exchanges (see [Multi-bot](multi-bot.md)) |
 | `/introduce` | The bot introduces itself: agent, what it can do, how to call it, the other bots; warns when privacy mode is on |
 | `/dash` | Open the dashboard as a Telegram Mini App |
 | `/dash local\|public [port]` | Listening mode: this host only (bring your own tunnel) / open to the network (admins, at once) |
@@ -128,7 +129,7 @@ Run `tgmux` with no arguments for the full list. Most subcommands have `--help`.
 | `tgmux list`, `tgmux attach <id-prefix>` | List sessions; enter a tmux session (Ctrl-b d to leave) |
 | `tgmux dashboard [current\|rotate]` | Dashboard login link / rotate its token |
 | `tgmux dashboard local\|public [port]`, `tgmux dashboard url …` | Same as `/dash local`, `/dash public`, `/dash url` |
-| `tgmux send`, `history`, `skill`, `bots`, `handoff`, `schedule`, `workflow`, `decide`, `project`, `dispatch`, `report`, `whiteboard` | Used by the agent inside a session; see [Reply modes](reply-modes.md) and the topic pages |
+| `tgmux send`, `history`, `skill`, `bots`, `handoff`, `peers`, `ask`, `assign`, `schedule`, `workflow`, `decide`, `project`, `dispatch`, `report`, `whiteboard` | Used by the agent inside a session; see [Reply modes](reply-modes.md) and the topic pages |
 | `tgmux usage` | Token usage from the ledger |
 | `tgmux secret list\|set\|rm\|rekey\|backend` | Encrypted secret store; see [Security](security.md) |
 | `tgmux hub …` | Central hub; see [History and hub](history-and-hub.md) |

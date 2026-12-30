@@ -36,6 +36,28 @@ MSG
 
 `tgmux handoff` makes the current bot post a visible handoff message (@-mentioning the other bot) in the same chat / topic, and at the same time delivers the content directly, inside the daemon, to the other bot's session in this topic; the other bot's reply streams back as usual. It is refused if the other bot is not in this chat. In the same topic, at most 12 handoffs are allowed within 10 minutes, to keep two bots from throwing work back and forth forever. Handoff is mainly for groups: private-chat topics belong to each bot separately and do not cross between bots.
 
+## Sessions asking and assigning work to each other
+
+A handoff switches to another bot in the same chat. To reach one of your sessions in **another group or topic**, just tell the agent "ask fleet how the 128 machine is doing". It uses these commands:
+
+```bash
+tgmux peers                      # sessions it can reach: name [id], agent, state, directory
+tgmux peers read fleet           # latest messages of that chat; does not wake the session, costs no tokens
+tgmux ask fleet 'How much disk space is left?'
+tgmux ask --wait <request id>    # keep waiting
+tgmux assign fleet 'Remove temporary files older than 30 days and report how much was freed'
+```
+
+- **The name is the address**: a session is named after its group by default, `/rename` changes it. When two share a name, use the id in brackets. Different agents (Claude, Codex, Antigravity …) can reach each other.
+- **Both sides are visible**: the asking chat and the asked chat each show a notice, and the answer appears in the asked chat as usual.
+- **Nobody is interrupted**: a busy session gets the question after its turn; a stopped one is woken first (a long old session reads its whole context again, which costs tokens).
+- **How the answer returns**: within 90 seconds the asking agent gets it on the spot; later, the answer starts a new turn there. A question waits up to 30 minutes, assigned work up to 6 hours; a failure, a stop or a timeout is reported. After a daemon restart questions go on; half-done work is not repeated but reported as cut off.
+- **Who can reach whom** depends on the person who started the turn: they must be an admin of the other session's bot or the owner of that session. Guests of a group cannot use the agent to look into your other chats. A sandboxed session only reaches sandboxed ones. The answer shows up in the asking chat, where every member can read it.
+- **Turn it off**: `/peers off` in a chat hides its sessions from the others; `/peers` lists the latest exchanges.
+- **Safeguards**: the other session is told that this is not the user in person, and a question is only answered, without changing files. `assign` works only in turns the user started; the other session keeps its own permission settings and asks for confirmations in its own chat. A session that is answering cannot ask back, and a question is passed on at most once. Each session may ask 12 times in 10 minutes, and 30 times a day while no person writes to it.
+
+This works between sessions of one daemon.
+
 ## Bots on other machines (hub roster)
 
 A daemon with `hub` configured registers its bots (name, username, default agent, `capabilities`, `description`) with the hub after startup and every 10 minutes; `tgmux bots` and `/bots` then list an extra "Other machines" section, with entries not updated for 30 minutes marked "offline". You only see bots within the scope of the hub token (`--bot`); the roster is self-reported by each daemon and only lets people and agents know who can be called, not an authorization basis. `tgmux bots --local` lists only the local machine.

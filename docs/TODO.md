@@ -130,6 +130,8 @@
 - ✅ 排程持久化（0600、原子寫入）、先記錄再送出（重啟不重複）、補跑規則、帳本；管理後台「定時任務」分頁（暫停／恢復／立即執行／刪除）
 - ✅ 一個 daemon 多個 bot（`bots` 設定，向下相容），會話／偏好／紀錄按 bot 分開，舊狀態自動遷移
 - ✅ `tgmux bots`、`tgmux handoff`（daemon 內部直接送達，加可見的交接訊息、防無限互丟）；跨 daemon 用 `allowedBots` + BotFather 的 bot-to-bot 設定
+- ✅ 會話互相提問、派工作（`src/peers/`）：`tgmux peers [read]`、`tgmux ask`、`tgmux assign`、`/peers on|off`；依發起人的權限、排隊、喚醒、逾時、重啟後續跑
+- ⬜ 跨機器的會話互問（經 hub）；對方忙碌時另開分身回答；後台顯示往來紀錄
 - ✅ 定時任務：工作日曆（`--workdays`／`--calendar`，使用者自備假日清單 JSON，不內建國家資料）、Bash 前置條件（`--if`，逾時、清乾淨的環境、沙箱 agent 拒絕）、每次開新話題（`--new-topic`，`createForumTopic`，不支援時退回）、按任務指定 agent／模型、連續失敗通知建立者（`--notify-failures`）、執行紀錄（每任務 50 筆，狀態／耗時／訊息連結；`tgmux schedule runs`、`/schedule runs`）
 - ✅ 定時任務：訊息觸發（`--on-message <regex> [--from-bot]`，含同 daemon 其他 bot 的輸出；去抖動、不自我觸發、每任務／每聊天室限速、需要建立者）
 - ✅ 多 bot：群上下文共享（`groupContext`，被叫到時補看錯過的訊息，含其他 bot 的紀錄）、`/introduce`、隱私模式偵測（`getMe` `can_read_all_group_messages`，doctor 和 `/introduce` 提醒）

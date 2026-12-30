@@ -28,7 +28,7 @@ const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export const RESERVED_COMMANDS = new Set([
   'start', 'help', 'new', 'stop', 'status', 'cd', 'mode', 'cli', 'agent', 'attach', 'term', 'close', 'screenshot', 'shot',
   'display', 'sessions', 'resume', 'retry', 'rename', 'restart', 'fork', 'forklist', 'cot', 'usage', 'admin', 'pair',
-  'schedule', 'bots', 'workflow', 'context_sharing', 'budget', 'introduce', 'adopt', 'detach', 'tts', 'skills', 'g', 't',
+  'schedule', 'bots', 'peers', 'workflow', 'context_sharing', 'budget', 'introduce', 'adopt', 'detach', 'tts', 'skills', 'g', 't',
   'tw', 'reply_mode', 'dash', 'decisions', 'plugins', 'compact', 'clear', 'model', 'effort', 'cost', 'init', 'review',
   'memory', 'config', 'login', 'logout', 'grant', 'revoke', 'mention_mode', 'oncall', 'role', 'repo', 'project',
   'whiteboard', 'feedback', 'relay', 'quote', 'idlecompact', 'modelpin', 'models', 'botconfig',

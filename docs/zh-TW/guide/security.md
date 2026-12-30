@@ -22,7 +22,7 @@ bot 會在你的機器上執行指令，所以等同於遠端 shell。完整的�
 
 ## 每回合 IPC 憑證
 
-- **每回合 IPC 憑證**：每個回合開始時，daemon 會產生一組新的短效憑證。tmux 類 agent 從 `~/.tgmux/run/turn/<session>/token` 讀取（權限 600，在沙箱裡只看得到自己的），無介面 agent 從環境變數 `TGMUX_TURN_TOKEN` 取得（每個行程一個）。`tgmux send`、`schedule`、`handoff` 和提問轉發只在回合進行中，以及回合結束後的寬限期（預設 120 秒）內有效；`/close` 和 `/restart` 會立即撤銷。舊會話的 secret 在回合期間仍可使用（`ipc.sessionSecret`）；設為 `never` 就只接受每回合憑證。背景程式在回合結束後嘗試傳訊息會被拒絕，並記入稽核日誌。
+- **每回合 IPC 憑證**：每個回合開始時，daemon 會產生一組新的短效憑證。tmux 類 agent 從 `~/.tgmux/run/turn/<session>/token` 讀取（權限 600，在沙箱裡只看得到自己的），無介面 agent 從環境變數 `TGMUX_TURN_TOKEN` 取得（每個行程一個）。`tgmux send`、`schedule`、`handoff`、`peers`／`ask`／`assign` 和提問轉發只在回合進行中，以及回合結束後的寬限期（預設 120 秒）內有效；`/close` 和 `/restart` 會立即撤銷。舊會話的 secret 在回合期間仍可使用（`ipc.sessionSecret`）；設為 `never` 就只接受每回合憑證。背景程式在回合結束後嘗試傳訊息會被拒絕，並記入稽核日誌。
 - **CLI 環境裡不再有長效 secret**：新啟動的 CLI 環境變數裡沒有 `TGMUX_SECRET`。tmux 類 agent 的 hook，以及回合之外的唯讀指令（`tgmux history`、`bots`）改用 `~/.tgmux/run/turn/<session>/session` 裡的行程憑證（每次啟動／重新接回都是新的，`/close` 和 `/restart` 會撤銷）；無介面 agent 用 `TGMUX_TURN_TOKEN`。行程憑證隨時可以讀取，但對聊天室的動作仍然只在回合期間和寬限期內有效。daemon 只儲存這些憑證的 SHA-256 雜湊和到期時間（`~/.tgmux/run/turn/state.json`，權限 600，在沙箱裡看不到），所以 daemon 重啟時，進行中的回合仍可以 `tgmux send`（最長 `ipc.restartWindowMinutes`）。**相容性**：升級前就已在執行的 tmux 會話，環境裡仍有舊的 secret，會照原樣繼續運作（依 `ipc.sessionSecret`）；執行 `/restart` 後就會改用新做法。如果你需要舊的行為（例如你自己的腳本讀 `TGMUX_SECRET`），請設定 `ipc.secretInEnv: true`。
 - 子行程拿不到 bot token；`tgmux send` 和 `tgmux history` 必須帶上會話自己的憑證，而且只能存取自己的聊天室。
 

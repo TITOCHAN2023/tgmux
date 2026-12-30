@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { paths } from './config.js';
 import { formatBots, type BotRow } from './bots.js';
+import { formatEvents, parseHistoryArgs } from './history/cli.js';
 import { callIpc } from './ipc.js';
+import type { PeerKind, PeerRow, PeerView } from './peers/service.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
 import { readHostToken } from './api/tokens.js';
 import { formatResult, parseScheduleArgv, scheduleUsage } from './schedule/commands.js';
@@ -108,4 +110,86 @@ export async function workflowCmd(args: string[]): Promise<number> {
       return buf;
     },
   });
+}
+
+// ---------------------------------------------------------------- other sessions (src/peers/)
+
+/** `tgmux ask` waits this long (agents' shells give up after two minutes). */
+const ASK_WAIT = 90_000;
+
+function peerAuth(cmd: string): NonNullable<ReturnType<typeof sessionAuth>> | undefined {
+  const auth = sessionAuth();
+  if (!auth) console.error(`tgmux ${cmd} only works inside a tgmux session (TGMUX_SESSION is not set)`);
+  return auth;
+}
+
+export function formatPeers(rows: PeerRow[], now = Date.now()): string {
+  if (!rows.length) return t('automation.peers.none');
+  const ago = (ts: number) => {
+    const m = Math.max(0, Math.round((now - ts) / 60_000));
+    return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+  };
+  const lines = rows.map((r) => {
+    const state = r.state === 'busy' ? t('automation.peers.busy') : r.state === 'idle' ? t('automation.peers.idle') : t('automation.peers.stopped');
+    return `${r.name} [${r.id.slice(0, 8)}]  ${r.agent}  ${state}  ${r.cwd}  ${t('automation.peers.last', { time: ago(r.lastActive) })}${r.about ? `\n  ${t('automation.peers.about', { text: r.about })}` : ''}`;
+  });
+  return [...lines, '', t('automation.peers.hint')].join('\n');
+}
+
+/** `tgmux peers [read <name>]` */
+export async function peersCmd(args: string[]): Promise<number> {
+  const auth = peerAuth('peers');
+  if (!auth) return 1;
+  if (args[0] !== 'read') {
+    if (args.some((a) => a !== '--json' && a !== 'list')) {
+      console.error(t('automation.peers.usage'));
+      return 1;
+    }
+    const rows: PeerRow[] = await callIpc(paths.sock, { op: 'peers', action: 'list', ...auth });
+    console.log(args.includes('--json') ? JSON.stringify(rows, null, 2) : formatPeers(rows));
+    return 0;
+  }
+  const to = args[1];
+  if (!to || to.startsWith('-')) {
+    console.error(t('automation.peers.usage'));
+    return 1;
+  }
+  const { json, limit, since, query } = parseHistoryArgs(args.slice(2));
+  const list = await callIpc(paths.sock, { op: 'peers', action: 'read', ...auth, to, limit: limit ?? 20, since, query });
+  console.log(json ? JSON.stringify(list, null, 2) : formatEvents(list));
+  return 0;
+}
+
+/** `tgmux ask <name> <question>` / `tgmux ask --wait <id>` / `tgmux assign <name> <task>` */
+export async function peerRequestCmd(kind: PeerKind, args: string[]): Promise<number> {
+  const auth = peerAuth(kind === 'ask' ? 'ask' : 'assign');
+  if (!auth) return 1;
+  const usage = () => (console.error(t(kind === 'ask' ? 'automation.peers.askUsage' : 'automation.peers.assignUsage')), 1);
+  const resume = kind === 'ask' && args[0] === '--wait';
+  const [to, ...words] = resume ? args.slice(1) : args;
+  if (!to || to.startsWith('-')) return usage();
+  let v: PeerView;
+  if (resume) v = await callIpc(paths.sock, { op: 'peers', action: 'result', ...auth, id: to });
+  else {
+    let text = words.join(' ');
+    if (!text && !process.stdin.isTTY) text = fs.readFileSync(0, 'utf8');
+    if (!text.trim()) return usage();
+    v = await callIpc(paths.sock, { op: 'peers', action: kind, ...auth, to, text }, 60_000);
+  }
+  if (kind === 'task') {
+    console.log(t('automation.peers.assigned', { name: v.to, id: v.id }));
+    return 0;
+  }
+  for (const end = Date.now() + ASK_WAIT; (v.state === 'queued' || v.state === 'running') && Date.now() < end; ) {
+    await new Promise((r) => setTimeout(r, 1500));
+    // The daemon may be restarting: the answer is not lost, it arrives as a message then.
+    v = await callIpc(paths.sock, { op: 'peers', action: 'result', ...auth, id: v.id }).catch(() => v);
+  }
+  if (v.state === 'failed') {
+    console.error(v.error);
+    return 1;
+  }
+  if (v.state === 'done') console.log(`${t('automation.peers.answered', { name: v.to })}\n\n${v.answer}`);
+  else console.log(v.nested ? t('automation.peers.pendingNested', { name: v.to, id: v.id }) : t('automation.peers.pending', { name: v.to, id: v.id }));
+  return 0;
 }

@@ -106,6 +106,8 @@ export interface ChatSettings {
   idleCloseMinutes?: number;
   /** Assistant mode: the owner of this group (the user who added the bot, or /assistant claim). */
   assistantOwner?: number;
+  /** /peers off: sessions of other chats cannot list, read or ask the sessions here. */
+  peersOff?: boolean;
   /** /project enable: this bot is the controller of the group's project. */
   projectMode?: boolean;
 }

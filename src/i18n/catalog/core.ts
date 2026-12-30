@@ -240,6 +240,7 @@ export const zhTW = {
 /display screenshot|hidden 執行中持續更新終端截圖／隱藏
 回覆上方是狀態列：狀態、agent、經過時間、目前的工具；按鈕可停止、截圖、開終端，結束後可重試
 /schedule 定時任務（/schedule list、/schedule runs &lt;id&gt;）
+/peers on|off 你的其他會話能不能來問這裡
 /introduce 自我介紹（agent、怎麼叫我、同 daemon 的其他 bot）
 /workflow 多步驟流程（/workflow list、/workflow run &lt;名稱&gt;、/workflow new &lt;目標&gt;）
 /context-sharing on|off 這個群組的近況共享（被叫到時補看錯過的訊息）
@@ -269,6 +270,41 @@ export const zhTW = {
   // ==== end manager (zh)
   // ==== others (zh)
   // ---- src/bots.ts
+  // ---- src/peers/service.ts
+  'core.peers.dm': '私聊',
+  'core.peers.noUser': '不知道這一輪是誰發起的，不能找其他會話',
+  'core.peers.ambiguous': '「{ref}」對應到多個會話：{list}。請改用方括號裡的編號。',
+  'core.peers.notFound': '找不到會話「{ref}」。用 tgmux peers 看可以找哪些會話。',
+  'core.peers.isOff': '「{name}」的聊天室關閉了跨會話提問（/peers off）',
+  'core.peers.empty': '內容是空的',
+  'core.peers.tooLong': '內容太長（上限 {max} 字）',
+  'core.peers.taskNeedsUser': '只有使用者親自發起的回合可以派工作。請把要做的事告訴使用者，由使用者決定。',
+  'core.peers.loop': '「{name}」正在等這裡的答案，不能反過來問它。請直接回答，缺什麼就在答案裡說。',
+  'core.peers.tooDeep': '這個問題已經轉問過一次，不能再往下問。請用手上的資訊回答。',
+  'core.peers.rateLimited': '這個會話短時間內問了太多次，已暫停（避免會話之間互問不停）。等使用者傳新訊息或過一陣子再問。',
+  'core.peers.noRequest': '這個會話沒有編號 {id} 的提問',
+  'core.peers.notice.out.ask': '🔎 已向「{name}」提問\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.out.task': '📋 已派工作給「{name}」\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.in.ask': '🔎 來自會話「{name}」的提問\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.in.task': '📋 會話「{name}」派來的工作\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.back': '📨 「{name}」回覆了',
+  'core.peers.notice.backFailed': '⚠️ 「{name}」沒有給出答案',
+  'core.peers.notice.late': '📨 「{name}」的回覆（提問的會話已關閉）\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.lateFailed': '⚠️ 「{name}」沒有給出答案：{text}',
+  'core.peers.error.closed': '「{name}」的會話已經關閉',
+  'core.peers.error.failed': '「{name}」執行失敗',
+  'core.peers.error.noAnswer': '「{name}」的回合結束了，但沒有給出答案',
+  'core.peers.error.stopped': '「{name}」的回合被使用者停止',
+  'core.peers.error.timeout': '「{name}」太久沒有回覆，不再等了（它可能還在做，結果會出現在它自己的聊天室）',
+  'core.peers.error.restarted': 'tgmux 重新啟動，「{name}」的工作中斷了，可能只做了一部分',
+  'core.peers.usage': '用法：/peers（看狀態）、/peers on、/peers off',
+  'core.peers.status.on': '👥 跨會話提問：<b>開啟</b>\n你的其他會話可以查看這裡最近的訊息、來這裡提問或派工作。關閉：/peers off',
+  'core.peers.status.off': '👥 跨會話提問：<b>關閉</b>\n其他會話看不到這裡，也不能來問。開啟：/peers on',
+  'core.peers.recent': '<b>最近的往來</b>',
+  'core.peers.state.queued': '排隊中',
+  'core.peers.state.running': '進行中',
+  'core.peers.state.done': '已回覆',
+  'core.peers.state.failed': '沒有答案',
   'core.bots.handoff.empty': '交接內容是空的',
   'core.bots.handoff.tooLong': '交接內容太長（上限 8000 字）',
   'core.bots.handoff.notFound': '找不到 bot「{ref}」。用 tgmux bots 查看這個 daemon 的 bot。',
@@ -713,6 +749,7 @@ export const en: Record<keyof typeof zhTW, string> = {
 /display screenshot|hidden keep a live terminal screenshot while running / hide it
 The status bar above a reply shows state, agent, elapsed time and the current tool; its buttons stop, screenshot or open a terminal, and retry once finished
 /schedule scheduled tasks (/schedule list, /schedule runs &lt;id&gt;)
+/peers on|off may your other sessions ask the sessions here
 /introduce introduce myself (agent, how to call me, other bots of this daemon)
 /workflow multi-step workflows (/workflow list, /workflow run &lt;name&gt;, /workflow new &lt;goal&gt;)
 /context-sharing on|off share recent group context (catch up on missed messages when called)
@@ -742,6 +779,41 @@ Send text, images or files and they go to the CLI.`,
   // ==== end manager (en)
   // ==== others (en)
   // ---- src/bots.ts
+  // ---- src/peers/service.ts
+  'core.peers.dm': 'private chat',
+  'core.peers.noUser': 'It is not known who started this turn, so other sessions cannot be reached',
+  'core.peers.ambiguous': 'Several sessions match "{ref}": {list}. Use the id in brackets.',
+  'core.peers.notFound': 'No session "{ref}". Run tgmux peers to see which sessions you can reach.',
+  'core.peers.isOff': 'The chat of "{name}" does not take questions from other sessions (/peers off)',
+  'core.peers.empty': 'The message is empty',
+  'core.peers.tooLong': 'The message is too long (max {max} characters)',
+  'core.peers.taskNeedsUser': 'Only a turn the user started may assign work. Tell the user what needs doing and let them decide.',
+  'core.peers.loop': '"{name}" is waiting for the answer from here, so it cannot be asked back. Answer it, and say in the answer what is missing.',
+  'core.peers.tooDeep': 'This question was already passed on once and cannot go further. Answer with what you have.',
+  'core.peers.rateLimited': 'This session asked too often; asking is paused (to keep sessions from asking each other forever). Try again after the user writes, or later.',
+  'core.peers.noRequest': 'This session has no request {id}',
+  'core.peers.notice.out.ask': '🔎 Asked "{name}"\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.out.task': '📋 Assigned to "{name}"\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.in.ask': '🔎 Question from the session "{name}"\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.in.task': '📋 Work assigned by the session "{name}"\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.back': '📨 "{name}" answered',
+  'core.peers.notice.backFailed': '⚠️ "{name}" gave no answer',
+  'core.peers.notice.late': '📨 Answer from "{name}" (the session that asked is closed)\n<blockquote expandable>{text}</blockquote>',
+  'core.peers.notice.lateFailed': '⚠️ "{name}" gave no answer: {text}',
+  'core.peers.error.closed': 'The session of "{name}" is closed',
+  'core.peers.error.failed': 'The turn of "{name}" failed',
+  'core.peers.error.noAnswer': 'The turn of "{name}" ended without an answer',
+  'core.peers.error.stopped': 'The user stopped the turn of "{name}"',
+  'core.peers.error.timeout': '"{name}" took too long; no longer waiting (it may still be working, the result will show up in its own chat)',
+  'core.peers.error.restarted': 'tgmux restarted and the work of "{name}" was cut off; part of it may be done',
+  'core.peers.usage': 'Usage: /peers (status), /peers on, /peers off',
+  'core.peers.status.on': '👥 Questions from other sessions: <b>on</b>\nYour other sessions can read the latest messages here, ask questions and assign work. Turn off: /peers off',
+  'core.peers.status.off': '👥 Questions from other sessions: <b>off</b>\nOther sessions cannot see or ask the sessions here. Turn on: /peers on',
+  'core.peers.recent': '<b>Latest exchanges</b>',
+  'core.peers.state.queued': 'queued',
+  'core.peers.state.running': 'in progress',
+  'core.peers.state.done': 'answered',
+  'core.peers.state.failed': 'no answer',
   'core.bots.handoff.empty': 'Handoff message is empty',
   'core.bots.handoff.tooLong': 'Handoff message is too long (max 8000 characters)',
   'core.bots.handoff.notFound': 'Bot "{ref}" not found. Run tgmux bots to list the bots of this daemon.',
