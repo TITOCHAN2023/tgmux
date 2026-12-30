@@ -57,10 +57,10 @@ async function load() {
   const r = await api(`/api/decisions?state=${view}`);
   const tabs = el('div', { class: 'buttons' },
     ...[['pending', STATE().pending], ['answered', STATE().answered], ['all', t('common.all')]].map(([k, label]) => el('button', { class: view === k ? 'primary' : 'link', text: label, onclick: () => ((view = k), load()) })));
-  if (can.admin() && !ui.sw.firstChild) ui.sw.append(await stewardSwitch(load));
+  if (can.owner() && !ui.sw.firstChild) ui.sw.append(await stewardSwitch(load));
   ui.body.replaceChildren(...[
-    // Admins see the same in the switch above.
-    r.steward && !can.admin() ? el('p', { class: 'muted small', text: r.steward.chatId ? t('decisions.steward.chat', { bot: r.steward.bot, chatId: r.steward.chatId }) : t('decisions.steward.origin', { bot: r.steward.bot }) }) : null,
+    // The owner sees the same in the switch above.
+    r.steward && !can.owner() ? el('p', { class: 'muted small', text: r.steward.chatId ? t('decisions.steward.chat', { bot: r.steward.bot, chatId: r.steward.chatId }) : t('decisions.steward.origin', { bot: r.steward.bot }) }) : null,
     tabs,
     ...(r.decisions.length ? r.decisions.map(card) : [el('p', { class: 'muted', text: view === 'pending' ? t('decisions.emptyPending') : t('decisions.empty') })]),
   ].filter(Boolean));

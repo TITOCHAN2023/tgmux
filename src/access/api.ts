@@ -2,7 +2,7 @@
 import { adminsFor, allowedFor } from '../admin.js';
 import { audit } from '../audit.js';
 import type { Config } from '../config.js';
-import { ApiError, registerRoutes, type RouteContext } from '../dashboard/routes.js';
+import { ApiError, registerRoutes, sees, type RouteContext } from '../dashboard/routes.js';
 import type { GrantStore } from './grants.js';
 import { t } from '../i18n/index.js';
 
@@ -37,7 +37,7 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
         const b = c.url.searchParams.get('bot') || undefined;
         const cq = c.url.searchParams.get('chatId');
         const chatId = cq ? Number(cq) : undefined;
-        const list = grants.list(b, chatId).map((g) => ({
+        const list = grants.list(b, chatId).filter((g) => sees(c, g.bot)).map((g) => ({
           bot: g.bot,
           chatId: g.chatId,
           userId: g.userId,
@@ -47,12 +47,12 @@ export function registerGrantRoutes(cfg: Config, grants: GrantStore, bots: () =>
           ...(g.grant.grantedBy ? { grantedBy: g.grant.grantedBy } : {}),
           at: g.grant.at,
         }));
-        const all = grants.chatAllList(b).filter((x) => chatId === undefined || x.chatId === chatId);
+        const all = grants.chatAllList(b).filter((x) => sees(c, x.bot) && (chatId === undefined || x.chatId === chatId));
         return {
           grants: list,
           chatAll: all,
-          requests: grants.pendingRequests().filter((r) => (!b || r.bot === b) && (chatId === undefined || r.chatId === chatId)).map((r) => ({ tok: r.tok, bot: r.bot, chatId: r.chatId, userId: r.userId, name: r.name, text: r.text?.slice(0, 300), at: r.at, minutes: r.minutes, quota: r.quota })),
-          blocked: grants.blockedList(b).filter((x) => chatId === undefined || x.chatId === undefined || x.chatId === chatId),
+          requests: grants.pendingRequests().filter((r) => sees(c, r.bot) && (!b || r.bot === b) && (chatId === undefined || r.chatId === chatId)).map((r) => ({ tok: r.tok, bot: r.bot, chatId: r.chatId, userId: r.userId, name: r.name, text: r.text?.slice(0, 300), at: r.at, minutes: r.minutes, quota: r.quota })),
+          blocked: grants.blockedList(b).filter((x) => sees(c, x.bot) && (chatId === undefined || x.chatId === undefined || x.chatId === chatId)),
         };
       },
     },

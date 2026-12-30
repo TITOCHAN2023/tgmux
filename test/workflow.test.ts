@@ -712,7 +712,7 @@ test('dashboard routes: list, run detail (viewer redaction), node log, actions, 
     if (!hit || hit === 'method') throw new Error(`no route ${method} ${p}`);
     const need = hit.def.role ?? 'admin';
     if (need !== 'viewer' && role === 'viewer') throw Object.assign(new Error('forbidden'), { status: 403 });
-    return hit.def.handler({ req: {} as any, url: new URL(`http://x${p}`), params: hit.params, body, who: { role }, remote: 'test' } as any) as Promise<any>;
+    return hit.def.handler({ req: {} as any, url: new URL(`http://x${p}`), params: hit.params, body, who: { role }, canSee: () => true, remote: 'test' } as any) as Promise<any>;
   };
   const started = await call('POST', '/api/workflows/start', 'owner', { name: 'g', chatId: -30 });
   const id = started.run.id;

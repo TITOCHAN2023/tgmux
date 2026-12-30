@@ -1,5 +1,5 @@
 /** Dashboard API for feedback (docs/dashboard-api.md "Feedback"): GET /api/feedback?since=7d. */
-import { registerRoutes } from '../dashboard/routes.js';
+import { registerRoutes, sees } from '../dashboard/routes.js';
 import type { FeedbackStore } from './store.js';
 
 export function parseSince(v: string | null, now = Date.now()): number {
@@ -11,5 +11,5 @@ export function parseSince(v: string | null, now = Date.now()): number {
 }
 
 export function registerFeedbackRoutes(store: FeedbackStore): void {
-  registerRoutes('/api/feedback', [{ method: 'GET', path: '', handler: (c) => store.summary(parseSince(c.url.searchParams.get('since'))) }]);
+  registerRoutes('/api/feedback', [{ method: 'GET', path: '', handler: (c) => store.summary(parseSince(c.url.searchParams.get('since')), (bot) => sees(c, bot)) }]);
 }

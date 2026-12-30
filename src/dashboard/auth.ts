@@ -228,11 +228,13 @@ export interface TermGrant {
   nonce: string;
   /** Telegram user it was made for: void once that person may not use the bot any more. */
   uid?: number;
+  /** That person was on no list of the bot when the link was made (a guest): only time ends it. */
+  guest?: boolean;
 }
 
 /** `t1.<base64url(json)>.<hmac>`; keyed by the admin token so rotation revokes it. */
-export function mintTermGrant(token: string, sid: string, scope: TermScope, ttlMs: number, now = Date.now(), uid?: number): { grant: string; exp: number } {
-  const g: TermGrant = { sid, scope, exp: now + ttlMs, nonce: crypto.randomBytes(9).toString('base64url'), ...(uid ? { uid } : {}) };
+export function mintTermGrant(token: string, sid: string, scope: TermScope, ttlMs: number, now = Date.now(), uid?: number, guest = false): { grant: string; exp: number } {
+  const g: TermGrant = { sid, scope, exp: now + ttlMs, nonce: crypto.randomBytes(9).toString('base64url'), ...(uid ? { uid, ...(guest ? { guest } : {}) } : {}) };
   const payload = Buffer.from(JSON.stringify(g)).toString('base64url');
   return { grant: `t1.${payload}.${hmac(token, `term:${payload}`)}`, exp: g.exp };
 }

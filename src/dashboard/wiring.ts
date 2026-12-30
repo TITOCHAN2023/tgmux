@@ -191,6 +191,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
       },
       type: 'bool',
       chats: 'group',
+      global: true,
       get help() {
         return t('dashboard.chatSetting.contextSharing.help');
       },
@@ -231,17 +232,18 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
   /** Chats this daemon has seen: sessions, schedules and the local history directory. */
   const chats = (): ChatRef[] => {
     const out = new Map<string, ChatRef>();
-    const add = (bot: string, chatId: number, at?: number, thread?: number) => {
+    const add = (bot: string, chatId: number, at?: number, thread?: number, scheduled = false) => {
       if (!Number.isSafeInteger(chatId) || chatId === 0) return;
       const k = `${bot}/${chatId}`;
-      const r = out.get(k) ?? { bot, chatId, threads: [] };
+      const r: ChatRef = out.get(k) ?? { bot, chatId, threads: [], ...(scheduled ? { scheduleOnly: true } : {}) };
+      if (!scheduled) delete r.scheduleOnly;
       if (at && (!r.lastAt || at > r.lastAt)) r.lastAt = at;
       if (thread && !r.threads!.includes(thread)) r.threads!.push(thread);
       out.set(k, r);
     };
     for (const s of d.manager.listSessions()) add(botOf(s.target), s.target.chatId, s.updatedAt, s.target.threadId);
     for (const s of d.manager.listClosed()) add(botOf(s.target), s.target.chatId, s.closedAt, s.target.threadId);
-    for (const t of d.scheduleTargets?.() ?? []) add(botOf(t), t.chatId, undefined, t.threadId);
+    for (const t of d.scheduleTargets?.() ?? []) add(botOf(t), t.chatId, undefined, t.threadId, true);
     if (d.history) {
       for (const sp of d.specs) {
         const dir = path.join(d.history.local.dir, d.historyBot(sp.name));
@@ -313,6 +315,7 @@ export function makeDashboardWiring(d: DashboardWiringDeps): DashboardWiring {
       return { name, username: r.username, secret };
     },
     chats,
+    usageBot: d.historyBot,
     botMessages: async (bot, chatId, limit) => {
       if (!d.history) return [];
       const events = await d.history.local.query({ chatId, bot: d.historyBot(bot), limit: Math.min(limit * 3, 1000) });

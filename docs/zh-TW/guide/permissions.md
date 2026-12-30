@@ -48,7 +48,7 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 - workflow 的關卡設了 `approvers` 時，會等名單上的人核准；要跳過也得是名單上的人。關卡和卡住的步驟只能由人決定，會話裡的 agent 不能。
 - 按鈕只能透過它所屬的 bot 使用。
 - agent 代表發起這一輪的人做事。同一輪裡有好幾個人說話時，以權限最小的那位為準；能回答它問題的，只有發起的人和該 bot 的使用者。把工作交給另一個 bot（`tgmux handoff`），這一輪裡的每個人都必須能使用那個 bot。
-- `/term` 連結就是憑證。超過 `dashboard.termLinkMinutes`，或名單上的那位使用者失去權限後，連結就失效。
+- `/term` 連結就是憑證。超過 `dashboard.termLinkMinutes`，或名單上的那位使用者失去權限後，連結就失效。訪客的連結到期才失效。
 
 ## 管理後台
 
@@ -56,10 +56,14 @@ bot 有自己的名單（不是空的）時，**只**看那份名單；名單是
 |---|---|---|
 | owner | token 連結 | 全部 |
 | admin | 從 Telegram 開啟，全域管理員 | 管理功能，不含下面列出的項目 |
-| 單一 bot 的 admin | 從 Telegram 開啟，只在 `bots[].admins` 裡 | 只能改那些 bot；總覽類的清單仍會列出其他 bot 的項目 |
-| viewer | 從 Telegram 開啟的使用者，且 `miniApp.viewers: true` | 唯讀頁面 |
+| 單一 bot 的 admin | 從 Telegram 開啟，只在 `bots[].admins` 裡 | 只看得到、改得了那些 bot；排程只能送到該 bot 看過的聊天 |
+| viewer | 從 Telegram 開啟的使用者，且 `miniApp.viewers: true` | 唯讀頁面，只含自己能用的 bot |
 
-**只能用 token 登入做的事：** 使用者與管理員名單、`permissionMode`、`extraArgs`、`schedule.permissions`、管理後台的網址與登入方式、開放私聊、預設 on-call、助理模式、排程的前置條件、建立或更換 API token 與 webhook、hook、插件、安裝或更新 skill、新增 bot、編輯 agent。
+**只能用 token 登入做的事：** 使用者與管理員名單、`permissionMode`、`extraArgs`、`schedule.permissions`、管理後台的網址與登入方式、開放私聊、預設 on-call、助理模式、決策看板（`steward`）、排程的前置條件、建立或更換 API token 與 webhook、hook、插件、安裝或更新 skill、新增 bot、編輯 agent。
+
+單一 bot 的 admin 看不到整台主機的頁面（設定檔、日誌、hook、連接器、skill、插件、自訂內容、模型代理、hub、系統）。群組的上下文共享會影響群裡所有 bot，只有全域管理員能改。
+
+管理不只一個 bot 的人，請從主要 bot 開啟管理後台；從其他 bot 開啟時，登入資料必須有 Telegram 的簽章。
 
 **主機終端：** 要用 token 登入，要有一位在主機上登記過的全域管理員，而且每次使用都要在 Telegram 確認（[說明](dashboard.md#主機終端)）。
 

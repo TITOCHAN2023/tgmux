@@ -1,6 +1,6 @@
 import { audit } from '../audit.js';
 import { t } from '../i18n/index.js';
-import { ApiError, type RouteContext, type RouteRegistry } from '../dashboard/routes.js';
+import { ApiError, sees, seesAll, type RouteContext, type RouteRegistry } from '../dashboard/routes.js';
 import { describeDef } from './board.js';
 import { saveFrom, type WorkflowCtx } from './commands.js';
 import type { NodeRun, WorkflowRun } from './engine.js';
@@ -88,9 +88,20 @@ function wrap<T>(fn: (c: RouteContext) => T | Promise<T>): (c: RouteContext) => 
   };
 }
 
+let botOfRun: ((id: string) => string | undefined) | undefined;
+/** Bot of a run (dashboard/scope.ts). */
+export const runBot = (id: string): string | undefined => botOfRun?.(id);
+
 export function registerWorkflowRoutes(reg: RouteRegistry, ctx: WorkflowCtx & { primaryBot: string; bots: () => string[] }): void {
   const eng = ctx.engine;
   const run = (c: RouteContext) => eng.get(c.params.id);
+  botOfRun = (id) => {
+    try {
+      return eng.get(id).target.bot ?? ctx.primaryBot;
+    } catch {
+      return undefined;
+    }
+  };
   const node = (c: RouteContext) => String(c.body?.node ?? '');
   const act = (name: string, fn: (r: WorkflowRun, c: RouteContext, o: { userId?: number; by: string }) => Promise<string>) => ({
     method: 'POST' as const,
@@ -109,11 +120,11 @@ export function registerWorkflowRoutes(reg: RouteRegistry, ctx: WorkflowCtx & { 
       path: '',
       role: 'viewer',
       handler: (c) => ({
-        dir: isAdmin(c) ? ctx.dir : undefined,
+        dir: seesAll(c) ? ctx.dir : undefined,
         workflows: listWorkflows(ctx.dir).map((w) => (isAdmin(c) ? w : { ...w, error: w.error ? t('workflow.api.defInvalid') : undefined })),
-        runs: eng.list(undefined, 100).map(summary),
-        drafts: isAdmin(c) ? ctx.drafts.list().slice(0, 20).map((d) => ({ id: d.id, status: d.status, name: d.name, goal: d.goal.slice(0, 200), revisions: d.revisions, runId: d.runId, updatedAt: d.updatedAt, target: d.target })) : [],
-        bots: ctx.bots(),
+        runs: eng.list((r) => sees(c, r.target.bot), 100).map((r) => ({ ...summary(r), ...(isAdmin(c) || !r.reason ? {} : { reason: t('workflow.api.adminOnly') }) })),
+        drafts: isAdmin(c) ? ctx.drafts.list().filter((d) => sees(c, d.target?.bot)).slice(0, 20).map((d) => ({ id: d.id, status: d.status, name: d.name, goal: d.goal.slice(0, 200), revisions: d.revisions, runId: d.runId, updatedAt: d.updatedAt, target: d.target })) : [],
+        bots: ctx.bots().filter((b) => sees(c, b)),
       }),
     },
     {

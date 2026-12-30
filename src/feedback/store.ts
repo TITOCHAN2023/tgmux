@@ -85,9 +85,9 @@ export class FeedbackStore {
     return out;
   }
 
-  /** Dashboard summary: coverage and recent ratings (latest rating per message wins). */
-  summary(since = 0) {
-    const all = this.read(since);
+  /** Dashboard summary: coverage and recent ratings (latest rating per message wins), of the bots `sees` lets through. */
+  summary(since = 0, sees: (bot: string) => boolean = () => true) {
+    const all = this.read(since).filter((r) => sees(r.bot));
     const shown = new Set<string>();
     const rated = new Map<string, FeedbackRecord>();
     const failures: { at: number; sessionId: string; error: string }[] = [];

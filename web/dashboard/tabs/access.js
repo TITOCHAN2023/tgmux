@@ -88,7 +88,7 @@ export default {
       r.text ? el('p', { class: 'small', text: r.text }) : null,
       el('p', { class: 'muted small', text: t('access.requestTerms', { quota: r.quota ? t('access.messages', { n: r.quota }) : t('access.unlimited'), time: r.minutes ? t('access.hours', { n: Math.round(r.minutes / 60) }) : t('access.forever') }) }),
       el('div', { class: 'buttons' }, ...[[true, 'access.approve', 'primary'], [false, 'access.deny', '']].map(([ok, key, cls]) => el('button', { class: cls, text: t(key), onclick: () => act(() => post(`/api/grants/requests/${r.tok}`, { approve: ok }), (x) => x.message || t('common.done')).then(reload) }))))))] : []));
-    ui.members.replaceChildren(members(s.values.global, reload));
+    ui.members.replaceChildren(can.global() ? members(s.values.global, reload) : el('div', {}, el('div')));
     const own = Object.entries(s.values.bots).filter(([, v]) => v.allowedUsers?.length || v.admins?.length);
     if (own.length) ui.members.firstChild.append(el('p', { class: 'muted small' }, t('access.ownLists'), ' ', ...own.map(([b]) => el('a', { href: `#bot-config:${b}?f=allowedUsers`, text: `${b} ` }))));
     if (!ui.form.firstChild) ui.form.append(...guestForm(Object.keys(s.values.bots), reload));

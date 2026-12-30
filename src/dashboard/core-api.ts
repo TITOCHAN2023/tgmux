@@ -19,11 +19,14 @@ import type { TermScope } from './auth.js';
 import type { HostTerminals } from './host-terminal.js';
 import { ShellLockedError, type ShellGate } from './shell-gate.js';
 import { summarizeInsights, type InsightsLedger } from './insights.js';
-import { ApiError, type RouteContext, type RouteDef, type RouteRegistry } from './routes.js';
+import { redactArgs } from './redact.js';
+import { ApiError, sees, seesAll, type RouteContext, type RouteDef, type RouteRegistry } from './routes.js';
+import { sessionFor } from './scope.js';
 import { cleanupIdle, kanbanColumn, parseIdleHours } from './session-cleanup.js';
 import type { SessionMeta } from './session-meta.js';
 import type { DashboardSettings } from './settings.js';
 import type { DashboardBackend, TerminalIo } from './server.js';
+import { usageOf } from './usage.js';
 
 /** Minimal Bot API surface (grammY `Api`), so tests can fake it. */
 export type BotApi = Record<string, (...args: any[]) => Promise<any>>;
@@ -47,6 +50,8 @@ export interface ChatRef {
   lastAt?: number;
   /** Forum topics seen in this chat. */
   threads?: number[];
+  /** Only a schedule names this chat; the bot has seen nothing from it. */
+  scheduleOnly?: true;
 }
 
 /**
@@ -61,6 +66,8 @@ export interface ChatSettingProvider {
   help?: string;
   /** 'group' = groups only, 'private' = private chats only, 'any' (default). */
   chats?: 'group' | 'private' | 'any';
+  /** Counts for every bot in the chat: only the owner and global admins change it. */
+  global?: boolean;
   get(bot: string, chatId: number): unknown;
   /** undefined value = back to the default. Throw an Error with a zh-TW message to refuse. */
   set(bot: string, chatId: number, value: unknown, by: string): void | Promise<void>;
@@ -96,6 +103,8 @@ export interface CoreBackend {
   chats?(): Promise<ChatRef[]> | ChatRef[];
   /** Outbound messages of a bot in a chat (for recall), newest first. */
   botMessages?(bot: string, chatId: number, limit: number): Promise<{ messageId: number; threadId?: number; text: string; ts: number }[]>;
+  /** Bot name → its id in the usage ledger; without it usage is not split by bot. */
+  usageBot?(name: string): string;
   hostTerminals?: HostTerminals;
   /** Lock in front of the host terminals; without it they are unavailable. */
   shellGate?: ShellGate;
@@ -147,8 +156,6 @@ export function telegramLink(chatId: number, threadId?: number, botUsername?: st
   return undefined;
 }
 
-const SECRET_FLAG = /(token|secret|passw|api[-_]?key|access[-_]?key|credential|cookie|auth|private)/i;
-
 function shq(s: string): string {
   return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
@@ -159,13 +166,7 @@ export function reproCommand(cfg: Config, s: SessionView): string {
   if (!spec) return t('dashboard.repro.agentGone', { agent: s.agent });
   const argv = [...spec.command];
   if (driverKind(spec) === 'claude-tmux' || spec.driver === 'claude-stream') argv.push('--permission-mode', cfg.permissionMode, ...cfg.extraArgs);
-  const masked = argv.map((x, i) => {
-    if (/^--?[\w-]+=/.test(x) && SECRET_FLAG.test(x.split('=')[0])) return `${x.split('=')[0]}=••••••`;
-    const prev = argv[i - 1];
-    if (prev && /^--?[\w-]+$/.test(prev) && SECRET_FLAG.test(prev)) return '••••••';
-    return x;
-  });
-  const lines = [`cd ${shq(s.cwd)} && ${masked.map(shq).join(' ')}`];
+  const lines = [`cd ${shq(s.cwd)} && ${redactArgs(argv).map(shq).join(' ')}`];
   if (s.attach) lines.push(t('dashboard.repro.attach', { attach: s.attach }));
   return lines.join('\n');
 }
@@ -196,6 +197,12 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
     return b.listSessions().find((s) => s.id === id);
   };
 
+  /** Sessions, closed or open, of bots the caller sees. */
+  const mine = <T extends { target: { bot?: string } }>(c: RouteContext, list: T[]): T[] => list.filter((s) => sees(c, s.target.bot));
+  const botsFor = (c: RouteContext) => (b.bots?.() ?? []).filter((x) => sees(c, x.name));
+  /** Chats of bots the caller sees; one that only a schedule names is for global admins. */
+  const chatsFor = async (c: RouteContext) => (await need(b.chats, 'chats')()).filter((r) => sees(c, r.bot) && (!r.scheduleOnly || seesAll(c)));
+
   // ---------------------------------------------------------------- sessions v2
   const sessionRoutes: RouteDef[] = [
     {
@@ -203,25 +210,22 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       path: '/board',
       role: 'viewer',
       handler: (c) => {
-        const admin = c.who.role !== 'viewer';
-        const list = b.listSessions().map((s) => {
+        const list = mine(c, b.listSessions()).map((s) => {
           const att = attention(s.id);
           return {
-            ...s,
-            ...(admin ? {} : { attach: undefined, cwd: '' }),
+            ...sessionFor(s, c.who.role),
             locked: b.sessionMeta?.isLocked(s.id) ?? false,
             attention: att,
             column: kanbanColumn({ status: s.status, attention: att }),
             link: telegramLink(s.target.chatId, s.target.threadId, usernameOf(s.target.bot)),
           };
         });
-        const closed = (b.listClosed?.() ?? []).slice(0, 30).map((s) => ({
-          ...s,
-          ...(admin ? {} : { cwd: '', lastPrompt: undefined }),
+        const closed = mine(c, b.listClosed?.() ?? []).slice(0, 30).map((s) => ({
+          ...sessionFor(s, c.who.role),
           column: 'closed',
           link: telegramLink(s.target.chatId, s.target.threadId, usernameOf(s.target.bot)),
         }));
-        return { sessions: list, closed, bots: (b.bots?.() ?? []).map((x) => x.name), agents: Object.keys(d.cfg.agents) };
+        return { sessions: list, closed, bots: botsFor(c).map((x) => x.name), agents: Object.keys(d.cfg.agents) };
       },
     },
     {
@@ -307,7 +311,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         const text = typeof c.body.text === 'string' ? c.body.text.trim() : '';
         if (!text || text.length > 8000) throw new ApiError(400, t('dashboard.api.sendLength'));
         // Only chats tgmux already knows: the page offers no others.
-        if (!(await need(b.chats, 'chats')()).some((x) => x.bot === bot && x.chatId === chatId)) throw new ApiError(404, t('dashboard.api.noChat'));
+        if (!(await chatsFor(c)).some((x) => x.bot === bot && x.chatId === chatId)) throw new ApiError(404, t('dashboard.api.noChat'));
         const open = b.listSessions().find((s) => (s.target.bot ?? '') === bot && s.target.chatId === chatId && s.target.threadId === threadId);
         if (open) throw new ApiError(409, t('dashboard.api.chatHasSession', { id: open.title || open.id.slice(0, 8) }), { sessionId: open.id });
         const r = await fn({ bot, chatId, threadId }, text, by(c), c.who.userId);
@@ -373,9 +377,14 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
     {
       method: 'GET',
       path: '',
-      handler: () => {
+      handler: (c) => {
         const { raw, rev } = readRawConfig();
-        return { rev, ...configSchema(raw), values: configValues(raw), agents: Object.keys(d.cfg.agents) };
+        const { fields } = configSchema(raw);
+        const values = configValues(raw);
+        const agents = Object.keys(d.cfg.agents);
+        if (seesAll(c)) return { rev, fields, values, agents };
+        const bots = Object.fromEntries(Object.entries(values.bots).filter(([name]) => sees(c, name)));
+        return { rev, fields: fields.filter((f) => f.path.startsWith('bots.*.')), values: { global: {}, bots }, agents };
       },
     },
     {
@@ -408,7 +417,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       method: 'GET',
       path: '',
       role: 'viewer',
-      handler: (c) => ({ bots: (b.bots?.() ?? []).map((x) => (c.who.role === 'viewer' ? { name: x.name, username: x.username, online: x.online, primary: x.primary } : x)), canAdd: !!b.addBot && c.who.role === 'owner' }),
+      handler: (c) => ({ bots: botsFor(c).map((x) => (c.who.role === 'viewer' ? { name: x.name, username: x.username, online: x.online, primary: x.primary } : x)), canAdd: !!b.addBot && c.who.role === 'owner' }),
     },
     {
       method: 'POST',
@@ -505,8 +514,8 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
     {
       method: 'GET',
       path: '',
-      handler: async () => {
-        const refs = await need(b.chats, 'chats')();
+      handler: async (c) => {
+        const refs = await chatsFor(c);
         const sessions = b.listSessions();
         const rows = await Promise.all(
           refs.slice(0, 300).map(async (r) => ({
@@ -554,6 +563,8 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
         const bot = botOf(c.params.bot);
         const chatId = chatIdOf(c.params.chatId);
         const changed: string[] = [];
+        const shared = Object.keys(c.body).find((k) => chatSettingProviders.some((x) => x.key === k && x.global));
+        if (shared && !seesAll(c)) throw new ApiError(403, t('dashboard.api.sharedSetting'), { field: shared });
         for (const [k, v] of Object.entries(c.body)) {
           const p = chatSettingProviders.find((x) => x.key === k);
           if (!p) throw new ApiError(400, t('dashboard.api.unknownSetting', { key: k }), { field: k });
@@ -645,26 +656,26 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       path: '',
       role: 'viewer',
       handler: (c) => {
-        const sessions = b.listSessions();
+        const sessions = mine(c, b.listSessions());
         const admin = c.who.role !== 'viewer';
         const view = (s: SessionView) => ({ id: s.id, title: s.title, agent: s.agent, target: s.target, status: s.status, updatedAt: s.updatedAt, attention: attention(s.id), link: telegramLink(s.target.chatId, s.target.threadId, usernameOf(s.target.bot)) });
         const dayStart = new Date();
         dayStart.setHours(0, 0, 0, 0);
         let usage: unknown;
         try {
-          usage = b.usageSummary?.({ since: dayStart.getTime(), by: 'agent' }).total;
+          usage = usageOf(b, { since: dayStart.getTime(), by: 'agent' }, seesAll(c) ? undefined : botsFor(c).map((x) => x.name))?.total;
         } catch {
           usage = undefined;
         }
-        const sched = b.schedules?.list() ?? [];
+        const sched = mine(c, (b.schedules?.list() ?? []) as any[]);
         const next = sched.filter((x: any) => x.enabled && x.state === 'active' && x.nextRun).sort((x: any, y: any) => x.nextRun - y.nextRun)[0] as any;
         return {
-          bots: (b.bots?.() ?? []).map((x) => ({ name: x.name, username: x.username, online: x.online })),
+          bots: botsFor(c).map((x) => ({ name: x.name, username: x.username, online: x.online })),
           counts: counts(sessions, attention),
           needsYou: sessions.filter((s) => attention(s.id)).map(view),
           running: sessions.filter((s) => s.status === 'busy').map(view),
           usageToday: usage,
-          budgets: admin ? (d.cfg as any).budgets : undefined,
+          budgets: seesAll(c) ? (d.cfg as any).budgets : undefined,
           schedules: { enabled: sched.filter((x: any) => x.enabled && x.state === 'active').length, nextRun: next?.nextRun, nextName: admin ? next?.name ?? next?.id : undefined },
         };
       },
@@ -677,7 +688,7 @@ export function registerCoreRoutes(reg: RouteRegistry, d: CoreDeps): void {
       path: '',
       handler: (c) => {
         const ledger = need(b.insights, 'insights');
-        const events = ledger.read(sinceParam(c.url, '7d'));
+        const events = ledger.read(sinceParam(c.url, '7d')).filter((e) => sees(c, e.bot));
         const agent = c.url.searchParams.get('agent');
         return { ...summarizeInsights(agent ? events.filter((e) => e.agent === agent) : events), since: sinceParam(c.url, '7d') };
       },

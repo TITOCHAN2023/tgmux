@@ -6,7 +6,7 @@
 import { adminsFor } from '../admin.js';
 import { audit } from '../audit.js';
 import type { Config } from '../config.js';
-import { ApiError, registerRoutes } from '../dashboard/routes.js';
+import { ApiError, registerRoutes, sees } from '../dashboard/routes.js';
 import { t } from '../i18n/index.js';
 import { TOPIC_COLORS } from './args.js';
 import { GroupUserError } from './backends.js';
@@ -49,7 +49,10 @@ export function registerGroupRoutes(svc: GroupService, cfg: Config, profiles: ()
     {
       method: 'GET',
       path: '',
-      handler: () => ({ ...svc.formInfo(), backends: BACKENDS, colors: Object.keys(TOPIC_COLORS), profiles: profiles() }),
+      handler: (c) => {
+        const info = svc.formInfo();
+        return { ...info, bots: info.bots.filter((b) => sees(c, b.name)), backends: BACKENDS, colors: Object.keys(TOPIC_COLORS), profiles: profiles() };
+      },
     },
     {
       method: 'POST',
