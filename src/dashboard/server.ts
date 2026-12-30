@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Config } from '../config.js';
-import { expandHome } from '../config.js';
+import { expandHome, secrets } from '../config.js';
 import { log, recentLogs, warn } from '../log.js';
 import type { ClosedSessionView, SessionView } from '../manager.js';
 import {
@@ -33,14 +33,18 @@ import {
   safeEqual,
   TokenSource,
   verifyCsrf,
-  verifySessionCookie,
   verifyTermGrant,
   wsOriginAllowed,
   type TermScope,
   buildSetUserCookie,
   mintUserCookie,
+  initTag,
+  mintDeviceCookie,
   readSessionCookie,
   SESSION_HEADER,
+  sessionId,
+  type GrantLogin,
+  type SessionInfo,
   type UserRole,
 } from './auth.js';
 import { baseUrl, dashboardSettings, isLoopbackHost, miniAppSettings, type DashboardSettings } from './settings.js';
@@ -48,6 +52,10 @@ import { INSTANCE, PING_PATH } from './public-url.js';
 // ---- dashboard2: route registry, roles, Mini App login
 import { adminsFor, allowedFor } from '../admin.js';
 import { ApiError, RouteRegistry, requiredRole, roleAtLeast, routes as sharedRoutes, type Principal, type Role } from './routes.js';
+import { DeviceLogin, LoginFiles, loginSite, OTP_SECRET, plain, type From, type Notice } from './device-login.js';
+import { RevokedSessions } from './revoked.js';
+import { failureKey } from '../api/webhook.js';
+import { escapeHtml } from '../render.js';
 import { verifyAgainstBots, verifySignature } from './miniapp.js';
 import { clientAddress, registerCoreRoutes, type CoreBackend } from './core-api.js';
 import type { ScheduleBackend } from '../schedule/index.js';
@@ -96,6 +104,8 @@ export interface DashboardOptions {
   routes?: RouteRegistry;
   /** Ed25519 key that signs initData, hex (tests; default: Telegram's). */
   telegramKey?: string;
+  /** Where the secret of the one-time codes is (tests; default: the secret store). */
+  otpSecret?: { has(): boolean; get(): string | undefined };
 }
 
 const USAGE_GROUPS: UsageGroupBy[] = ['day', 'agent', 'chat', 'session', 'model'];
@@ -148,7 +158,9 @@ const HOST_TERM_RE = /^tgmux-host-[0-9a-z]{1,12}$/;
 const MAX_FORM_BODY = 16 * 1024;
 
 /** A request's caller: role plus the session value the CSRF token is bound to. */
-type Caller = Principal & { session: string };
+type Caller = Principal & { session: string; login: GrantLogin };
+/** A session cookie that is good right now, and its name in the list of ended ones. */
+type LiveSession = SessionInfo & { id: string };
 
 function readBody(req: http.IncomingMessage, limit: number): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -181,6 +193,13 @@ export class Dashboard {
   readonly coreRoutes = new RouteRegistry();
   private extRoutes: RouteRegistry;
   private miniLimiter = new FailureLimiter(20, 60_000);
+  private revoked: RevokedSessions;
+  /** Login with one-time code and device key (device-login.ts). */
+  readonly device: DeviceLogin;
+  /** Requests for a challenge, per address: each one keeps some memory. */
+  private challengeLimiter = new FailureLimiter(30, 60_000);
+  /** initData in use: which clients logged in with it. */
+  private initClients = new Map<string, { exp: number; clients: string[] }>();
 
   constructor(
     private cfg: Config,
@@ -191,6 +210,28 @@ export class Dashboard {
   ) {
     this.settings = settings ?? dashboardSettings(cfg);
     this.tokens = new TokenSource(this.settings.tokenFile);
+    const dir = path.join(path.dirname(this.settings.tokenFile), 'dashboard-login');
+    this.revoked = new RevokedSessions(path.join(dir, 'ended.json'));
+    const secret = opts.otpSecret ?? { has: () => secrets().has(OTP_SECRET), get: () => secrets().get(OTP_SECRET) };
+    // An unreadable store turns this login off, not the login page.
+    const quiet = <T>(fn: () => T): T | undefined => {
+      try {
+        return fn();
+      } catch (e: any) {
+        warn('dashboard login: secret store', e?.message);
+        return undefined;
+      }
+    };
+    this.device = new DeviceLogin({
+      files: new LoginFiles(dir),
+      hasSecret: () => quiet(() => secret.has()) ?? false,
+      secret: () => quiet(() => secret.get()),
+      site: () => {
+        const s = loginSite(this.settings, this.port || this.settings.port);
+        return 'origin' in s ? s : undefined;
+      },
+      notify: (n) => this.tellAdmins(n),
+    });
     this.extRoutes = opts.routes ?? sharedRoutes;
     this.termHub = new TerminalHub(async (sid) => {
       // Host terminals (owner only) are tmux sessions named tgmux-host-*.
@@ -202,7 +243,7 @@ export class Dashboard {
       cfg: this.cfg,
       backend: this.backend,
       settings: this.settings,
-      termLink: (id, scope, by) => this.termLink(id, scope, by),
+      termLink: (id, scope, by, login) => this.termLink(id, scope, by, login),
       hostLink: (name) => `/host/${name}`,
       extRoutes: () => this.extRoutes.list(),
       io: this.io,
@@ -223,6 +264,8 @@ export class Dashboard {
     server.headersTimeout = 15_000;
     server.requestTimeout = 30_000;
     this.server = server;
+    this.device.watch();
+    this.device.start();
     return this.listen();
   }
 
@@ -267,6 +310,7 @@ export class Dashboard {
 
   async close(): Promise<void> {
     this.termHub.close();
+    this.device.stop();
     for (const c of this.wss.clients) c.terminate();
     this.wss.close();
     // close() waits for in-flight requests (a sync trigger / webhook can hold one for minutes):
@@ -283,13 +327,13 @@ export class Dashboard {
   }
 
   /** Writable terminal link (used by /term). The grant rides in the URL fragment, which browsers never send to servers. */
-  termLink(sessionId: string, scope: TermScope = 'write', by?: number): { url: string; minutes: number; exp: number } {
+  termLink(sessionId: string, scope: TermScope = 'write', by?: number, login?: GrantLogin): { url: string; minutes: number; exp: number } {
     const token = this.tokens.current();
     if (!token) throw new Error('dashboard token unavailable');
     const minutes = this.settings.termLinkMinutes;
     // A guest is on no list, so leaving a list cannot end their link; the grant says so.
     const guest = !!by && !this.mayUse(by, sessionId);
-    const { grant, exp } = mintTermGrant(token, sessionId, scope, minutes * 60_000, undefined, by, guest);
+    const { grant, exp } = mintTermGrant(token, sessionId, scope, minutes * 60_000, undefined, by, guest, login);
     if (guest) audit('dashboard.term_link_guest', { session: sessionId, userId: by, scope });
     return { url: `${this.baseUrl()}/term/${sessionId}#k=${grant}`, minutes, exp };
   }
@@ -336,23 +380,43 @@ export class Dashboard {
     return clientAddress(req, this.remote(req));
   }
 
+  /** Every use of a session value goes through here: signed, not logged out, and its device not removed. */
+  private session(value: string | undefined): LiveSession | null {
+    const s = readSessionCookie(this.tokens.current(), value);
+    if (!s) return null;
+    const id = sessionId(value!, s);
+    return this.ended({ id, iat: s.iat, device: s.device }) ? null : { ...s, id };
+  }
+
+  private ended(l: GrantLogin): boolean {
+    return this.revoked.has(l.id, l.iat) || (!!l.device && !this.device.active(l.device));
+  }
+
+  private tellAdmins(n: Notice): void {
+    const text = (loc: Locale) => {
+      const v = Object.fromEntries(Object.entries(n).map(([k, x]) => [k, typeof x === 'number' ? x : escapeHtml(x)]));
+      return t(`dashboard.otp.notice.${n.kind}`, v, loc);
+    };
+    void this.backend.notifyAdmins?.(text).catch((e: any) => warn('dashboard login notice', e?.message));
+  }
+
   /**
    * Caller of a request: the cookie (browser) or the X-Tgmux-Session header (a Mini App
    * embedded in Telegram Web, where cross-site cookies are not sent). Mini App users are
    * re-checked against the live config on every request.
    */
   private caller(req: http.IncomingMessage): Caller | undefined {
-    const token = this.tokens.current();
     const h = req.headers[SESSION_HEADER];
     const fromHeader = Array.isArray(h) ? h[0] : h;
     const value = fromHeader || parseCookies(req.headers.cookie)[COOKIE_NAME];
-    const s = readSessionCookie(token, value);
+    const s = this.session(value);
     if (!s || !value) return undefined;
-    if (s.kind === 'owner') return { role: 'owner', session: value };
+    const login: GrantLogin = { id: s.id, iat: s.iat, ...(s.device ? { device: s.device } : {}) };
+    if (s.kind === 'owner') return { role: 'owner', session: value, login };
     const role = this.userRole(s.userId!, s.bot!);
     // A user may keep a lower role than they logged in with, never a higher one.
-    if (!role || (role === 'admin' && s.role === 'viewer')) return role ? { role: 'viewer', userId: s.userId, bot: s.bot, session: value } : undefined;
-    return { role, userId: s.userId, bot: s.bot, session: value };
+    if (!role || (role === 'admin' && s.role === 'viewer')) return role ? { role: 'viewer', userId: s.userId, bot: s.bot, session: value, login } : undefined;
+    return { role, userId: s.userId, bot: s.bot, session: value, login };
   }
 
   /** Role of a Telegram user right now (admins of the bot or globally; allowed users when viewers are on). */
@@ -441,12 +505,13 @@ export class Dashboard {
 
     if (!p.startsWith('/api/')) return this.text(res, 404, 'not found');
     if (p === '/api/auth/telegram' && method === 'POST') return this.miniAppLogin(req, res);
+    if (p.startsWith('/api/auth/device/') && method === 'POST') return this.deviceLogin(req, res, p.slice('/api/auth/device/'.length));
     const who = this.caller(req);
     const cookie = who?.session;
 
     if (p === '/api/me' && method === 'GET') {
       const token = this.tokens.current();
-      if (!who || !token) return this.json(res, 200, { authed: false, miniApp: this.miniAppOn(), locale: currentLocale(), defaultLocale: getDefaultLocale() });
+      if (!who || !token) return this.json(res, 200, { authed: false, miniApp: this.miniAppOn(), deviceLogin: this.device.available(), locale: currentLocale(), defaultLocale: getDefaultLocale() });
       return this.json(res, 200, {
         authed: true,
         csrf: csrfFor(token, who.session),
@@ -518,6 +583,10 @@ export class Dashboard {
     if (p === '/api/logout') {
       req.resume();
       this.backend.shellGate?.lock(sessionKey(cookie));
+      // The cookie is only cleared in this browser; a copy of it has to stop working too.
+      const other = this.session(parseCookies(req.headers.cookie)[COOKIE_NAME]);
+      this.revoked.add([who.login.id, ...(other ? [other.id] : [])]);
+      audit('dashboard.logout', { remote: this.peer(req), role: who.role, userId: who.userId });
       res.setHeader('Set-Cookie', buildClearCookie(this.secure()));
       return this.json(res, 200, { ok: true });
     }
@@ -568,7 +637,7 @@ export class Dashboard {
     }
     // term-link: writable link for the browser that is already logged in.
     if (!this.backend.terminalOf(id)) return this.json(res, 409, { error: t('dashboard.api.noTerminal') });
-    const link = this.termLink(id, 'write', who.userId);
+    const link = this.termLink(id, 'write', who.userId, who.login);
     log(`dashboard: writable terminal link for ${id.slice(0, 8)} from ${this.remote(req)}`);
     audit('dashboard.term_link', { session: id, remote: this.remote(req) });
     return this.json(res, 200, { path: link.url.slice(this.baseUrl().length), exp: link.exp });
@@ -681,7 +750,7 @@ export class Dashboard {
     try {
       const allBots = seesAllBots(this.cfg, who);
       const canSee = (bot?: string) => canSeeBot(this.cfg, who, bot);
-      let out: any = await def.handler({ req, url, params, body, who: { role: who.role, userId: who.userId, bot: who.bot }, remote: this.remote(req), sessionKey: sessionKey(who.session), canSee, allBots });
+      let out: any = await def.handler({ req, url, params, body, who: { role: who.role, userId: who.userId, bot: who.bot }, remote: this.remote(req), sessionKey: sessionKey(who.session), login: who.login, canSee, allBots });
       if (method === 'GET') {
         if (!allBots) {
           const known = /^\/api\/(projects|whiteboards)\b/.test(url.pathname) ? await this.knownChats(who) : new Set<number>();
@@ -750,11 +819,83 @@ export class Dashboard {
       audit('dashboard.login', { remote: who, ok: false, via: 'miniapp', userId: r.user.id, bot: r.bot, reason: 'unsigned' });
       return this.json(res, 403, { error: t('dashboard.api.primaryBotOnly', { bot: primaryOf(this.cfg) }) });
     }
-    const session = mintUserCookie(token, { role, userId: r.user.id, bot: r.bot });
+    const init = initTag(token, r.fields.hash);
+    if (!this.initDataFree(req, init, r.authDate, who)) {
+      audit('dashboard.login', { remote: who, ok: false, via: 'miniapp', userId: r.user.id, bot: r.bot, reason: 'reused' });
+      return this.json(res, 401, { error: t('dashboard.api.initDataUsed') });
+    }
+    const session = mintUserCookie(token, { role, userId: r.user.id, bot: r.bot, init });
     audit('dashboard.login', { remote: who, ok: true, via: 'miniapp', userId: r.user.id, bot: r.bot, role });
     log(`dashboard: Mini App login ${r.user.id} (${role}) via ${r.bot} from ${who}`);
     res.setHeader('Set-Cookie', buildSetUserCookie(session, this.secure()));
     return this.json(res, 200, { ok: true, role, userId: r.user.id, bot: r.bot, csrf: csrfFor(token, session), ...(body?.embedded === true ? { session } : {}) });
+  }
+
+  /**
+   * May this initData log in (again)? Telegram hands the page the same one on every reload, so a second
+   * use is normal, from the same client. Not after a logout, and not from another address or browser,
+   * unless that one still has a session made from it (a phone that changed networks).
+   */
+  private initDataFree(req: http.IncomingMessage, init: string, authDate: number, remote: string): boolean {
+    const now = Date.now();
+    if (this.revoked.has(`init:${init}`, authDate)) return false;
+    for (const [k, v] of this.initClients) if (v.exp <= now) this.initClients.delete(k);
+    const client = `${failureKey(remote, undefined)} ${String(req.headers['user-agent'] ?? '')}`;
+    const seen = this.initClients.get(init);
+    // initData is never accepted for longer than a day.
+    if (!seen) this.initClients.set(init, { exp: now + 25 * 3600_000, clients: [client] });
+    else if (!seen.clients.includes(client)) {
+      if (seen.clients.length >= 20 || this.caller(req)?.login.id !== `init:${init}`) return false;
+      seen.clients.push(client);
+    }
+    return true;
+  }
+
+  /**
+   * POST /api/auth/device/start|login: one-time code and device key. enroll/start|finish: a new device, with
+   * the one-time code from the host's terminal, where it also has to be confirmed (device-cli.ts).
+   */
+  private async deviceLogin(req: http.IncomingMessage, res: http.ServerResponse, step: string): Promise<void> {
+    const refuse = (status: number, error: string) => {
+      req.resume();
+      return this.json(res, status, { error });
+    };
+    if (!['start', 'login', 'enroll/start', 'enroll/finish'].includes(step)) return refuse(404, 'not found');
+    const site = loginSite(this.settings, this.port || this.settings.port);
+    // Exactly the address the keys belong to; browsers always send Origin with a POST.
+    if (!('origin' in site) || req.headers.origin !== site.origin) return refuse(403, t('dashboard.otp.wrongAddress'));
+    if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return refuse(415, 'expected application/json');
+    const remote = this.peer(req);
+    const from: From = { key: failureKey(remote, undefined), remote, agent: plain(req.headers['user-agent'], 160) };
+    let body: any;
+    try {
+      body = JSON.parse((await readBody(req, MAX_FORM_BODY)) || '{}');
+    } catch {
+      return this.json(res, 400, { error: 'bad JSON body' });
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return this.json(res, 400, { error: 'bad JSON body' });
+    const locked = () => this.json(res, 429, { error: t('dashboard.otp.locked') });
+    if (step === 'start' || step === 'enroll/start') {
+      if (this.challengeLimiter.blocked(from.key)) return locked();
+      this.challengeLimiter.fail(from.key);
+    }
+    if (step === 'enroll/start') {
+      const r = this.device.enrollBegin(body.code, from);
+      return r === 'locked' ? locked() : r === 'failed' ? this.json(res, 403, { error: t('dashboard.otp.badEnrollCode') }) : this.json(res, 200, r);
+    }
+    if (step === 'enroll/finish') {
+      const r = this.device.enrollFinish(body, from);
+      return r ? this.json(res, 200, r) : this.json(res, 403, { error: t('dashboard.otp.enrollFailed') });
+    }
+    if (!this.device.available()) return this.json(res, 404, { error: t('dashboard.otp.off') });
+    if (this.device.blocked(from.key)) return locked();
+    if (step === 'start') return this.json(res, 200, this.device.begin());
+    const token = this.tokens.current();
+    if (!token) return this.json(res, 503, { error: 'dashboard token unavailable' });
+    const r = this.device.login(body, from);
+    if (!r.ok) return r.why === 'locked' ? locked() : this.json(res, 401, { error: t(r.why === 'expired' ? 'dashboard.otp.expired' : 'dashboard.otp.failed') });
+    res.setHeader('Set-Cookie', buildSetCookie(mintDeviceCookie(token, r.device.id), this.secure()));
+    return this.json(res, 200, { ok: true });
   }
 
   private login(req: http.IncomingMessage, res: http.ServerResponse, url: URL, presented: string): void {
@@ -880,8 +1021,7 @@ export class Dashboard {
     const host = sid.startsWith('host:') ? sid.slice(5) : undefined;
     /** Role of the browser session (cookie, or `s` in the auth message for header-mode Mini Apps). */
     const sessionRole = (): Role | undefined => {
-      const token = this.tokens.current();
-      const v = readSessionCookie(token, cookie);
+      const v = this.session(cookie);
       if (!v) return undefined;
       if (v.kind === 'owner') return 'owner';
       return this.userRole(v.userId!, v.bot!) === 'admin' && v.role === 'admin' ? 'admin' : 'viewer';
@@ -895,11 +1035,11 @@ export class Dashboard {
       if (host) return cookie && sessionRole() === 'owner' && this.backend.shellGate?.open(sessionKey(cookie)) ? 'write' : null;
       if (grant) {
         const g = verifyTermGrant(token, grant, sid);
-        if (g.ok) return g.grant.uid && !g.grant.guest && !this.mayUse(g.grant.uid, sid) ? null : g.grant.scope;
+        if (g.ok) return g.grant.login && this.ended(g.grant.login) ? null : g.grant.uid && !g.grant.guest && !this.mayUse(g.grant.uid, sid) ? null : g.grant.scope;
       }
       const r = sessionRole();
       if (!r || !roleAtLeast(r, 'admin')) return null;
-      const v = readSessionCookie(token, cookie);
+      const v = this.session(cookie);
       return r === 'owner' || inScope(this.cfg, v!.userId!, [this.botOfSession(sid)]) ? 'read' : null;
     };
 

@@ -41,7 +41,7 @@ tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽�
 
 | 角色 | 方式 | 可以做 |
 |---|---|---|
-| owner | `tgmux dashboard` 的 token 連結 | 全部，包括[主機終端](#主機終端)、新增 bot，以及[只有主機能決定的事](security.md) |
+| owner | `tgmux dashboard` 的 token 連結，或[驗證碼和裝置金鑰](#用驗證碼和裝置金鑰登入) | 全部，包括[主機終端](#主機終端)、新增 bot，以及[只有主機能決定的事](security.md) |
 | admin | 全域 `admins` 或開啟頁面的那個 bot 的管理員用 Mini App 登入 | 管理功能。只管單一 bot 的管理員只能改那個 bot |
 | viewer | 白名單使用者用 Mini App 登入，且需要 `dashboard.miniApp.viewers: true` | 唯讀頁面 |
 
@@ -52,7 +52,33 @@ tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽�
 }
 ```
 
-把人從 `admins` 或 `allowedUsers` 移除後，在他下一次請求時生效。`tgmux dashboard rotate` 會讓所有人登出。API 與安全細節：[docs/dashboard-api.md](../../dashboard-api.md)。
+把人從 `admins` 或 `allowedUsers` 移除後，在他下一次請求時生效。「登出」會讓這次登入完全失效，複製出去的 cookie 和登入期間建立的終端連結也一樣。`tgmux dashboard rotate` 會讓所有人登出。API 與安全細節：[docs/dashboard-api.md](../../dashboard-api.md)。
+
+## 用驗證碼和裝置金鑰登入
+
+手邊沒有終端機可以執行 `tgmux dashboard` 時使用：在登入頁輸入驗證器 App 的 6 位數驗證碼，**並且**用已登記的手機或電腦的裝置金鑰（passkey）確認。兩者每次都要有。登入後的權限和 token 連結相同。
+
+預設關閉，只能在主機的終端機（SSH 或本機）設定。bot、管理後台和 bot 會話裡的指令都不能設定。
+
+1. 管理後台要有 https 網域：`tgmux dashboard url dash.example.com`。裝置金鑰不能用在 IP 位址或 http；在主機上，或透過轉發到相同連接埠的 SSH，可以用 `http://localhost:<port>`。
+2. `tgmux dashboard otp setup` 會顯示一次密鑰。把它加到驗證器 App，再輸入 App 顯示的驗證碼。
+3. 接著會印出一個連結，10 分鐘內有效，只能用一次。先確認開頭是你自己的網址，再到要登記的裝置上開啟並建立金鑰。
+4. 裝置和終端機會顯示相同的號碼，核對後輸入 `y`。
+
+| 指令（在主機上） | 作用 |
+|---|---|
+| `tgmux dashboard otp` | 查看是否啟用、用於哪個網址、是否鎖定 |
+| `tgmux dashboard otp add [名稱]` | 再登記一台裝置 |
+| `tgmux dashboard otp devices` | 列出裝置 |
+| `tgmux dashboard otp remove <ID>` | 移除裝置，用它登入的瀏覽器會登出 |
+| `tgmux dashboard otp off` | 刪除密鑰和所有裝置，用這個方式登入的瀏覽器都會登出 |
+
+- 每次登入、每次鎖定，以及裝置的新增和移除，都會用 Telegram 通知全域管理員，並寫進稽核日誌。
+- 同一位址失敗 5 次會封鎖 10 分鐘。不論來源，累計失敗 20 次就會對所有人鎖定這個登入方式，先是 5 分鐘，持續失敗時最長 1 小時。token 連結不受影響。
+- 金鑰只屬於建立時的網址。更改 `dashboard.publicUrl` 後，請執行 `off` 再重新 `setup`。
+- Telegram Mini App 裡不會顯示這個表單。
+
+手機遺失與威脅模型：[安全](security.md#用驗證碼和裝置金鑰登入)。
 
 ## 頁面
 
@@ -72,7 +98,7 @@ tgmux dashboard          # 印出 http://127.0.0.1:7895/?token=…，用瀏覽�
 
 這台主機的 shell，權限等同 daemon 的使用者，用來排錯和手動修復。它能執行任何指令，所以有三道關卡：
 
-1. **只限 token 登入。** 只有 owner（用 `tgmux dashboard` 的連結登入）看得到「終端」頁；從 Telegram 開的管理後台沒有這一頁。
+1. **只限 owner 登入。** 只有 owner（用 `tgmux dashboard` 的連結，或驗證碼和裝置金鑰登入）看得到「終端」頁；從 Telegram 開的管理後台沒有這一頁。
 2. **預設關閉，只能在主機上啟用。** 在主機的終端機（SSH 或本機）執行 `tgmux dashboard shell on <Telegram ID>`，登記一位可以確認的全域管理員（`config.json` 的 `admins`）。bot、管理後台，以及在 bot 會話裡執行的指令都不能啟用。
 3. **每次都要確認。** 按「要求解鎖」後，網頁會顯示一個數字，每位登記過的管理員會收到一張卡片，上面有來源位址和瀏覽器。其中一人要在 3 分鐘內按下相同的數字；按錯就直接拒絕。
 

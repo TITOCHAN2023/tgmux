@@ -306,7 +306,7 @@ describe('commands for the host only', () => {
       'api token add x', 'api token create x', 'api token revoke x', 'api token rm x',
       'webhook add x', 'webhook rotate x', 'webhook enable x', 'webhook disable x', 'webhook rm x', 'webhooks remove x',
       'prompt set f', 'prompt reset', 'prompt rollback x', 'prompt import f', 'skills add x', 'skills install x', 'skill add x', 'skills update x', 'skills rm x', 'skill remove x', 'hooks test turn.finished', 'hooks add',
-      'service install', 'service install --dry-run', 'service uninstall', 'dashboard', 'dashboard current', 'dashboard rotate', 'dashboard shell on 1', 'decide answer 1 A', 'decisions answer 1',
+      'service install', 'service install --dry-run', 'service uninstall', 'dashboard', 'dashboard current', 'dashboard rotate', 'dashboard shell on 1', 'dashboard otp', 'dashboard otp setup', 'dashboard otp add x', 'dashboard otp status', 'dashboard otp devices', 'dashboard otp remove x', 'dashboard otp off', 'decide answer 1 A', 'decisions answer 1',
       'session start', 'session send x', 'session close x', 'session bind x', 'sessions publish x',
       'brand-new-command', 'secret brand-new', 'constructor', 'secret constructor', '__proto__',
     ]) assert.ok(hostOnlyCommand(c.split(' ')), c);

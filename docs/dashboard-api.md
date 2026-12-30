@@ -9,12 +9,12 @@ features implement (the UI pages for them already exist).
 
 | Role | How | Can |
 | --- | --- | --- |
-| `owner` | token link (`tgmux dashboard`) | everything, incl. host terminals and adding bots |
+| `owner` | token link (`tgmux dashboard`), or one-time code and device key | everything, incl. host terminals and adding bots |
 | `admin` | Telegram Mini App login, user in `admins` (global or the bot's) | management; not what runs commands on the host or hands out access |
 | `viewer` | Mini App login, allowed user, only when `dashboard.miniApp.viewers: true` | read-only pages, entries of the bots they may use |
 
-- Owner cookie `v1.<iat>.<nonce>.<hmac>` (30 d; without the nonce, from older versions, it still logs in but cannot unlock the host terminal). Mini App cookie `v2.<iat>.<role>.<uid>.<bot>.<hmac>` (24 h),
-  both HMAC'd with the dashboard token, so `tgmux dashboard rotate` logs everyone out.
+- Owner cookie `v1.<iat>.<nonce>.<hmac>` (30 d; without the nonce, from older versions, it still logs in but cannot unlock the host terminal). Login with code and device key: `v3.<iat>.<nonce>.<device>.<hmac>` (30 d), good while that device is enrolled. Mini App cookie `v2.<iat>.<role>.<uid>.<bot>.<init>.<hmac>` (24 h; `init` names the initData),
+  all HMAC'd with the dashboard token, so `tgmux dashboard rotate` logs everyone out.
 - Mini App users are re-checked against the **live** config on every request: removing someone from
   `admins` demotes them at once, removing them from `allowedUsers` logs them out.
 - An admin of single bots (not in the global `admins`) keeps the role `admin`, but every change must name bots they manage, and lists hold only the entries of those bots.
@@ -62,6 +62,29 @@ by somebody who manages more than that bot (global admin, or admin of another bo
 Ed25519 with Telegram's public key over `<bot_id>:WebAppData\n` + the same lines without `hash` and `signature`.
 Without it: 403, open the dashboard from the primary bot.
 
+The page gets the same `initData` again on every reload, so it may log in more than once, from the same address (IPv6: /64) and
+`User-Agent`, or with a session made from it. Anything else, and any use after a logout, is 401. Which clients used it is kept in
+memory: after a daemon restart the next client counts as the first.
+
+### Login with code and device key
+
+Off unless set up on the host (`tgmux dashboard otp`, `src/dashboard/device-login.ts`); no route can turn it on. POST with JSON, without a
+session; `Origin` must be exactly the origin of `dashboard.publicUrl` (or `http://localhost:<port>`). Binary values are base64url.
+
+| Path | Body | Result |
+| --- | --- | --- |
+| `/api/auth/device/start` | `{}` | `{ id, challenge, rpId, timeout }`; 404 when it is off |
+| `/api/auth/device/login` | `{ id, code, credential: { id, authenticatorData, clientDataJSON, signature } }` | `{ ok }` and the cookie; 401 without saying which factor was wrong; 429 while locked |
+| `/api/auth/device/enroll/start` | `{ code }`, the one-time code from the terminal | `{ id, challenge, rp, user, algs, exclude, timeout }` |
+| `/api/auth/device/enroll/finish` | `{ id, credential: { clientDataJSON, attestationObject } }` | `{ check }`; the device counts after a `y` in the terminal |
+
+A challenge is valid for 3 minutes and for one answer.
+
+### Logout
+
+`POST /api/logout` ends the session on the server (`~/.tgmux/dashboard-login/ended.json`, until it would have expired): copies of the cookie,
+open web terminals and terminal links made in it stop working. For a Mini App: every session from the same `initData`.
+
 ## Route registry
 
 ```ts
@@ -106,7 +129,7 @@ registerRoutes('/api/grants', [
 
 | Method | Path | Role | Body / query | Result |
 | --- | --- | --- | --- | --- |
-| GET | `/api/me` | any | | `{ authed, csrf, role, userId?, bot?, apis[] }` / `{ authed:false, miniApp }` |
+| GET | `/api/me` | any | | `{ authed, csrf, role, userId?, bot?, apis[] }` / `{ authed:false, miniApp, deviceLogin }` |
 | GET | `/api/overview` | viewer | | counts, bots, attention list, running turns |
 | GET | `/api/sessions/board` | viewer | | `{ sessions[] (+locked, attention, column, link), closed[≤30], bots[], agents[] }` |
 | POST | `/api/sessions/batch-close` | admin | `{ ids[] }` | `{ results[{ id, ok, error? }] }` |

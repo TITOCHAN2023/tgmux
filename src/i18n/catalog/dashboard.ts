@@ -304,6 +304,20 @@ export const zhTW = {
   'dashboard.ext.badValue': 'value 要是字串或 null',
   'dashboard.ext.builtinSkill': '內建 Skill：{name}',
   //@@ZH
+  // ---- src/dashboard/device-login.ts, device-cli.ts
+  'dashboard.otp.off': '這個登入方式沒有啟用',
+  'dashboard.otp.wrongAddress': '裝置金鑰只能在管理後台設定的網址使用（https 網域，或本機的 localhost）。請從那個網址開啟這個頁面。',
+  'dashboard.otp.failed': '登入失敗。請用新的驗證碼和已登記的裝置再試一次。',
+  'dashboard.otp.expired': '這次登入已逾時，請再試一次。',
+  'dashboard.otp.locked': '失敗次數太多，請稍後再試。在主機執行 tgmux dashboard 取得的連結仍可使用。',
+  'dashboard.otp.badEnrollCode': '代碼不正確、已用過或已過期。請在主機執行 tgmux dashboard otp add 取得新的代碼。',
+  'dashboard.otp.enrollFailed': '這台裝置無法登記。請重新開啟連結再試一次。',
+  'dashboard.otp.notice.login': '🔑 有人用驗證碼和裝置金鑰登入管理後台。\n裝置：{device}\n來源（由瀏覽器端回報）：{remote}\n瀏覽器：{agent}\n如果不是你，請在主機執行 <code>tgmux dashboard otp off</code> 和 <code>tgmux dashboard rotate</code>。',
+  'dashboard.otp.notice.lockedAddress': '🔒 {remote} 用驗證碼和裝置金鑰登入管理後台失敗太多次，已封鎖 {minutes} 分鐘。',
+  'dashboard.otp.notice.lockedAll': '🔒 用驗證碼和裝置金鑰登入管理後台的失敗次數太多，這個登入方式已對所有人鎖定 {minutes} 分鐘。<code>tgmux dashboard</code> 的連結仍可使用。',
+  'dashboard.otp.notice.added': '🔑 裝置「{device}」現在可以用驗證碼登入管理後台（在主機上設定）。如果不是你做的，請在主機執行 <code>tgmux dashboard otp off</code>。',
+  'dashboard.otp.notice.removed': '🔑 裝置「{device}」不能再登入管理後台了（在主機上移除）。',
+  'dashboard.api.initDataUsed': '這份 Telegram 登入資料已經登出，或已在別的裝置使用過。請關閉 Mini App 後重新開啟。',
 } satisfies Record<string, string>;
 
 export const en: Record<keyof typeof zhTW, string> = {
@@ -611,4 +625,18 @@ To open it right in Telegram (Mini App), set an https domain first: <code>/dash 
   'dashboard.ext.badValue': 'value must be a string or null',
   'dashboard.ext.builtinSkill': 'Built-in skill: {name}',
   //@@EN
+  // ---- src/dashboard/device-login.ts, device-cli.ts
+  'dashboard.otp.off': 'This way to log in is not on',
+  'dashboard.otp.wrongAddress': 'Device keys only work at the address set for the dashboard (an https domain, or localhost on this machine). Open this page there.',
+  'dashboard.otp.failed': 'Login failed. Try again with a new code and an enrolled device.',
+  'dashboard.otp.expired': 'This login took too long. Try again.',
+  'dashboard.otp.locked': 'Too many attempts. Try again later. The link from tgmux dashboard on the host still works.',
+  'dashboard.otp.badEnrollCode': 'The code is wrong, used or expired. Get a new one on the host with tgmux dashboard otp add.',
+  'dashboard.otp.enrollFailed': 'The device could not be enrolled. Open the link again and retry.',
+  'dashboard.otp.notice.login': '🔑 Somebody logged in to the dashboard with a code and a device key.\nDevice: {device}\nFrom (as reported): {remote}\nBrowser: {agent}\nIf this was not you, run <code>tgmux dashboard otp off</code> and <code>tgmux dashboard rotate</code> on the host.',
+  'dashboard.otp.notice.lockedAddress': '🔒 Too many failed dashboard logins with code and device key from {remote}: blocked for {minutes} minutes.',
+  'dashboard.otp.notice.lockedAll': '🔒 Too many failed dashboard logins with code and device key: locked for everybody for {minutes} minutes. The link from <code>tgmux dashboard</code> still works.',
+  'dashboard.otp.notice.added': '🔑 The device "{device}" can now log in to the dashboard with a code (set on the host). If you did not do this, run <code>tgmux dashboard otp off</code> on the host.',
+  'dashboard.otp.notice.removed': '🔑 The device "{device}" can no longer log in to the dashboard (removed on the host).',
+  'dashboard.api.initDataUsed': 'This Telegram login was logged out or is in use on another device. Close the Mini App and open it again.',
 };

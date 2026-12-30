@@ -15,6 +15,7 @@
  * See docs/dashboard-api.md for the conventions and the shapes the UI expects.
  */
 import type http from 'node:http';
+import type { GrantLogin } from './auth.js';
 
 /**
  * Who is calling.
@@ -51,6 +52,8 @@ export interface RouteContext {
   remote: string;
   /** Hash of the caller's browser session (shell-gate.ts). */
   sessionKey: string;
+  /** The caller's browser session, for links that have to end with it. */
+  login?: GrantLogin;
   /** Does the caller see entries of this bot (no name: the primary one)? Use sees() / seesAll(). */
   canSee?(bot?: string): boolean;
   /** Owner or global admin: every bot, and what counts for all of them. */
