@@ -135,7 +135,7 @@
 - ✅ 定時任務：工作日曆（`--workdays`／`--calendar`，使用者自備假日清單 JSON，不內建國家資料）、Bash 前置條件（`--if`，逾時、清乾淨的環境、沙箱 agent 拒絕）、每次開新話題（`--new-topic`，`createForumTopic`，不支援時退回）、按任務指定 agent／模型、連續失敗通知建立者（`--notify-failures`）、執行紀錄（每任務 50 筆，狀態／耗時／訊息連結；`tgmux schedule runs`、`/schedule runs`）
 - ✅ 定時任務：訊息觸發（`--on-message <regex> [--from-bot]`，含同 daemon 其他 bot 的輸出；去抖動、不自我觸發、每任務／每聊天室限速、需要建立者）
 - ✅ 多 bot：群上下文共享（`groupContext`，被叫到時補看錯過的訊息，含其他 bot 的紀錄）、`/introduce`、隱私模式偵測（`getMe` `can_read_all_group_messages`，doctor 和 `/introduce` 提醒）
-- ✅ 管理後台：新增／編輯定時任務（欄位檢查、預覽接下來 5 次）、執行紀錄頁；`tgmux setup --add-bot` 引導新增 bot
+- ✅ 管理後台：新增／編輯定時任務（欄位檢查、預覽接下來 5 次）、執行紀錄頁；`tgmux setup --add-bot` 引導新增 bot，執行中的 daemon 直接上線，不用重啟（`src/bot-add.ts`）；⬜ 刪除 bot、換 token 仍要重啟
 - ✅ 定時任務：執行身分（認領者 → `--run-as` → 建立者，失去身分時每天提示並附認領按鈕）與權限分級（`schedule.permissions` 的 create／manage／claim）、任務專屬話題（`--task-topic`，被刪會重開）、私訊投遞（`--dm`）、多群綁定（`--chats`，最多再 4 個）、前置條件 FD 3 輸出附加到 prompt、`--reasoning-effort`（Claude `--effort`、Codex `model_reasoning_effort`）
 - ✅ 訊息觸發：關鍵字包含／排除（`--trigger-include`／`--trigger-exclude`）、每日上限（`--max-per-day`，重啟不歸零）、引用訊息附件在執行時下載並附上路徑
 - ✅ 多 bot：跨機器 bot 名冊（hub `/v1/bots`，`tgmux bots` 列出其他機器，自我回報）、`/context-sharing on|off|default` 聊天室層級開關、編輯過的訊息以新版本取代

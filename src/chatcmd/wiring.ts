@@ -74,12 +74,13 @@ export function makeChatWiring(d: ChatWiringDeps): ChatWiring {
   f.start();
 
   // /role cap: the capability tag leads the bot's capabilities in tgmux bots / the hub roster.
-  const baseCaps = new Map(d.specs.map((sp) => [sp.name, [...(sp.capabilities ?? [])]]));
+  const baseCaps = new Map<string, string[]>();
   const applyCap = (bot: string) => {
     const sp = d.specs.find((x) => x.name === bot);
     if (!sp) return;
     const cap = f.roles.cap(bot);
-    const base = baseCaps.get(bot) ?? [];
+    if (!baseCaps.has(bot)) baseCaps.set(bot, [...(sp.capabilities ?? [])]);
+    const base = baseCaps.get(bot)!;
     sp.capabilities = cap ? [cap, ...base.filter((c) => c !== cap)] : base;
   };
   for (const sp of d.specs) applyCap(sp.name);
@@ -93,6 +94,7 @@ export function makeChatWiring(d: ChatWiringDeps): ChatWiring {
     mayTalk: (bot, chatId, userId) => f.mayTalk(bot, chatId, userId),
     buttonOwner: (data) => f.buttonOwner(data),
     onBotReady: (name, info) => {
+      if (!baseCaps.has(name)) applyCap(name); // added while running
       if (info.api) f.registerBot(name, info.api as ChatBotApi, { id: info.id, username: info.username, canReadAll: info.canReadAll });
     },
     wrap: (bot, tx) => hideLocalTransport(tx, () => !!opt(d.cfg, bot, 'hideLocalAddresses')),

@@ -71,6 +71,10 @@ export class BotRouter implements Transport {
     this.tx.set(bot, tx);
   }
 
+  remove(bot: string): void {
+    this.tx.delete(bot);
+  }
+
   has(bot: string): boolean {
     return this.tx.has(bot);
   }

@@ -30,8 +30,7 @@ export function makeExtensionsWiring(d: {
   secrets: { get(name: string): string | undefined; set(name: string, v: string): void };
   boardUrl?: () => string | undefined;
 }) {
-  const bots = d.specs.map((sp) => sp.name);
-  const primary = bots[0];
+  const primary = d.specs[0].name;
   const hostOk = (req: any) => {
     const want = readHostToken(d.runDir);
     return !!want && typeof req.host === 'string' && timingSafeEqualStr(want, req.host);
@@ -41,7 +40,7 @@ export function makeExtensionsWiring(d: {
   const plugins = makePluginWiring({
     home: d.home,
     runDir: d.runDir,
-    bots,
+    get bots() { return d.specs.map((sp) => sp.name); }, // a bot may be added while running
     tgmuxBin: d.tgmuxBin,
     isAdmin: (bot, uid) => adminsFor(d.cfg, bot).includes(uid),
     canTalk: (bot, uid) => allowedFor(d.cfg as any, bot).includes(uid) || adminsFor(d.cfg, bot).includes(uid),
