@@ -8,7 +8,7 @@ import { t } from '../i18n/index.js';
  * them with the user's full rights, so between a check of the path and the upload the agent could
  * put a link to something else there. Here the opened file itself is checked, and that one is copied.
  */
-export function stageFiles(files: { name: string; path: string }[], roots: string[], outbox: string, max: number): { files: string[]; done(): void } {
+export function stageFiles(files: { name: string; path: string }[], roots: string[], outbox: string, max: number, denied: (p: string) => boolean = () => false): { files: string[]; done(): void } {
   const dir = path.join(outbox, randomUUID());
   const done = () => fs.rmSync(dir, { recursive: true, force: true });
   try {
@@ -27,7 +27,7 @@ export function stageFiles(files: { name: string; path: string }[], roots: strin
           if (st.size > max) throw new Error(`file too large for Telegram (50MB): ${f.name}`);
           const real = fs.realpathSync(f.path);
           const now = fs.lstatSync(real);
-          if (!roots.some((r) => real.startsWith(r + path.sep)) || now.ino !== st.ino || now.dev !== st.dev) throw new Error(t('core.manager.send.sandboxOnly', { file: f.name }));
+          if (!roots.some((r) => real.startsWith(r + path.sep)) || denied(real) || now.ino !== st.ino || now.dev !== st.dev) throw new Error(t('core.manager.send.sandboxOnly', { file: f.name }));
           const out = path.join(dir, String(i), path.basename(f.path));
           fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
           copy(fd, out, max);

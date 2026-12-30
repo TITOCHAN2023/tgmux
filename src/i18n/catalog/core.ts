@@ -462,6 +462,7 @@ export const zhTW = {
   'core.sandbox.bwrapFailed': 'bwrap 無法執行（多半是系統停用了非特權 user namespace）：{err}',
   'core.sandbox.homeCwd': '沙箱模式不能以家目錄或其上層（{cwd}）當工作目錄，請用 /cd 換到專案目錄。',
   'core.sandbox.leave': '這裡的 agent 在沙箱裡執行，{agent} 沒有沙箱。只有這個 bot 的管理員能這樣換。',
+  'core.sandbox.cwdMoved': '工作目錄 {cwd} 現在指向別的地方（{now}），沙箱會話不能在那裡繼續。請開新會話。',
   'core.sandbox.deniedCwd': '沙箱模式不能在 {cwd} 工作。',
   // ---- src/hooks/recovery.ts
   'core.recovery.retriesFailed': '⚠️ <b>自動續跑 {max} 次仍失敗</b>\n{error}',
@@ -976,6 +977,7 @@ Send text, images or files and they go to the CLI.`,
   'core.sandbox.bwrapFailed': 'bwrap cannot run (most likely unprivileged user namespaces are disabled on this system): {err}',
   'core.sandbox.homeCwd': 'In sandbox mode the working directory cannot be your home directory or one above it ({cwd}); use /cd to switch to a project directory.',
   'core.sandbox.leave': 'The agent here runs in a sandbox and {agent} does not. Only an admin of this bot can change to it.',
+  'core.sandbox.cwdMoved': 'The working directory {cwd} now leads somewhere else ({now}); a sandboxed session does not go on there. Start a new session.',
   'core.sandbox.deniedCwd': 'Sandbox mode cannot work in {cwd}.',
   // ---- src/hooks/recovery.ts
   'core.recovery.retriesFailed': '⚠️ <b>Still failing after {max, plural, one {# automatic retry} other {# automatic retries}}</b>\n{error}',

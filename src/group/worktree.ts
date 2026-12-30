@@ -48,7 +48,9 @@ export interface Worktree {
  * Safety: the repo must exist, the branch name must be valid, the branch must not be checked out
  * in another worktree, and the destination must not exist (nothing is ever overwritten).
  */
-export function createWorktree(dir: string, branch: string, opts: { root?: string } = {}): Worktree {
+export function createWorktree(dir: string, branch: string, opts: { root?: string; sandboxed?: boolean } = {}): Worktree {
+  // Hooks and filters of the repository run here, and the agent can write them.
+  if (opts.sandboxed) throw new WorktreeError(t('automation.group.wt.sandboxed'));
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new WorktreeError(t('automation.group.wt.noDir', { dir }));
   const top = git(['rev-parse', '--show-toplevel'], dir);
   if (!top.ok || !top.out) throw new WorktreeError(t('automation.group.wt.notRepo', { dir }));

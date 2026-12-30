@@ -2,6 +2,7 @@ import { AdapterRunner } from './adapters/glue/adapter-runner.js';
 import { loopbackHint } from './dashboard/public-url.js';
 import { hasCliAdapter } from './adapters/glue/available.js';
 import { adapterCliFor, driverKind } from './config.js';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +11,8 @@ import { audit } from './audit.js';
 import { events, promptSubmit, toolFinished, toolStarted, turnEnded, whereOf } from './events.js';
 import { allowedFor, isAdmin, mayAdminister } from './admin.js';
 import { runsSandboxed } from './access/opts.js';
-import { sandboxTmp } from './runners/sandbox.js';
+import { sandboxDir, sandboxRoots, sandboxTmp } from './runners/sandbox.js';
+import { resumeLogins } from './runners/sandbox-login.js';
 import { stageFiles } from './runners/stage.js';
 import { botEntry, opt } from './access/opts.js';
 import { contextPct, gitBranch, runtimeText, type Runtime } from './runtime-info.js';
@@ -2039,6 +2041,7 @@ export class Manager {
 
   /** Reconnect to tmux sessions that survived a daemon restart, and pick up turns that were in flight. */
   async restore(): Promise<void> {
+    resumeLogins();
     for (const rec of this.store.listActive()) {
       // Pollers start before restore() (multi-bot daemons start every bot first): a message that
       // arrived in that window already opened a turn and a card. Its rec.turn is not a leftover,
@@ -2312,7 +2315,7 @@ export class Manager {
       await tmux(['kill-session', '-t', `=${tmuxName(rec)}`]).catch(() => {});
     }
     this.store.close(rec);
-    if (this.sandboxOf(rec)) fs.rmSync(sandboxTmp(rec.id), { recursive: true, force: true });
+    if (this.sandboxOf(rec)) fs.rmSync(sandboxDir(rec.id), { recursive: true, force: true });
   }
 
   private newReply(live: Live, replyTo?: number, resume?: ReplySnapshot, o: { quiet?: boolean; starting?: boolean } = {}): ReplyStream {
@@ -2504,6 +2507,24 @@ export class Manager {
     return this.cfg.agents[rec.agent]?.sandbox || (this.chat?.sandbox?.(rec) ? true : undefined);
   }
 
+  /**
+   * The real path of the working directory, fixed the first time: another session that can write
+   * above it could put a link to somewhere else in its place.
+   */
+  private sandboxCwd(rec: SessionRec): string {
+    const now = fs.realpathSync(rec.cwd);
+    if (!rec.realCwd) this.store.update(rec, { realCwd: now });
+    if (rec.realCwd !== now) throw new UserError(t('core.sandbox.cwdMoved', { cwd: rec.cwd, now }));
+    return now;
+  }
+
+  /** A pane from before a session had its own /tmp and home still has the old, wider view: start it again. */
+  private dropOldSandbox(rec: SessionRec): void {
+    if (process.platform !== 'linux' || !this.sandboxOf(rec) || fs.existsSync(sandboxDir(rec.id)) || !tmuxHasSession(tmuxName(rec))) return;
+    log(`sandbox: restarting ${tmuxName(rec)}, started by an older version`);
+    spawnSync('tmux', ['-L', TMUX_SOCKET, 'kill-session', '-t', `=${tmuxName(rec)}`]);
+  }
+
   /** Attachments of the session's chat (src/tg.ts saves them there). */
   private attachmentsOf(rec: SessionRec): string {
     const dir = path.join(paths.attachments, String(rec.target.chatId));
@@ -2527,18 +2548,11 @@ export class Manager {
     if (!Array.isArray(files) || !files.length) return undefined;
     const sb = this.sandboxOf(rec);
     if (!sb) return undefined;
-    const extra = typeof sb === 'object' ? [...(sb.rw ?? []), ...(sb.ro ?? [])] : [];
+    const { roots, denied } = sandboxRoots({ sandbox: sessionSandbox(sb, { attachments: this.attachmentsOf(rec) }), cwd: this.sandboxCwd(rec), session: rec.id });
     const tmp = sandboxTmp(rec.id);
-    const roots = [rec.cwd, this.attachmentsOf(rec), tmp, ...extra.map((p) => expandHome(p))].map((p) => {
-      try {
-        return fs.realpathSync(p);
-      } catch {
-        return path.resolve(p);
-      }
-    });
     // Its /tmp is a directory of ours.
     const onHost = (f: string) => (f.startsWith('/tmp/') && !roots.some((r) => f.startsWith(r + path.sep)) ? path.join(tmp, f.slice(5)) : f);
-    return stageFiles(files.map((f) => ({ name: String(f), path: onHost(path.normalize(String(f))) })), roots, path.join(paths.home, 'sandbox', 'outbox'), MAX_UPLOAD);
+    return stageFiles(files.map((f) => ({ name: String(f), path: onHost(path.normalize(String(f))) })), roots, path.join(paths.home, 'sandbox', 'outbox'), MAX_UPLOAD, denied);
   }
 
   private ensureRunner(live: Live): Promise<Runner> {
@@ -2556,6 +2570,8 @@ export class Manager {
       const ev = Object.fromEntries(
         Object.entries(raw).map(([k, fn]) => [k, (...a: unknown[]) => (live.gen === gen ? (fn as (...x: unknown[]) => void)(...a) : undefined)]),
       ) as unknown as RunnerEvents;
+      if (this.sandboxOf(rec)) this.sandboxCwd(rec);
+      this.dropOldSandbox(rec);
       const opts = this.runnerOpts(rec);
       // Per-turn credentials: tmux panes read the rotating token file; headless processes get a per-process token.
       if (isTmuxAgent(this.spec(rec))) {

@@ -14,7 +14,7 @@ import { GrantStore } from '../access/grants.js';
 import { AccessGate, implicitlyAddressed, type TalkVerdict } from '../access/gate.js';
 import { AccessCommands } from '../access/commands.js';
 import { mentionModeCommand, oncallCommand } from '../access/modes.js';
-import { opt } from '../access/opts.js';
+import { opt, runsSandboxed } from '../access/opts.js';
 import { accessEvents, adminsFor, allowedFor, isAdmin, mayAdminister } from '../admin.js';
 import { audit } from '../audit.js';
 import { events, whereOf } from '../events.js';
@@ -34,7 +34,7 @@ import { escapeHtml } from '../render.js';
 import type { ReplyStream } from '../reply.js';
 import { roleCommand } from '../roles/commands.js';
 import { roleBlock, RoleStore } from '../roles/store.js';
-import { botOf, keyOf, type SessionRec, type Store, type Target } from '../store.js';
+import { botOf, keyOf, NEW_TOPIC, type SessionRec, type Store, type Target } from '../store.js';
 import type { Button, Transport } from '../transport.js';
 import { whiteboardHint, WhiteboardStore } from '../whiteboard/store.js';
 import { REPO_PAGE, scanRepos, type RepoEntry } from './repo.js';
@@ -709,7 +709,7 @@ export class ChatFeatures {
       const b = branch ?? autoBranchName(path.basename(dir), new Date(this.now()));
       if (!validBranchName(b)) return tr('chat.f.repo.badBranch', { b: escapeHtml(b) });
       try {
-        const w = createWorktree(dir, b);
+        const w = createWorktree(dir, b, { sandboxed: runsSandboxed(this.cfg, this.d.manager.agentFor(t), t.bot) });
         target = w.path;
         note = tr('chat.f.repo.wtNote', { path: escapeHtml(w.path), branch: escapeHtml(w.branch), isNew: w.newBranch ? tr('chat.f.repo.wtNew') : '' });
       } catch (e: any) {
@@ -1035,7 +1035,8 @@ export class ChatFeatures {
       if (!this.apis.has(to) && !(this.cfg.bots ?? []).some((b) => b.name === to)) throw new Error(tr('chat.f.dispatch.noBot', { bot: to }));
       const user = this.d.manager.callerOf(rec.id);
       if (this.d.manager.peopleOf(rec.id).some((u) => !this.mayTalk(to, chatId, u))) throw new Error(tr('core.bots.handoff.notAllowed', { name: to }));
-      if (this.d.manager.escapes(rec, { chatId, bot: to })) throw new Error(tr('core.bots.handoff.sandbox', { name: to }));
+      // In this chat, or in the topic made for it, which has the bot's default agent.
+      if ([{ chatId, bot: to }, { chatId, threadId: NEW_TOPIC, bot: to }].some((x) => this.d.manager.escapes(rec, x))) throw new Error(tr('core.bots.handoff.sandbox', { name: to }));
       const title = String(req.title ?? '').trim().slice(0, 24);
       const task = String(req.task ?? '').trim();
       if (!title || !task) throw new Error(tr('chat.f.dispatch.usage'));

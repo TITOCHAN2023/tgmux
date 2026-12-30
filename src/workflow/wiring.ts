@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { Config } from '../config.js';
 import type { RouteRegistry } from '../dashboard/routes.js';
 import { t } from '../i18n/index.js';
-import { botOf, keyOf, type SessionRec, type Target } from '../store.js';
+import { botOf, keyOf, NEW_TOPIC, type SessionRec, type Target } from '../store.js';
 import type { Button } from '../transport.js';
 import { registerWorkflowRoutes } from './api.js';
 import { handleWorkflowIpc, READ_ONLY_ACTIONS, telegramWorkflow, type WorkflowCtx, type WorkflowIpcReq } from './commands.js';
@@ -54,7 +54,9 @@ export function makeWorkflowWiring(o: WorkflowWiringDeps) {
     hasBot: (b) => o.bots.some((x) => x.name === b),
     mayUse: (uid, b) => allowedFor(cfg, b).includes(uid),
     escapes: (by, from, n) => {
-      if (!manager.escapes(from, { ...from, bot: n.bot ?? from.bot }, n.agent)) return false;
+      const bot = n.bot ?? from.bot;
+      // A node may run in a topic of its own, with the default agent of the bot.
+      if (![{ ...from, bot }, { chatId: from.chatId, threadId: NEW_TOPIC, bot }].some((x) => manager.escapes(from, x, n.agent))) return false;
       return by.via === 'session' || (by.via !== 'host' && by.userId !== undefined && !mayAdminister(cfg, by.userId, botOf(from)));
     },
     checkAgent: (a) => (cfg.agents[a] ? undefined : t('workflow.wiring.noAgent', { name: a })),

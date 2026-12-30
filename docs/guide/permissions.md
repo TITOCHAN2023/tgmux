@@ -101,7 +101,7 @@ Commands that hand out power or change the host are refused inside a bot session
 ## What this does not protect against
 
 - **An agent without a sandbox.** It runs as the same system account and can read the config and the tokens. The refusals above stop requests, not a hostile program.
-- **The file sandbox is not a wall.** It limits what an agent reads and writes, but it uses the same system account, network and CLI login as the host, can read the transcripts in the state folder of its CLI, and all sandboxed sessions share one private home. For people you do not trust, use a separate system account or machine.
+- **The file sandbox is not a wall.** It limits what an agent reads and writes, but it uses the same system account, network and CLI login as the host, and for most CLIs can read and change the transcripts of the other sessions (Claude: those of the same directory). For people you do not trust, use a separate system account or machine.
 - **A leaked token link.** It is the host's key: rotate it with `tgmux dashboard rotate`.
 - **A leaked bot token.** Whoever has it controls the bot; replace it with @BotFather. Let nobody else create the bots you add.
 

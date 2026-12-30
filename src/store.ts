@@ -17,6 +17,8 @@ export interface SessionRec {
   key: string;
   target: Target;
   cwd: string;
+  /** Real path of `cwd` when a sandboxed session first started. */
+  realCwd?: string;
   /** Agent id (key of config.agents). */
   agent: string;
   /** The agent's own session/thread id, used to resume. */
@@ -154,6 +156,9 @@ export function getPrimaryBot(): string {
 export function botOf(t: Target): string {
   return t.bot || primaryBot;
 }
+
+/** A topic nobody has: what a new one would start with. */
+export const NEW_TOPIC = 2 ** 31 - 1;
 
 export function keyOf(t: Target): string {
   return `${botOf(t)}/${t.chatId}:${t.threadId ?? 0}`;

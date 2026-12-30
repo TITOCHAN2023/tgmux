@@ -388,7 +388,7 @@ export class WorkflowEngine {
     for (const n of allNodes(def)) {
       if (n.bot && !this.d.hasBot(n.bot)) throw new WorkflowError(t('workflow.engine.botNotHere', { id: n.id, bot: n.bot }));
       if (n.bot && n.bot !== botOf(o.target) && o.startedBy.userId && this.d.mayUse?.(o.startedBy.userId, n.bot) === false) throw new WorkflowError(t('workflow.engine.botNotAllowed', { id: n.id, bot: n.bot }));
-      if ((n.bot || n.agent) && this.d.escapes?.(o.startedBy, o.target, n)) throw new WorkflowError(t('workflow.engine.leavesSandbox', { id: n.id }));
+      if (this.d.escapes?.(o.startedBy, o.target, n)) throw new WorkflowError(t('workflow.engine.leavesSandbox', { id: n.id }));
       if (n.agent) {
         const err = this.d.checkAgent?.(n.agent);
         if (err) throw new WorkflowError(t('workflow.engine.nodeError', { id: n.id, error: err }));

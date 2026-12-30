@@ -362,7 +362,7 @@ export class GroupService {
     if (backend === 'topic' && this.maySetWorkspace(req.userId) && (await this.noTopicPlace(me, meta))) return this.offerForum(req, { resume: true });
     let wt: Worktree | undefined;
     if (args.branch) {
-      wt = createWorktree(cwd ?? base, args.branch, { root: this.d.cfg.group?.worktreeDir });
+      wt = createWorktree(cwd ?? base, args.branch, { root: this.d.cfg.group?.worktreeDir, sandboxed: this.sandboxed(origin) });
       cwd = wt.path;
     }
 
@@ -681,6 +681,10 @@ export class GroupService {
   }
 
   /** The workspace is shared by every bot of the daemon: an admin of one bot only may not move it. */
+  private sandboxed(t: Target): boolean {
+    return runsSandboxed(this.d.cfg, this.d.agentFor(t), t.bot);
+  }
+
   private maySetWorkspace(userId: number): boolean {
     return this.d.cfg.admins.includes(userId);
   }
@@ -854,7 +858,7 @@ export class GroupService {
           let cwd = args.dir ? resolveDirArg(args.dir, base) : base;
           let wt: Worktree | undefined;
           if (worktree || args.branch) {
-            wt = createWorktree(cwd, args.branch ?? autoBranchName(name, new Date(this.now())), { root: this.d.cfg.group?.worktreeDir });
+            wt = createWorktree(cwd, args.branch ?? autoBranchName(name, new Date(this.now())), { root: this.d.cfg.group?.worktreeDir, sandboxed: this.sandboxed(target) });
             cwd = wt.path;
           }
           const title = name ? name.slice(0, 128) : task ? truncateTitle(task, this.maxLen()) : placeholderTitle(new Date(this.now()), this.d.tz);

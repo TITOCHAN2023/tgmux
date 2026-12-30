@@ -115,13 +115,16 @@ When the daemon is unreachable, the hook outputs nothing and the CLI asks in the
 
 Add `"sandbox": true` to the agent config (or `{"rw": ["~/data"], "ro": ["~/refs"]}` to add paths), and the CLI is launched with bubblewrap:
 
-- An empty tmpfs root; system directories such as `/usr` and `/etc` are read-only. Every session has a `/tmp` of its own (kept in `~/.tgmux/sandbox/tmp`, deleted when the session is closed)
-- The home directory is replaced by `~/.tgmux/sandbox/home` (a persistent private directory); only these are mounted from the real home: the working directory (writable), this CLI's own state directory (writable, for example `~/.claude`, `~/.codex`, `~/.gemini`), and the tools on PATH plus node (read-only)
-- In the state directory, login and transcripts are shared with the host. What the CLI outside the sandbox would run or follow is read-only: settings, hooks, skills, plugins, commands, `CLAUDE.md` / `AGENTS.md`, scripts. Missing ones are created empty the first time, so that nobody inside can add them. If one of these is a symbolic link it cannot be protected; the log says so. Shell snapshots and similar files are private to the sandbox. OpenCode gets a server of its own
-- `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.tgmux`, and the like are never mounted, even when listed in `rw` / `ro`; the working directory cannot be the home directory or hold `~/.tgmux`
+- An empty tmpfs root; system directories such as `/usr` and `/etc` are read-only
+- Every session has a home directory and a `/tmp` of its own (in `~/.tgmux/sandbox/s`, deleted when the session is closed)
+- From the real home only these are mounted: the working directory (writable), the tools on PATH plus node (read-only), and from the state directory of this CLI (`~/.claude`, `~/.codex`, `~/.gemini`, …) its settings, skills, plugins, commands and `CLAUDE.md` / `AGENTS.md` (read-only) and its transcripts (writable, because tgmux reads them; for Claude only those of the working directory)
+- Whatever else the CLI writes stays in the private home, so nothing done inside changes what a CLI outside the sandbox runs
+- The login is copied in, and renewals are carried over in both directions. A login made inside stays inside. OpenCode gets a server of its own
+- `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.tgmux`, and the like are never mounted, even when they or a directory above them are listed in `rw` / `ro`; the working directory cannot be the home directory or hold `~/.tgmux`
 - Environment variables of the daemon whose names look like secrets (`*_TOKEN`, `*_SECRET`, `*_API_KEY`, …) are dropped, except the logins of the CLIs. Pass more with `"sandbox": {"env": ["OPENROUTER_API_KEY"]}`
 - Only the attachments of the session's own chat are visible
 - Work does not leave the sandbox: the session cannot hand it to an agent without one (`handoff`, `dispatch`, `workflow`, `schedule --agent`, `assign`), and only an admin of the bot can switch to such an agent with `/agent`
+- The working directory is shared with the host. What the agent leaves there (git hooks, scripts, project settings of a CLI) runs when you use the directory outside the sandbox, so look first. tgmux itself makes no git worktree for such a chat (`/tw`, `/g --branch`, `/repo`)
 - Claude's `~/.claude.json` is copied once into the private home the first time, and the two are independent afterwards
 - Linux only; requires `bwrap` and unprivileged user namespaces; if these are missing, opening a session reports an error directly, and `tgmux doctor` checks for them too
 - The network is unrestricted by default. `"sandbox": {"net": false}` adds `--unshare-net` (only loopback remains, and even DNS can't be resolved); tgmux's IPC is a unix socket and is unaffected. **Most agents need network access to call model APIs and won't run without it**, so this only suits local models or tools that need no network; that is why it is left on by default, and a warning is logged at startup

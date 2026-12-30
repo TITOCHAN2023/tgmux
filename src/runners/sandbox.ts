@@ -2,14 +2,14 @@
  * Optional file sandbox for an agent CLI (per-agent `"sandbox": true`), on Linux with
  * bubblewrap. The CLI starts in an empty tmpfs root and only sees:
  *   - system dirs read-only (/usr, /etc, /bin, /lib*, ...),
- *   - a private, persistent home (TGMUX_HOME/sandbox/home) instead of the real one,
+ *   - a home and a /tmp of its own per session ($TGMUX_HOME/sandbox/s/<session>),
  *   - the working directory read-write,
- *   - the CLI's own state dirs read-write (~/.claude, ~/.codex, ~/.gemini, ...): login and transcripts
- *     are shared with the host. What a CLI outside the sandbox would run or obey (settings, hooks,
- *     skills, plugins, scripts) is read-only there, and shell snapshots and the like are private,
+ *   - from the CLI's state in the real home: the transcripts of this directory read-write (tgmux reads
+ *     them), and settings, skills, plugins and the like read-only. Everything else a CLI writes stays
+ *     in the private home. So nothing a CLI outside the sandbox runs or obeys can be changed, also not
+ *     by creating a file that does not exist yet. The login is copied in and kept in step (sandbox-login.ts),
  *   - its executable, node and tgmux itself read-only (found via PATH),
- *   - a /tmp of its own per session (sandboxTmp): the host's has the tmux sockets, through which
- *     anybody could type into other sessions; tgmux's IPC socket; the attachments of its chat (read-only).
+ *   - tgmux's IPC socket and the attachments of its chat (read-only).
  * Variables of the daemon that look like secrets are dropped, except the logins of the CLIs and `env`.
  * Everything else in the real home (~/.ssh, ~/.aws, ~/.tgmux secrets, other projects)
  * does not exist inside. Network is not restricted unless `"sandbox": { "net": false }`
@@ -27,6 +27,7 @@ import { paths } from '../config.js';
 import { CLI_LOGIN_ENV_KEYS } from '../env.js';
 import type { SandboxOwn } from '../extension.js';
 import { warn } from '../log.js';
+import { shareLogin } from './sandbox-login.js';
 import { t } from '../i18n/index.js';
 
 export interface SandboxOptions {
@@ -46,44 +47,46 @@ export interface SandboxOptions {
 const DENY = ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.netrc', '.password-store', '.pki', '.git-credentials', '.config/gh', '.config/gcloud'];
 
 interface CliState {
-  rw: string[];
   /** Copied into the private home once. */
   seed?: string[];
-  /** Read-only even when missing, so that nobody inside can create it: an empty one is made (`/` at the end: a directory). */
-  keep?: string[];
-  /** Inside a `rw` directory, but from the private home: the CLI of the host sources these files or connects to them. */
-  own?: string[];
-  /** Files shown empty. */
+  /** Login files, kept in step with the host (sandbox-login.ts). Directly in one of `show`. */
+  login?: string[];
+  /** State dirs whose settings (TRUSTED, scripts) are shown read-only. */
+  show?: string[];
+  /** Shared with the host read-write: transcripts, which the daemon reads at the same path. A `/` at the end: a directory. */
+  share?: (cwd: string) => string[];
+  /** Files of `show` that are left out. */
   hide?: string[];
 }
 
-/** State each CLI needs read-write, by executable name. */
-const CLI_STATE: Record<string, CliState> = {
-  claude: {
-    rw: ['.claude'],
-    seed: ['.claude.json'],
-    keep: ['settings.json', 'settings.local.json', 'CLAUDE.md', 'commands/', 'agents/', 'skills/', 'hooks/', 'plugins/', 'output-styles/', 'rules/'].map((x) => `.claude/${x}`),
-    own: ['shell-snapshots', 'session-env', 'ide', 'plans', 'file-history', 'paste-cache', 'debug', 'state'].map((x) => `.claude/${x}`),
-  },
-  codex: {
-    rw: ['.codex'],
-    keep: ['config.toml', 'AGENTS.md', 'AGENTS.override.md', 'rules/', 'prompts/', 'skills/', 'plugins/'].map((x) => `.codex/${x}`),
-    own: ['shell_snapshots', 'app-server-control', 'app-server-daemon', 'tmp', 'log'].map((x) => `.codex/${x}`),
-  },
-  agy: { rw: ['.gemini'], keep: ['settings.json', 'GEMINI.md', 'config/', 'commands/', 'extensions/', 'skills/'].map((x) => `.gemini/${x}`) },
-  gemini: { rw: ['.gemini'], keep: ['settings.json', 'GEMINI.md', 'config/', 'commands/', 'extensions/', 'skills/'].map((x) => `.gemini/${x}`) },
-  // Its background server on the host runs tools outside the sandbox: neither its address nor its password gets in.
-  opencode: { rw: ['.local/share/opencode'], keep: ['.config/opencode/', '.local/share/opencode/bin/'], hide: ['.config/opencode/service.json'] },
-  'cursor-agent': { rw: ['.cursor', '.config/cursor'] },
-  agent: { rw: ['.cursor', '.config/cursor'] },
-  kimi: { rw: ['.kimi', '.kimi-code'] },
-  copilot: { rw: ['.copilot'] },
-  qodercli: { rw: ['.qoder'] },
+/** Claude keeps the transcripts of a directory under its path; a long one gets a suffix nobody else knows. */
+const claudeProject = (cwd: string) => {
+  const slug = cwd.replace(/[^A-Za-z0-9-]/g, '-');
+  return slug.length > 200 ? '.claude/projects/' : `.claude/projects/${slug}/`;
 };
 
-/** Names at the top of any CLI's state dir that a CLI outside the sandbox runs or obeys: read-only when they exist. */
-const TRUSTED = new Set(['settings.json', 'settings.local.json', 'remote-settings.json', 'config.toml', 'config.yaml', 'mcp.json', 'mcp-config.json', 'mcp_config.json', 'hooks.json', 'trustedFolders.json', 'keybindings.json',
-  'CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md', 'QODER.md', 'commands', 'agents', 'skills', 'hooks', 'plugins', 'extensions', 'output-styles', 'rules', 'prompts', 'bin', 'packages', 'config']);
+/** State each CLI has in the home, by executable name. */
+const CLI_STATE: Record<string, CliState> = {
+  claude: { seed: ['.claude.json'], login: ['.claude/.credentials.json'], show: ['.claude'], share: (cwd) => [claudeProject(cwd)] },
+  codex: { login: ['.codex/auth.json'], show: ['.codex'], share: () => ['.codex/sessions/', '.codex/history.jsonl'] },
+  agy: {
+    login: ['.gemini/oauth_creds.json', '.gemini/antigravity-cli/antigravity-oauth-token'],
+    show: ['.gemini', '.gemini/antigravity-cli'],
+    share: () => ['brain/', 'conversations/', 'history.jsonl'].map((x) => `.gemini/antigravity-cli/${x}`),
+  },
+  gemini: { login: ['.gemini/oauth_creds.json'], show: ['.gemini'] },
+  // Its background server on the host runs tools outside the sandbox: neither its address nor its password gets in.
+  opencode: { login: ['.local/share/opencode/auth.json'], show: ['.config/opencode'], hide: ['.config/opencode/service.json'] },
+  'cursor-agent': { login: ['.config/cursor/auth.json'], show: ['.cursor', '.config/cursor'], share: () => ['.cursor/projects/', '.cursor/chats/'] },
+  agent: { login: ['.config/cursor/auth.json'], show: ['.cursor', '.config/cursor'], share: () => ['.cursor/projects/', '.cursor/chats/'] },
+  kimi: { show: ['.kimi', '.kimi-code'], share: () => ['.kimi/sessions/', '.kimi-code/sessions/'] },
+  copilot: { show: ['.copilot'], share: () => ['.copilot/session-state/'] },
+  qodercli: { show: ['.qoder'], share: () => ['.qoder/projects/'] },
+};
+
+/** Names in a CLI's state dir that configure it: shown read-only when they exist. */
+const TRUSTED = new Set(['settings.json', 'settings.local.json', 'remote-settings.json', 'config.toml', 'config.yaml', 'mcp.json', 'mcp-config.json', 'mcp_config.json', 'hooks.json', 'trustedFolders.json', 'keybindings.json', 'opencode.json', 'opencode.jsonc',
+  'CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md', 'QODER.md', 'commands', 'agents', 'skills', 'hooks', 'plugins', 'extensions', 'output-styles', 'rules', 'prompts', 'bin', 'packages', 'config', 'local', 'builtin', 'themes']);
 const SCRIPT = /\.(sh|bash|zsh|fish|py|rb|pl|js|cjs|mjs|ts)$/;
 
 /** Variables that must not get in: names that look like secrets, and sockets of the desktop session. */
@@ -120,12 +123,17 @@ export interface SandboxContext {
   tty?: boolean;
   /** Directories under $TGMUX_HOME/run this CLI must write (e.g. its codex app-server socket dir). */
   runRw?: string[];
+  /** Files under $TGMUX_HOME/run this CLI must read. */
+  roRun?: string[];
 }
 
-/** The host side of a sandboxed session's /tmp. */
-export function sandboxTmp(session: string | undefined): string {
-  return path.join(paths.home, 'sandbox', 'tmp', /^[\w-]{8,}$/.test(session ?? '') ? session!.slice(0, 13) : 'shared');
+/** What a sandboxed session has of its own on the host: `home` and `tmp`. */
+export function sandboxDir(session: string | undefined): string {
+  return path.join(paths.home, 'sandbox', 's', /^[\w-]{8,}$/.test(session ?? '') ? session!.slice(0, 13) : 'shared');
 }
+
+/** The host side of its /tmp. */
+export const sandboxTmp = (session: string | undefined): string => path.join(sandboxDir(session), 'tmp');
 
 /** Names of the daemon's variables a sandboxed CLI must not see; what tgmux set for this session (another value) stays. */
 export function droppedEnv(o: Pick<SandboxContext, 'env' | 'sandbox'>, host: NodeJS.ProcessEnv = process.env): string[] {
@@ -140,8 +148,21 @@ export function sandboxArgv(argv: string[], o: SandboxContext): string[] {
   const ok = sandboxAvailable(o.env);
   if (!ok.ok) throw new Error(ok.error);
   if (typeof o.sandbox === 'object' && o.sandbox.net === false) warnNoNet(argv[0]);
-  if (process.platform === 'darwin') return ['/usr/bin/env', ...droppedEnv(o).flatMap((k) => ['-u', k]), SANDBOX_EXEC, '-p', sandboxExecProfile(argv[0], o), ...argv];
-  return [which('bwrap', o.env.PATH)!, ...bwrapArgs(argv[0], o), '--', ...ownServer(argv, o.env)];
+  if (process.platform === 'darwin') return [...without(dropped(o)), SANDBOX_EXEC, '-p', sandboxExecProfile(argv[0], o), ...argv];
+  // Files of run/ that the command line names (Claude's settings file).
+  const roRun = argv.filter((a) => a.startsWith(paths.run + '/') && fs.statSync(a, { throwIfNoEntry: false })?.isFile());
+  // Dropped before bwrap: it stays as PID 1 inside, where anybody can read the environment it started with.
+  return [...without(dropped(o)), which('bwrap', o.env.PATH)!, ...bwrapArgs(argv[0], { ...o, roRun }), '--', ...ownServer(argv, o.env)];
+}
+
+const without = (names: string[]) => (names.length ? ['/usr/bin/env', ...names.flatMap((k) => ['-u', k])] : []);
+
+/** A pane also gets what the tmux server was started with, maybe by an earlier daemon. */
+function dropped(o: SandboxContext): string[] {
+  if (!o.tty) return droppedEnv(o);
+  const r = spawnSync('tmux', ['-L', process.env.TGMUX_TMUX_SOCKET || 'tgmux', 'show-environment', '-g'], { encoding: 'utf8', timeout: 5000 });
+  const server = Object.fromEntries((r.stdout ?? '').split('\n').flatMap((l) => (/^[A-Za-z_]\w*=/.test(l) ? [[l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]] : [])));
+  return droppedEnv(o, { ...server, ...process.env });
 }
 
 let standalone: boolean | undefined;
@@ -153,7 +174,7 @@ function ownServer(argv: string[], env: NodeJS.ProcessEnv): string[] {
 }
 
 /** The bwrap flags (before `--`). Exported for tests. */
-export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), privateHome = path.join(paths.home, 'sandbox', 'home')): string[] {
+export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), privateHome = path.join(sandboxDir(o.env.TGMUX_SESSION), 'home')): string[] {
   const realHome = real(home);
   const homes = [...new Set([home, realHome])];
   const inHome = (p: string) => homes.some((h) => p === h || p.startsWith(h + '/'));
@@ -211,21 +232,20 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
     } catch {}
   }
 
+  const fresh = !fs.existsSync(privateHome);
   fs.mkdirSync(privateHome, { recursive: true, mode: 0o700 });
   for (const h of homes) args.push('--bind', privateHome, h);
 
   const name = path.basename(bin);
-  const state = CLI_STATE[name] ?? { rw: [] };
-  for (const s of state.seed ?? []) {
-    const src = path.join(home, s);
-    const dst = path.join(privateHome, s);
-    if (!fs.existsSync(dst) && fs.existsSync(src)) {
-      try {
-        fs.copyFileSync(src, dst);
-        fs.chmodSync(dst, 0o600);
-      } catch {}
-    }
+  const state = CLI_STATE[name] ?? {};
+  // Only into a new one: later the agent may have put links there.
+  for (const s of fresh ? state.seed ?? [] : []) {
+    try {
+      fs.copyFileSync(path.join(home, s), path.join(privateHome, s));
+      fs.chmodSync(path.join(privateHome, s), 0o600);
+    } catch {}
   }
+  if (state.login) shareLogin(privateHome, home, state.login);
 
   const ro = new Set<string>();
   const rw = new Set<string>();
@@ -234,8 +254,7 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
     if (SYSTEM.some((s) => p === s || p.startsWith(s + '/'))) return;
     for (const s of spellings(p)) ro.add(s);
   };
-  const addRw = (p: string, create = false) => {
-    if (create && !fs.existsSync(p)) fs.mkdirSync(p, { recursive: true, mode: 0o700 });
+  const addRw = (p: string) => {
     if (!fs.existsSync(p) || coversHome(real(p)) || denied(p) || denied(real(p))) return;
     for (const s of spellings(p)) rw.add(s);
   };
@@ -258,7 +277,6 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   const asked = (list: string[] | undefined) => (list ?? []).map((p) => expand(p, home)).filter((p) => !isTgmux(p) && !isTgmux(real(p)));
   for (const p of asked(extra.ro)) addRo(p);
 
-  for (const s of state.rw) addRw(path.join(home, s), true);
   // The daemon socket (hooks and `tgmux send` call back through it), when TGMUX_SOCK moves it out of run/.
   const sock = o.env.TGMUX_SOCK || paths.sock;
   const inRun = (p: string) => p === paths.run || p.startsWith(paths.run + '/');
@@ -271,8 +289,15 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   const byDepth = (a: string, b: string) => a.split('/').length - b.split('/').length || a.localeCompare(b);
   for (const p of [...ro].sort(byDepth)) args.push('--ro-bind', p, p);
   for (const p of [...rw].sort(byDepth)) args.push('--bind', p, p);
-  // Over the state dirs: what the host's CLI trusts read-only, what it would source or connect to from the private home.
-  for (const [src, dst] of protectState(state, home, privateHome)) for (const s of spellings(dst)) args.push(src === dst || src === '/dev/null' ? '--ro-bind' : '--bind', src, s);
+  for (const [src, dst, flag] of stateMounts(state, home, cwd)) for (const s of spellings(dst)) args.push(flag, src, s);
+  // What is never shown stays out when a directory above it was asked for.
+  for (const h of homes) {
+    for (const d of DENY.map((x) => path.join(h, x))) {
+      if (![...rw, ...ro].some((p) => d.startsWith(p + '/'))) continue;
+      const st = fs.statSync(d, { throwIfNoEntry: false });
+      if (st) args.push(...(st.isDirectory() ? ['--tmpfs', d] : ['--ro-bind', '/dev/null', d]));
+    }
+  }
   // tgmux's own code stays read-only when the working directory holds it, and the tmux sockets hidden.
   const covered = (p: string) => [...rw, ...ro].some((d) => p === d || p.startsWith(d + '/'));
   if ([...rw].some((d) => real(root) === d || real(root).startsWith(d + '/'))) args.push('--ro-bind', real(root), real(root));
@@ -283,7 +308,7 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
   // needs: the daemon socket (bound read-only: connect works, it cannot be removed or replaced),
   // tgmux's helper files read-only, and the directories its runner asks for.
   for (const s of spellings(paths.run)) args.push('--tmpfs', s);
-  const roRun = [inRun(sock) ? sock : '', path.join(paths.run, 'claude-env.sh'), path.join(paths.run, 'opencode')];
+  const roRun = [inRun(sock) ? sock : '', path.join(paths.run, 'claude-env.sh'), path.join(paths.run, 'opencode'), ...(o.roRun ?? [])];
   for (const p of roRun) if (p && fs.existsSync(p)) for (const s of spellings(p)) args.push('--ro-bind', s, s);
   for (const p of o.runRw ?? []) if (inRun(p) && fs.existsSync(p)) for (const s of spellings(p)) args.push('--bind', s, s);
   // Per-turn IPC tokens (src/turn-cred.ts): hide every session's token dir, then show only this session's (read-only).
@@ -294,65 +319,49 @@ export function bwrapArgs(bin: string, o: SandboxContext, home = os.homedir(), p
     if (own && path.dirname(own) === turnDir && fs.existsSync(own)) for (const s of spellings(own)) args.push('--ro-bind', s, s);
   }
 
-  args.push('--chdir', o.cwd, '--die-with-parent', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try');
+  args.push('--chdir', cwd, '--die-with-parent', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try');
   // Network off: a fresh net namespace (loopback only). The daemon's unix socket is a bound file, so IPC keeps working.
   if (extra.net === false) args.push('--unshare-net');
-  for (const k of droppedEnv(o)) args.push('--unsetenv', k);
   if (!o.tty) args.push('--new-session');
   return args;
 }
 
-/** Mounts over the state dirs: [source, destination]; the same path twice means read-only. */
-function protectState(state: CliState, home: string, privateHome: string): [string, string][] {
-  const out = new Map<string, string>();
-  for (const k of state.keep ?? []) {
-    const p = path.join(home, k.replace(/\/$/, ''));
-    if (!fs.existsSync(p)) {
-      try {
-        if (k.endsWith('/')) fs.mkdirSync(p, { recursive: true, mode: 0o700 });
-        else {
-          fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
-          fs.writeFileSync(p, k.endsWith('.json') ? '{}\n' : '', { mode: 0o600, flag: 'wx' });
-        }
-      } catch {
-        continue;
-      }
-    }
-    out.set(p, p);
-  }
-  for (const dir of state.rw) {
+/** Mounts of the CLI's state from the real home: [source, destination, flag]. */
+function stateMounts(state: CliState, home: string, cwd: string): [string, string, string][] {
+  const out: [string, string, string][] = [];
+  const hide = new Set(state.hide ?? []);
+  for (const dir of state.show ?? []) {
     let names: string[] = [];
     try {
       names = fs.readdirSync(path.join(home, dir));
     } catch {}
-    for (const n of names) if (TRUSTED.has(n) || SCRIPT.test(n)) out.set(path.join(home, dir, n), path.join(home, dir, n));
+    for (const n of names) {
+      const p = path.join(home, dir, n);
+      if ((TRUSTED.has(n) || SCRIPT.test(n)) && !hide.has(`${dir}/${n}`) && fs.existsSync(p)) out.push([real(p), p, '--ro-bind']);
+    }
   }
-  // A link cannot be mounted over: whoever is inside could put a file of their own in its place.
-  for (const p of out.keys()) {
-    if (!fs.lstatSync(p).isSymbolicLink()) continue;
-    out.delete(p);
-    warnLink(p);
+  for (const k of state.share?.(cwd) ?? []) {
+    const p = path.join(home, k.replace(/\/$/, ''));
+    if (!fs.existsSync(p)) {
+      fs.mkdirSync(k.endsWith('/') ? p : path.dirname(p), { recursive: true, mode: 0o700 });
+      if (!k.endsWith('/')) fs.writeFileSync(p, '', { mode: 0o600, flag: 'a' });
+    }
+    out.push([real(p), p, '--bind']);
   }
-  for (const k of state.own ?? []) {
-    const src = path.join(privateHome, k);
-    fs.mkdirSync(src, { recursive: true, mode: 0o700 });
-    fs.mkdirSync(path.join(home, k), { recursive: true, mode: 0o700 });
-    out.set(path.join(home, k), src);
-  }
-  for (const k of state.hide ?? []) if (fs.existsSync(path.join(home, k))) out.set(path.join(home, k), '/dev/null');
-  return [...out].map(([dst, src]) => [src, dst]);
+  return out;
 }
 
-function protectedPaths(state: CliState, home: string): string[] {
-  const names = state.rw.flatMap((d) => [...TRUSTED].map((n) => `${d}/${n}`));
-  return [...new Set([...names, ...(state.keep ?? []).map((k) => k.replace(/\/$/, '')), ...(state.own ?? [])])].map((k) => path.join(home, k));
-}
-
-const warnedLinks = new Set<string>();
-function warnLink(p: string): void {
-  if (warnedLinks.has(p)) return;
-  warnedLinks.add(p);
-  warn(`sandbox: ${p} is a symbolic link and cannot be protected; a sandboxed agent could replace it. Use a regular file.`);
+/**
+ * Directories a sandboxed session may send files from: what is mounted for it, minus what never is.
+ * `cwd` is the real path of its working directory.
+ */
+export function sandboxRoots(o: Pick<SandboxContext, 'sandbox'> & { cwd: string; session: string }, home = os.homedir()): { roots: string[]; denied(p: string): boolean } {
+  const extra: SandboxOptions = typeof o.sandbox === 'object' ? o.sandbox : {};
+  const tg = real(paths.home);
+  const covers = (p: string, q: string) => q === p || q.startsWith(p.endsWith('/') ? p : p + '/');
+  const user = [o.cwd, ...[...(extra.rw ?? []), ...(extra.ro ?? [])].map((p) => real(expand(p, home)))].filter((p) => !covers(p, real(home)) && !covers(p, tg) && !covers(tg, p));
+  const deny = DENY.map((d) => real(path.join(home, d)));
+  return { roots: [...user, real(sandboxTmp(o.session)), ...(extra.own?.attachments ? [real(extra.own.attachments)] : [])], denied: (p) => deny.some((d) => covers(d, p)) };
 }
 
 /** What to expose for a PATH entry: the entry itself, except toolchain trees (~/.nodenv/shims -> ~/.nodenv). */
@@ -442,10 +451,11 @@ export function sandboxExecProfile(bin: string, o: SandboxContext, home = os.hom
   if ([...deny, tgmuxHome].some((d) => cwd === d || cwd.startsWith(d + '/')) || tgmuxHome.startsWith(cwd + '/')) throw new Error(t('core.sandbox.deniedCwd', { cwd: o.cwd }));
   const extra: SandboxOptions = typeof o.sandbox === 'object' ? o.sandbox : {};
   const name = path.basename(bin);
-  const state = CLI_STATE[name] ?? { rw: [] };
+  const state = CLI_STATE[name] ?? {};
+  const own = [...(state.show ?? []), ...(state.share?.(cwd) ?? []), ...(name === 'opencode' ? ['.local/share/opencode', '.local/state/opencode', '.cache/opencode'] : [])].map((x) => x.replace(/\/$/, ''));
 
   const rw = new Set<string>([cwd, run, '/tmp', '/private/tmp', '/private/var/folders', '/dev']);
-  for (const s of state.rw) rw.add(path.join(home, s));
+  for (const s of own) rw.add(path.join(home, s));
   for (const s of state.seed ?? []) rw.add(path.join(home, s));
   if (o.env.TMPDIR) rw.add(real(o.env.TMPDIR));
   const sock = o.env.TGMUX_SOCK || paths.sock;
@@ -461,7 +471,7 @@ export function sandboxExecProfile(bin: string, o: SandboxContext, home = os.hom
   for (const p of extra.ro ?? []) ro.add(expand(p, home));
 
   const turnDir = path.join(run, 'turn');
-  const own = o.env.TGMUX_TURN_FILE ? path.dirname(o.env.TGMUX_TURN_FILE) : undefined;
+  const turn = o.env.TGMUX_TURN_FILE ? path.dirname(o.env.TGMUX_TURN_FILE) : undefined;
   const lines = [
     '(version 1)',
     ';; Generated by tgmux (src/runners/sandbox.ts). UNTESTED on real macOS.',
@@ -476,11 +486,11 @@ export function sandboxExecProfile(bin: string, o: SandboxContext, home = os.hom
     `(allow file-read* file-write* (subpath ${sbStr(run)}))`,
     ...[extra.own?.attachments, ...(extra.own?.ro ?? [])].flatMap((p) => (p ? [`(allow file-read* (subpath ${sbStr(p)}))`] : [])),
     // The host's CLI runs or obeys these; tmux sockets reach every other session.
-    `(deny file-write* ${protectedPaths(state, home).map((p) => `(subpath ${sbStr(p)})`).join(' ')} (regex #"^/(private/)?tmp/tmux-"))`,
+    `(deny file-write* ${(state.show ?? []).flatMap((d) => [...TRUSTED].map((n) => path.join(home, d, n))).map((p) => `(subpath ${sbStr(p)})`).join(' ')} (regex #"^/(private/)?tmp/tmux-"))`,
     '(deny file-read* (regex #"^/(private/)?tmp/tmux-"))',
     '(deny network-outbound (regex #"^/(private/)?tmp/tmux-"))',
     `(deny file-read* file-write* (subpath ${sbStr(turnDir)}))`,
-    ...(own && path.dirname(own) === turnDir ? [`(allow file-read* (subpath ${sbStr(own)}))`] : []),
+    ...(turn && path.dirname(turn) === turnDir ? [`(allow file-read* (subpath ${sbStr(turn)}))`] : []),
     ...(state.hide?.length ? [`(deny file-read* ${state.hide.map((k) => `(subpath ${sbStr(path.join(home, k))})`).join(' ')})`] : []),
     `(deny file-read* file-write* ${deny.map((d) => `(subpath ${sbStr(d)})`).join(' ')})`,
   ];

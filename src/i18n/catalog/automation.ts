@@ -405,6 +405,7 @@ Telegram bot 不能自己建群組。登入你自己的 Telegram 帳號後，/g 
   'automation.group.title.prompt': '用不超過 {max} 個字總結下面這則需求，當作會話標題（繁體中文；原文是英文就用英文）。只輸出標題本身，不要引號、句號或任何解釋：\n\n{excerpt}',
   // ---- src/group/worktree.ts
   'automation.group.wt.noDir': '目錄不存在：{dir}',
+  'automation.group.wt.sandboxed': '這裡的 agent 在沙箱裡執行，不能在主機上替它建立 git worktree：儲存庫裡的 hook 會在沙箱外執行。請叫 agent 自己建立，或用 /repo 選現有的資料夾。',
   'automation.group.wt.notRepo': '{dir} 不是 git 倉庫，無法用 --branch 建 worktree',
   'automation.group.wt.badBranch': '分支名稱不合法：{branch}（只能用英數、. _ / -，且要符合 git 規則）',
   'automation.group.wt.inUse': '分支 {branch} 已經在 worktree {path} 使用中',
@@ -965,6 +966,7 @@ Only topic mode (/g --topic, or group.backend: "topic") needs a group with Topic
   'automation.group.title.prompt': 'Summarize the request below as a session title of at most {max} characters, in the language of the request. Output only the title itself, without quotes, a final period or any explanation:\n\n{excerpt}',
   // ---- src/group/worktree.ts
   'automation.group.wt.noDir': 'Directory does not exist: {dir}',
+  'automation.group.wt.sandboxed': 'The agent here runs in a sandbox, so no git worktree is made for it on the host: hooks of the repository would run outside the sandbox. Ask the agent to make one, or pick an existing folder with /repo.',
   'automation.group.wt.notRepo': '{dir} is not a git repository; cannot create a worktree with --branch',
   'automation.group.wt.badBranch': 'Invalid branch name: {branch} (letters, digits, . _ / - only, and it must follow git rules)',
   'automation.group.wt.inUse': 'Branch {branch} is already in use by worktree {path}',

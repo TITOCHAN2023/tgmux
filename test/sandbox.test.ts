@@ -7,7 +7,8 @@ import { test } from 'node:test';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tgmux-sb-')));
 process.env.TGMUX_HOME = path.join(tmp, 'tgmuxhome');
-const { bwrapArgs, droppedEnv, sandboxAvailable, sandboxArgv, sandboxTmp } = await import('../src/runners/sandbox.ts');
+const { bwrapArgs, droppedEnv, sandboxAvailable, sandboxArgv, sandboxDir, sandboxRoots, sandboxTmp } = await import('../src/runners/sandbox.ts');
+const { sync } = await import('../src/runners/sandbox-login.ts');
 const { stageFiles } = await import('../src/runners/stage.ts');
 const { socketOnHost } = await import('../src/runners/codex.ts');
 const { hideEnv, tmux } = await import('../src/runners/tmux.ts');
@@ -32,7 +33,8 @@ test('bwrap args: private home, cwd and state rw, denied paths never bound', () 
   const sources = (flag: string) => args.flatMap((a, i) => (a === flag ? [args[i + 1]] : []));
   assert.deepEqual(args.slice(0, 2), ['--tmpfs', '/']);
   assert.ok(binds('--bind').includes(proj));
-  assert.ok(binds('--bind').includes(path.join(home, '.claude')));
+  assert.ok(!binds('--bind').includes(path.join(home, '.claude')), 'the state dir itself is private');
+  assert.ok(binds('--bind').includes(path.join(home, '.claude', 'projects', proj.replace(/[^A-Za-z0-9-]/g, '-'))));
   assert.ok(args.includes(priv));
   assert.ok(!args.some((a) => a.includes('.ssh')), 'asked-for ~/.ssh is still refused');
   assert.ok(!sources('--bind').includes(home) && !sources('--ro-bind').includes(home), 'real home is never a bind source');
@@ -123,7 +125,7 @@ test('secrets of the daemon are dropped; logins, listed names and what tgmux set
   assert.deepEqual(droppedEnv({ env, sandbox: { env: ['OPENROUTER_API_KEY'] } }, host), ['AWS_SECRET_ACCESS_KEY', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK']);
 });
 
-test('bwrap: own /tmp, settings of the CLI read-only, shell snapshots private, other chats\' attachments hidden', { skip: !sandboxAvailable().ok && 'bwrap unavailable' }, async () => {
+test('bwrap: own /tmp, settings of the CLI read-only, everything else in its state private, other chats\' attachments hidden', { skip: !sandboxAvailable().ok && 'bwrap unavailable' }, async () => {
   const { paths } = await import('../src/config.ts');
   const h = path.join(tmp, 'home2');
   const c = path.join(h, '.claude');
@@ -143,16 +145,17 @@ test('bwrap: own /tmp, settings of the CLI read-only, shell snapshots private, o
   const script = `
     for f in settings.json settings.local.json CLAUDE.md statusline.sh hooks/x commands/x; do (echo evil > ${c}/$f) 2>/dev/null && echo "WROTE $f"; done
     mv ${c}/settings.json ${c}/s2 2>/dev/null && echo MOVED
-    echo new > ${c}/tmp && mv ${c}/tmp ${c}/.credentials.json && echo login-saved
+    cat ${c}/settings.json
     echo evil > ${c}/shell-snapshots/s.sh
     echo a > /tmp/mine; ls /tmp
     cat ${paths.attachments}/5/f ${paths.attachments}/6/f 2>/dev/null; echo`;
   const r = spawnSync('bwrap', [...args, '--', 'sh', '-c', script], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  assert.doesNotMatch(r.stdout, /WROTE|MOVED|tmux-|file of 6/);
-  assert.match(r.stdout, /login-saved[\s\S]*mine[\s\S]*file of 5/);
+  assert.doesNotMatch(r.stdout, /WROTE settings.json|WROTE statusline|MOVED|tmux-|file of 6/);
+  assert.match(r.stdout, /\{"a":1\}[\s\S]*mine[\s\S]*file of 5/);
   assert.equal(fs.readFileSync(path.join(c, 'settings.json'), 'utf8'), '{"a":1}');
   assert.deepEqual(fs.readdirSync(path.join(c, 'shell-snapshots')), [], 'the CLI of the host sources these');
+  assert.deepEqual(fs.readdirSync(c).sort(), ['.credentials.json', 'projects', 'settings.json', 'shell-snapshots', 'statusline.sh'], 'nothing the host would run was created');
   assert.ok(fs.existsSync(path.join(sandboxTmp('abcdefgh-1234'), 'mine')));
 });
 
@@ -203,4 +206,85 @@ test('tmux: logins go to the pane through a private file, not the arguments', { 
   assert.equal(fs.readFileSync(out, 'utf8'), "it's $x\nline|a b|");
   assert.deepEqual(fs.readdirSync(path.join(process.env.TGMUX_HOME!, 'run', 'env')), []);
   assert.deepEqual(hideEnv(['kill-session', '-t', 'x']), ['kill-session', '-t', 'x']);
+});
+
+test('bwrap: what an earlier run left in the private home leads nowhere outside; a saved setting does not open up', { skip: !sandboxAvailable().ok && 'bwrap unavailable' }, () => {
+  const h = path.join(tmp, 'home3');
+  for (const d of ['.ssh', '.codex', 'proj', '.config/gh']) fs.mkdirSync(path.join(h, d), { recursive: true });
+  fs.writeFileSync(path.join(h, '.ssh', 'id'), 'KEY');
+  fs.writeFileSync(path.join(h, '.config', 'gh', 'hosts.yml'), 'KEY');
+  fs.writeFileSync(path.join(h, '.codex', 'config.toml'), 'a');
+  fs.writeFileSync(path.join(h, '.codex', 'auth.json'), '{"t":"1"}');
+  const bin = path.join(tmp, 'bin', 'codex');
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  fs.symlinkSync('/bin/sh', bin);
+  const hp = path.join(tmp, 'priv3', 'home');
+  fs.mkdirSync(path.join(hp, '.codex'), { recursive: true });
+  // As an agent could have left them, on the way in for the login too.
+  for (const n of ['tmp', 'log', 'sessions', 'auth.json']) fs.symlinkSync(path.join(h, '.ssh', n === 'auth.json' ? 'planted' : ''), path.join(hp, '.codex', n));
+  const args = () => bwrapArgs(bin, { cwd: path.join(h, 'proj'), env: { PATH: process.env.PATH }, sandbox: { rw: ['~/.config'] } }, h, hp);
+  let r: any;
+  try {
+    r = spawnSync('bwrap', [...args(), '--', 'sh', '-c', `cat ~/.codex/tmp/id ${h}/.codex/tmp/id ${h}/.codex/log/id ${h}/.config/gh/hosts.yml; echo x > ${h}/.codex/hooks.json; echo x > ${h}/.codex/.env; true`], { encoding: 'utf8' });
+  } catch {}
+  assert.doesNotMatch(r?.stdout ?? '', /KEY/);
+  assert.ok(!fs.existsSync(path.join(h, '.ssh', 'planted')), 'the login is not written through a link');
+  assert.deepEqual(fs.readdirSync(path.join(h, '.codex')).sort(), ['auth.json', 'config.toml', 'history.jsonl', 'sessions']);
+});
+
+test('bwrap: a dropped variable is not in the environment of any process inside', { skip: !sandboxAvailable().ok && 'bwrap unavailable' }, () => {
+  process.env.MY_API_KEY = 'sekret-value';
+  try {
+    const argv = sandboxArgv(['sh', '-c', 'cat /proc/[0-9]*/environ | tr "\\0" "\\n"; echo done'], { cwd: proj, env: { ...process.env, TGMUX_SESSION: 'envtest0-1' }, sandbox: true });
+    const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', env: process.env });
+    assert.match(r.stdout, /done/, r.stderr);
+    assert.doesNotMatch(r.stdout, /sekret-value/);
+  } finally {
+    delete process.env.MY_API_KEY;
+  }
+});
+
+test('login of a sandboxed CLI: renewals go both ways, another account or a first login does not get out', () => {
+  const h = path.join(tmp, 'login', 'real');
+  const box = path.join(tmp, 'login', 'box', 'home');
+  const f = '.claude/.credentials.json';
+  fs.mkdirSync(path.join(h, '.claude'), { recursive: true });
+  fs.mkdirSync(box, { recursive: true });
+  const [out, inn] = [path.join(h, f), path.join(box, f)];
+  const cred = (token: string, account = 'me') => JSON.stringify({ oauth: { token, account } });
+  const e = { home: box, real: h, files: { [f]: '' } };
+  sync(e);
+  assert.ok(!fs.existsSync(inn), 'no login anywhere');
+  fs.writeFileSync(out, cred('a'));
+  sync(e);
+  assert.equal(fs.readFileSync(inn, 'utf8'), cred('a'));
+  assert.equal(fs.statSync(inn).mode & 0o777, 0o600);
+  fs.writeFileSync(inn, cred('b')); // renewed inside
+  sync(e);
+  assert.equal(fs.readFileSync(out, 'utf8'), cred('b'));
+  fs.writeFileSync(out, cred('c')); // renewed outside
+  sync(e);
+  assert.equal(fs.readFileSync(inn, 'utf8'), cred('c'));
+  for (const bad of [cred('d', 'someone else'), '{"apiKeyHelper":"evil"}', 'x', '']) {
+    fs.writeFileSync(inn, bad);
+    sync(e);
+    assert.equal(fs.readFileSync(out, 'utf8'), cred('c'), bad);
+  }
+  // The directory swapped for a link: neither read nor written through.
+  fs.writeFileSync(out, cred('e'));
+  fs.renameSync(path.join(box, '.claude'), path.join(box, 'old'));
+  const trap = path.join(tmp, 'login', 'trap');
+  fs.mkdirSync(trap);
+  fs.symlinkSync(trap, path.join(box, '.claude'));
+  sync(e);
+  assert.deepEqual(fs.readdirSync(trap), []);
+});
+
+test('files may be sent from what the sandbox shows, not from what it refuses', () => {
+  const h = path.join(tmp, 'home4');
+  for (const d of ['proj', '.config/gh', '.config/app', '.ssh']) fs.mkdirSync(path.join(h, d), { recursive: true });
+  const r = sandboxRoots({ sandbox: { rw: ['~', '~/.config', '/'], ro: [process.env.TGMUX_HOME!] }, cwd: path.join(h, 'proj'), session: 'abcdefgh-1234' }, h);
+  assert.deepEqual(r.roots, [path.join(h, 'proj'), path.join(h, '.config'), sandboxTmp('abcdefgh-1234')]);
+  assert.ok(r.denied(path.join(h, '.config', 'gh', 'hosts.yml')) && !r.denied(path.join(h, '.config', 'app', 'x')));
+  assert.ok(sandboxDir('abcdefgh-1234') !== sandboxDir('abcdefgi-1234'));
 });

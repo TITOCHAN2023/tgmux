@@ -88,8 +88,9 @@ daemon_running() {
 if [ "$ACTION" = uninstall ]; then
   if [ -f "$TGMUX_DIR/dist/cli.js" ] && have node; then
     step "Stopping tgmux and removing the boot service"
+    # Refused inside a bot session: then nothing is deleted, or the boot service would stay behind.
+    node "$TGMUX_DIR/dist/cli.js" service uninstall || die "could not remove the boot service; run this in a terminal of the host"
     node "$TGMUX_DIR/dist/cli.js" stop || true
-    node "$TGMUX_DIR/dist/cli.js" service uninstall || true
   fi
   link="$TGMUX_BIN_DIR/tgmux"
   if [ -L "$link" ]; then
