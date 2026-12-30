@@ -907,6 +907,7 @@ export async function runTelegram(cfg: Config, token: string, makeManager: (tx: 
     { command: 'display', description: t('chat.tg.menu.display') },
     ...(hooks.commands?.schedule ? [{ command: 'schedule', description: t('chat.tg.menu.schedule') }] : []),
     ...(hooks.commands?.bots ? [{ command: 'bots', description: t('chat.tg.menu.bots') }] : []),
+    ...(hooks.commands?.peers ? [{ command: 'peers', description: t('chat.tg.menu.peers') }] : []),
     ...(hooks.commands?.introduce ? [{ command: 'introduce', description: t('chat.tg.menu.introduce') }] : []),
     ...(hooks.commands?.workflow ? [{ command: 'workflow', description: t('chat.tg.menu.workflow') }] : []),
     ...(hooks.commands?.['context_sharing'] ? [{ command: 'context_sharing', description: t('chat.tg.menu.contextSharing') }] : []),

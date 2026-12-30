@@ -40,6 +40,8 @@ export type IpcRequest =
   | ({ op: 'bots'; remote?: boolean } & SessionCred)
   | ({ op: 'handoff'; bot: string; text: string } & SessionCred)
   | ({ op: 'rename'; name: string } & SessionCred)
+  /** Other sessions (src/peers/): `to` is a name or id, `id` a request. */
+  | ({ op: 'peers'; action: 'list' | 'read' | 'ask' | 'task' | 'result'; to?: string; text?: string; id?: string; limit?: number; since?: number; query?: string } & SessionCred)
   // ---- workflows (src/workflow/)
   | (WorkflowIpcReq & { turn?: string });
 

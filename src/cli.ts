@@ -19,7 +19,8 @@ import { createHistory, hubTlsFiles } from './history/index.js';
 import { inboundEvent, RecordingTransport } from './history/recorder.js';
 import { handleHistoryIpc } from './history/cli.js';
 import { historyCmd, hubCmd, secretCmd } from './security-cli.js';
-import { botOf, keyOf, setPrimaryBot, Store, type Target } from './store.js';
+import { events } from './events.js';
+import { botOf, keyOf, setPrimaryBot, Store, type SessionRec, type Target } from './store.js';
 import type { Transport } from './transport.js';
 import { BotHub, BotRouter, formatBots, LabeledTransport, loadBotToken, resolveBots } from './bots.js';
 import { sessionAuthFromEnv } from './turn-cred.js';
@@ -29,7 +30,7 @@ import { withTargetLocale } from './i18n/resolve.js';
 import { claimSchedule, handleScheduleIpc, schedulePolicy, telegramSchedule } from './schedule/commands.js';
 import { dashboardSchedules, scheduleTimeZone } from './schedule/index.js';
 import { Scheduler, schedulesFile } from './schedule/scheduler.js';
-import { botsCmd, handoffCmd, renameCmd, scheduleCmd, workflowCmd } from './automation-cli.js';
+import { botsCmd, handoffCmd, peerRequestCmd, peersCmd, renameCmd, scheduleCmd, workflowCmd } from './automation-cli.js';
 import { makeWorkflowWiring } from './workflow/wiring.js'; // ---- workflow
 import { routes as workflowRouteRegistry } from './dashboard/routes.js'; // ---- workflow
 import { contextSharingCommand, effortCheck, rosterSync, workflowsDir } from './data-wiring.js';
@@ -40,6 +41,7 @@ import { runsFile } from './schedule/runs.js';
 import { MessageTriggers, ObservingTransport, type ObservedMessage } from './schedule/triggers.js';
 import { GroupContext } from './group-context.js';
 import { introduceText } from './introduce.js';
+import { PeerService } from './peers/service.js';
 import { boundTelegramCalls, runTelegram } from './tg.js';
 import { becomePrimary, cleanHolder, defaultHolder, type PrimaryHandle } from './hub/primary.js';
 import { registerHubApi } from './hub/dashboard.js';
@@ -114,6 +116,9 @@ const USAGE = `tgmux — Telegram ↔ AI coding CLI bridge
                              multi-step workflows (DAG, gates, loops; $TGMUX_HOME/workflows/*.json); tgmux workflow --help
   tgmux rename <name>        (inside a session) name this session, for the dashboard, /sessions and tgmux list
   tgmux handoff <bot> [text] (inside a session) hand the next step to another bot in this chat/topic; text may come from stdin
+  tgmux peers [read <name>]  (inside a session) list the user's other sessions / read the latest messages of one
+  tgmux ask <name> <question> | assign <name> <task>
+                             (inside a session) ask another session, or give it work; its answer comes back here
   tgmux hub serve|token ...  central history hub for several daemons (tgmux hub --help)
   tgmux secret list|set|rm   encrypted secret store (bot-token, hub-token)
   tgmux secret rekey         re-encrypt every secret under a new master key (TGMUX_NEW_MASTER_KEY for env keys)
@@ -212,6 +217,11 @@ async function main(argv: string[]): Promise<number> {
       return workflowCmd(rest);
     case 'handoff':
       return handoffCmd(rest);
+    case 'peers':
+      return peersCmd(rest);
+    case 'ask':
+    case 'assign':
+      return peerRequestCmd(cmd === 'ask' ? 'ask' : 'task', rest);
     case 'rename':
       return renameCmd(rest);
     case 'hub':
@@ -510,6 +520,19 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   // ---- /g extras: --role-profile, --card, /invite all, /dismiss (src/group/service.ts GroupExtras)
   groupSvc.attach(groupExtras({ chat: chat.features, store, manager, history: history ? (q) => history.query(q) : undefined }));
 
+  // Sessions asking sessions (src/peers/): tgmux peers | ask | assign
+  const peers = new PeerService({
+    file: path.join(paths.home, 'peers.json'),
+    cfg,
+    store,
+    bus: events,
+    onMessage: (m) => manager.onMessage(m),
+    busy: (id) => manager.isBusy(id),
+    running: (id) => manager.isRunning(id),
+    lastActivity: (id) => manager.lastActivity(id),
+    callerOf: (id) => manager.callerOf(id),
+    send: (target, html) => router.send(target, html),
+  });
   const commands: Record<string, (target: Target, arg: string, userId: number, meta?: CommandMeta) => Promise<string>> = {
     ...dash2.commands, // dashboard2: /dash
     ...(consoleMode ? chat.consoleCommands() : {}), // chat features (tg.ts routes them through hooks.chat)
@@ -517,6 +540,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     budget: async (target: Target, arg: string, userId: number) => manager.budgetCommand(target, arg, userId),
     ...groupSvc.commands(),
     schedule: (target: Target, arg: string, userId: number) => telegramSchedule(target, arg, scheduler, userId, { sandboxed, policy }),
+    peers: async (target: Target, arg: string) => peers.command(target, arg),
     bots: async (target: Target) => `<pre>${escapeHtml(formatBots(await botHub.listAll(target)))}</pre>`,
     ...wf.commands, // ---- workflow
     context_sharing: async (target: Target, arg: string, userId: number) =>
@@ -712,6 +736,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
       await manager.shutdown();
     };
   }
+  peers.resume(); // sessions are restored: questions that were open when the daemon stopped go on
   scheduler.start();
   const stopAutoUpdate = startAutoUpdate(ROOT); // `update.auto`: daily check, applied when everything is quiet
   wf.resume(); // ---- workflow: continue runs that were going when the daemon stopped
@@ -720,9 +745,10 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
   const roster = history?.hub && cfg.hub?.roster !== false ? rosterSync({ hub: history.hub, cfg, specs, botHub, historyBot }) : undefined;
   if (roster) remoteBots = roster.list;
 
+  const sharedHistory = (rec: SessionRec) => store.chatSettings(rec.target.chatId, specs[0].name).contextSharing ?? cfg.groupContext?.enabled !== false;
   const ipc = serveIpc(paths.sock, async (req) => {
     // Per-turn credentials (src/turn-cred.ts): read ops take the session secret, chat ops need a turn token or the secret in the turn window.
-    if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot), shared: (rec) => store.chatSettings(rec.target.chatId, specs[0].name).contextSharing ?? cfg.groupContext?.enabled !== false, auth: (r) => manager.authIpc(r, 'read') });
+    if (req.op === 'history') return handleHistoryIpc(req, { getSession: (id) => store.get(id), history, bot: historyBot(store.get(req.session)?.target.bot), shared: sharedHistory, auth: (r) => manager.authIpc(r, 'read') });
     // Session-less schedule / workflow calls act as the host (any chat, --if on the host, --run-as):
     // only a host-side CLI holding the host credential may make them, never a sandboxed agent.
     const hostOnly = () => {
@@ -745,6 +771,17 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     // ---- integrations (src/api/routes.ts): tgmux session … (host credential in $TGMUX_HOME/api/host.token)
     if ((req as { op: string }).op === 'api') return integ.ipc(req as any);
     if (req.op === 'rename') return manager.agentRename(manager.authIpc(req, 'chat'), String(req.name ?? ''));
+    if (req.op === 'peers') {
+      const rec = manager.authIpc(req, 'chat');
+      return withTargetLocale(rec.target, async () => {
+        if (req.action === 'list') return peers.list(rec);
+        if (req.action === 'ask' || req.action === 'task') return peers.request(rec, req.action, String(req.to ?? ''), String(req.text ?? ''));
+        if (req.action === 'result') return peers.result(rec, String(req.id ?? ''));
+        if (req.action !== 'read') throw new Error('unknown action');
+        const to = peers.find(rec, String(req.to ?? ''));
+        return handleHistoryIpc({ op: 'history', session: to.id, secret: '', scope: 'topic', limit: req.limit, since: req.since, query: req.query }, { getSession: () => to, auth: () => to, history, bot: historyBot(to.target.bot), shared: sharedHistory });
+      });
+    }
     if (req.op === 'handoff') return botHub.handoff(manager.authIpc(req, 'chat'), String(req.bot ?? ''), String(req.text ?? ''));
     const extOp = ext.ipc(req); // ---- extensions: plugin / model-proxy / decide
     if (extOp) return extOp;
@@ -795,6 +832,7 @@ async function start(consoleMode: boolean, apiOnly = false): Promise<number> {
     chat.stop();
     await ext.stop(); // ---- extensions: host services, model proxy
     scheduler.stop();
+    peers.stop();
     stopAutoUpdate();
     triggers?.stop();
     void wf.stop(); // ---- workflow: running workflows are suspended and resume on the next start
